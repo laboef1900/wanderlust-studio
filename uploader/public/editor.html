@@ -1569,20 +1569,28 @@
       $('deAddKeyFact').addEventListener('click', () => addKeyFactRow('de'));
       $('enAddKeyFact').addEventListener('click', () => addKeyFactRow('en'));
 
-      function collectKeyFacts(locale, unfinished) {
+      function collectKeyFacts(locale, unfinished, validation) {
         const rows = [...$(locale + 'KeyFactsList').querySelectorAll('.keyfact-row')];
         const facts = Object.create(null);
         let incomplete = false;
+        let duplicate = '';
         for (const row of rows) {
           const label = row.querySelector('.keyfact-label').value;
           const value = row.querySelector('.keyfact-value').value;
           const key = label.trim();
-          if ((!key && (label || value)) || Object.hasOwn(facts, key)) incomplete = true;
-          if (key) facts[key] = value.trim();
+          if (!key) incomplete ||= Boolean(label || value);
+          else if (Object.hasOwn(facts, key)) duplicate ||= key;
+          else facts[key] = value.trim();
         }
-        if (incomplete && unfinished) {
+        if ((incomplete || duplicate) && unfinished) {
           unfinished.keyFacts ||= {};
           unfinished.keyFacts[locale] = rows.map(r => [r.querySelector('.keyfact-label').value, r.querySelector('.keyfact-value').value]);
+        }
+        if (duplicate) {
+          // Only the raw ordered rows represent this locale. No map can choose a value for this label.
+          if (validation) validation.error ||= editorCopy.saveDuplicateFact
+            .replace('{locale}', locale.toUpperCase()).replace('{label}', () => duplicate);
+          return undefined;
         }
         return Object.keys(facts).length ? facts : undefined;
       }
@@ -2188,7 +2196,7 @@
       // (existing?.status ?? 'draft' — Publish is a separate admin-only route)
       // and nothing consumes scheduled_at, so a control for either would be
       // inert (#121).
-      function buildPayload(unfinished) {
+      function buildPayload(unfinished, validation) {
         const categoriesRaw = $('fmCategories') ? $('fmCategories').value.trim() : '';
         const tagsRaw = $('fmTags') ? $('fmTags').value.trim() : '';
         const categories = categoriesRaw ? categoriesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -2257,7 +2265,7 @@
             titleImage: titleImages[loc].get(),
             bodyMarkdown: mde.value(),
             images: loc === 'de' ? { ...deImages } : { ...enImages },
-            keyFacts: collectKeyFacts(loc, unfinished),
+            keyFacts: collectKeyFacts(loc, unfinished, validation),
           };
         }
 
@@ -2703,15 +2711,15 @@
         notice: setStatus, on401: () => guard.redirectToLogin(), isAdmin: () => reviewIsAdmin,
       });
       function snapshotIntent() {
-        const unfinished = {};
-        const payload = structuredClone(buildPayload(unfinished));
-        return { snap: guard.snapshot(), payload, incomplete: Object.keys(unfinished).length > 0 };
+        const unfinished = {}, validation = {};
+        const payload = structuredClone(buildPayload(unfinished, validation));
+        return { snap: guard.snapshot(), payload, incomplete: Object.keys(unfinished).length > 0, error: validation.error };
       }
       // Synchronous at the click unless a gallery edit is still settling, so
       // typing after the click stays out of this intent (#362).
-      function captureSaveIntent(direct, report) {
-        if (!Object.values(galleryEditors).some((editor) => editor.snapshotAlts().length)) return snapshotIntent();
-        const opening = direct ? snapshotIntent() : null;
+      function captureSaveIntent({ direct, routeOnly }, report) {
+        const opening = snapshotIntent();
+        if ((opening.error && !routeOnly) || !Object.values(galleryEditors).some((editor) => editor.snapshotAlts().length)) return opening;
         const commits = galleryCommitCount, version = formVersion;
         const recovery = direct ? writeRecovery.exportState() : null;
         return flushGalleryEdits(report).then((ok) => {
@@ -2732,11 +2740,11 @@
           return opening;
         });
       }
-      function enqueueSaveIntent(write, direct = false) {
+      function enqueueSaveIntent(write, options) {
         const epoch = writeEpoch;
         let preparationError = '';
-        const prepared = captureSaveIntent(direct, message => { preparationError = message; });
-        const onStale = direct ? () => showErr(editorCopy.savePreparationChanged) : null;
+        const prepared = captureSaveIntent(options, message => { preparationError = message; });
+        const onStale = options.direct ? () => showErr(editorCopy.savePreparationChanged) : null;
         // Reserve FIFO synchronously, even if preparation still needs a read.
         return enqueueWrite(async () => {
           const intent = await prepared;
@@ -2777,15 +2785,24 @@
           renderDraftState();
           return false; // A no-op is not a write acknowledgement for any caller.
         }
-        return enqueueSaveIntent(intent => saveDraftNow(intent, direct), direct);
+        return enqueueSaveIntent(intent => saveDraftNow(intent, direct), { direct });
+      }
+      function refuseInvalidIntent(intent) {
+        if (!intent.error) return false;
+        if (guard.isDirty() && guard.snapshot() === intent.snap) guard.stashNow();
+        setStatus('');
+        showErr(intent.error);
+        return true;
       }
       // Called only while holding the editor write queue (also by Publish/GPX).
       // Identity, version and the save receipt are bound by WriteRecovery when it runs (#305).
-      async function saveDraftNow({ snap, payload, incomplete }, direct = false) {
+      async function saveDraftNow(intent, direct = false) {
         if (loadBlocked) {
           showErr(editorCopy.reloadFailed);
           return false;
         }
+        if (refuseInvalidIntent(intent)) return false;
+        const { snap, payload, incomplete } = intent;
         showErr('');
         setStatus('');
         // translationKey/updatedAt are bound by WriteRecovery at send time, not at the click.
@@ -3054,6 +3071,12 @@
         const opening = publishOpening;
         // Consent is the current opening's Publish click, once.
         if (!opening || opening.busy || !publishDialog.open) return;
+        const clicked = snapshotIntent();
+        if (clicked.error) {
+          cancelPublishDialog();
+          refuseInvalidIntent(clicked);
+          return;
+        }
         setPublishBusy(opening, true);
         let flushError = '';
         const flushed = await flushGalleryEdits((message) => { flushError = message; });
@@ -3093,7 +3116,7 @@
         }
         if (changed) guard.markDirty();
         updateLocaleChip();
-        const intent = snapshotIntent();
+        const intent = guard.snapshot() === clicked.snap ? clicked : snapshotIntent();
         for (const locale of language.locales) intent.payload[locale].omitted = !selection.includes(locale);
         // This close keeps the flow: it ends when the queued write settles.
         retirePublishOpening();
@@ -3550,7 +3573,7 @@
           // A route write cannot use an unconfirmed version token (#305).
           if (writeRecovery.unresolved()) throw Object.assign(new Error('gpx_save_unresolved'), { code: 'gpx_save_unresolved' });
           return write(() => saveDraftNow(intent));
-        }),
+        }, { routeOnly: Boolean(currentTk) }),
         saveError: () => $('actionError').textContent,
         setBaseUpdatedAt: setPostBase,
         adoptStops: (stops) => {

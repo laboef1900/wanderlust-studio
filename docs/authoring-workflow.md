@@ -200,10 +200,13 @@ Missing or unavailable receipt evidence stays Unknown; it does not prove the req
 If an earlier save is confirmed while a later one is being checked, that confirms only
 the earlier version. Preview, Publish and Save before leaving do not continue on its receipt.
 
-You can save the manuscript before finishing Story details. An unlabelled or duplicate
-key fact, a partial waypoint or coordinate pair, and alt text for a photo not yet chosen
-or inserted stay in the editor’s browser recovery copy, not in the server draft.
+You can save the manuscript before finishing Story details. An unlabelled key fact,
+a partial waypoint or coordinate pair, and alt text for a photo not yet chosen or
+inserted stay in the editor’s browser recovery copy, not in the server draft.
 Finish or remove those details and save again before previewing, publishing or leaving.
+If two key facts in one language have the same label after trimming spaces, nothing
+is sent to the server. Both rows stay in order in the local copy. Rename or remove
+one, then save again.
 If either language of an existing post fails to load completely, saving stays blocked;
 reload the page and restore your local copy when offered.
 

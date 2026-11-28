@@ -1816,6 +1816,42 @@ describe('publish dialog: languages are chosen where the story is published (#56
 describe('serialized writes in the real editor', () => {
   const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+  it.each(['save', 'preview', 'publish'] as const)('refuses %s if the clicked facts collide, even if the label is corrected before the write runs', async command => {
+    const tab = { location: { href: '' }, close: vi.fn() };
+    const h = await loadEditor({ isAdmin: true, open: () => tab });
+    h.api.populateForm(fullPair());
+    h.el('enAddKeyFact').click();
+    const label = h.el('enKeyFactsList').querySelectorAll('.keyfact-label')[1]!;
+    label.value = ' Dauer '; label.fire('input');
+    if (command === 'save') saveShortcut(label);
+    if (command === 'preview') h.el('previewBtn').click();
+    if (command === 'publish') publishThroughDialog(h.el);
+    label.value = 'Distance'; label.fire('input');
+    await settle();
+    expect(h.requests.filter(r => r.options.method === 'POST' || r.options.method === 'PUT')).toEqual([]);
+    expect(tab.close).toHaveBeenCalledTimes(command === 'preview' ? 1 : 0);
+    expect(tab.location.href).toBe('');
+    expect(h.el('actionStatus').querySelector('a')).toBeNull();
+    expect(h.el('actionError').textContent).toBe(ui.en['editor.chrome.saveDuplicateFact'].replace('{locale}', 'EN').replace('{label}', 'Dauer'));
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+  });
+
+  it('saves the unambiguous click, not a duplicate typed before the queue runs', async () => {
+    const posts = memoryPostStore();
+    await posts.upsertDraft(fullPair());
+    const h = await loadEditor({ search: '?tk=tk1', fetch: storeFetch(posts) });
+    h.el('deAddKeyFact').click();
+    const label = h.el('deKeyFactsList').querySelectorAll('.keyfact-label')[1]!;
+    const value = h.el('deKeyFactsList').querySelectorAll('.keyfact-value')[1]!;
+    label.value = 'Distanz'; label.fire('input');
+    value.value = '30 km'; value.fire('input');
+    const saving = h.api.doSaveDraft();
+    label.value = 'Dauer'; label.fire('input');
+    expect(await saving).toBe(true);
+    expect((await posts.get('tk1'))!.de.keyFacts).toEqual({ Dauer: '4 Tage', Distanz: '30 km' });
+    expect(h.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+  });
+
   it('holds one direct save from click through acknowledgement and keeps later typing focused and unsaved', async () => {
     const posts = memoryPostStore();
     await posts.upsertDraft(fullPair());

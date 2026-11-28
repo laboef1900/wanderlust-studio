@@ -249,3 +249,62 @@ test('an unfinished key fact survives a real save, Back to Posts, and reopening 
   await expect(other.getByRole('textbox', { name: 'Key fact value (DE)' }).last()).toHaveValue(value);
   expect(writes).toHaveLength(2);
 });
+
+for (const provisional of ['', '  12 days?  ']) {
+  test(`duplicate key fact with ${provisional ? 'a provisional' : 'an empty'} value blocks the write until both rows are recovered and resolved`, async ({ page, context }) => {
+    const endpoint = `${studio.base}/posts/${studio.tk}`, editor = `${studio.base}/admin/editor.html?tk=${studio.tk}`;
+    const fact = { Duration: '4 days' }, duplicateLabel = '  Duration ';
+    await studio.pool.query("UPDATE posts SET key_facts=$2 WHERE translation_key=$1 AND locale='de'", [studio.tk, fact]);
+    const stored = async () => (await studio.pool.query("SELECT title, key_facts, updated_at FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0];
+    const before = await stored(), edit = `${before.title} (edited)`;
+    const writes: string[] = [];
+    context.on('request', req => {
+      if (['PUT', 'POST'].includes(req.method()) && (req.url() === `${studio.base}/posts` || req.url().startsWith(endpoint))) writes.push(req.url());
+    });
+    await page.goto(`${studio.base}/login?next=${encodeURIComponent(`/admin/editor.html?tk=${studio.tk}`)}`);
+    await page.getByLabel('Username', { exact: true }).fill(studio.username);
+    await page.getByLabel('Password', { exact: true }).fill(studio.password);
+    await page.getByLabel('Password', { exact: true }).press('Enter');
+    await expect(page.locator('#deTitle')).toHaveValue(before.title);
+    await page.locator('#deTitle').fill(edit);
+    await page.locator('#deKeyFactsSummary').click();
+    await page.locator('#deAddKeyFact').click();
+    const labels = (p: Page) => p.getByRole('textbox', { name: 'Key fact label (DE)' });
+    const values = (p: Page) => p.getByRole('textbox', { name: 'Key fact value (DE)' });
+    await labels(page).nth(1).fill(duplicateLabel);
+    await values(page).nth(1).fill(provisional);
+    await page.locator('#saveDraft').click();
+    const refusal = /Not saved:.*key facts \(DE\).*“Duration”.*Rename or remove one/;
+    await expect(page.locator('#actionError')).toHaveText(refusal);
+    await page.locator('#backToPosts').click();
+    const leave = page.getByRole('dialog', { name: 'Unsaved changes' });
+    await expect(leave.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await leave.getByRole('button', { name: 'Save draft' }).click();
+    await expect(leave).toBeHidden();
+    await expect(page).toHaveURL(editor);
+    expect(await stored()).toEqual(before);
+    expect(writes).toEqual([]);
+    await expect.poll(() => records(page)).toHaveLength(1);
+    await page.close();
+
+    const reopened = await context.newPage();
+    await reopened.goto(editor);
+    await reopened.getByRole('dialog', { name: 'Restore unsaved draft?' }).getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(reopened.locator('#actionStatus')).toContainText('Your local draft is back in the editor.');
+    await expect(reopened.locator('#deTitle')).toHaveValue(edit);
+    await reopened.locator('#deKeyFactsSummary').click();
+    await expect(labels(reopened)).toHaveCount(2);
+    await expect(labels(reopened).nth(0)).toHaveValue('Duration');
+    await expect(values(reopened).nth(0)).toHaveValue('4 days');
+    await expect(labels(reopened).nth(1)).toHaveValue(duplicateLabel);
+    await expect(values(reopened).nth(1)).toHaveValue(provisional);
+    expect(writes).toEqual([]);
+    if (provisional) await labels(reopened).nth(1).fill('Estimate');
+    else await reopened.getByRole('button', { name: 'Remove key fact' }).nth(1).click();
+    await reopened.locator('#saveDraft').click();
+    await expect(reopened.locator('#draftSaveState')).toHaveText(/^Draft saved at/);
+    expect(writes).toEqual([endpoint]);
+    expect(await stored()).toMatchObject({ title: edit, key_facts: provisional ? { ...fact, Estimate: provisional.trim() } : fact });
+    await expect.poll(() => records(reopened)).toHaveLength(0);
+  });
+}

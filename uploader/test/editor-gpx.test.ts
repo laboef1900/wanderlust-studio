@@ -815,6 +815,26 @@ describe('GPX shares the real editor write queue', () => {
     expect(routeWrites(h)).toHaveLength(1);
   });
 
+  it('retains a new post’s route preview without creating or attaching when fact labels collide', async () => {
+    const h = fullEditor(preview);
+    await settle();
+    h.element('deTitle').value = 'Route draft';
+    h.element('deTitle').fire('input');
+    for (const text of ['Distance', ' Distance ']) {
+      h.element('deAddKeyFact').click();
+      const label = h.element('deKeyFactsList').querySelectorAll('.keyfact-label').at(-1)!;
+      label.value = text; label.fire('input');
+    }
+    await importPreview(h);
+    h.element('gpxAttach').click();
+    await settle();
+    expect(h.saveCalls).toBe(0);
+    expect(routeWrites(h)).toEqual([]);
+    expect(h.api.hasPreview()).toBe(true);
+    expect(h.element('gpxError').textContent).toContain(ui.en['editor.chrome.saveDuplicateFact'].replace('{locale}', 'DE').replace('{label}', 'Distance'));
+    expect(h.editor.guard.isDirty()).toBe(true);
+  });
+
   it.each([false, true])('saves the clicked form to the pair created by a pending first Save before attaching (later typing: %s)', async (laterTyping) => {
     const posts = memoryPostStore();
     const firstSave = Promise.withResolvers<void>();
