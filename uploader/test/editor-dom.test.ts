@@ -1806,6 +1806,83 @@ describe('publish dialog: languages are chosen where the story is published (#56
 describe('serialized writes in the real editor', () => {
   const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+  it('holds one direct save from click through acknowledgement and keeps later typing focused and unsaved', async () => {
+    const posts = memoryPostStore();
+    await posts.upsertDraft(fullPair());
+    const send = storeFetch(posts), held = Promise.withResolvers<void>();
+    const h = await loadEditor({ search: '?tk=tk1', fetch: async (url, options) => {
+      if (options?.method === 'PUT') await held.promise;
+      return send(url, options);
+    } });
+    const button = h.el('saveDraft'), title = h.el('deTitle'), status = h.el('draftSaveState');
+    title.value = 'Click snapshot'; title.fire('input');
+    button.focus(); button.click();
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toBe(ui.en['editor.chrome.saveSaving']);
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    title.focus(); title.value = 'Typed later'; title.fire('input');
+    expect(saveShortcut(title).defaultPrevented).toBe(true);
+    held.resolve(); await settle();
+    expect(h.requests.filter(r => r.options.method === 'PUT')).toHaveLength(1);
+    expect((await posts.get('tk1'))?.de.title).toBe('Click snapshot');
+    expect(status.textContent).toBe(ui.en['editor.chrome.saveNewer']);
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-busy')).toBe('false');
+    expect(button.textContent).toBe(ui.en['editor.chrome.saveAction']);
+    expect(h.document.activeElement).toBe(title);
+  });
+
+  it.each([false, true])('announces the checked receipt without replay (later typing: %s)', async newer => {
+    let receipt: Record<string, unknown> | undefined, visible = false;
+    const h = await loadEditor({ search: '?tk=tk1', rawPostResponses: true, fetch: async (url, init) => {
+      if (init?.method === 'PUT') {
+        const sent = JSON.parse(String(init.body));
+        receipt = { ...sent, ownerUserId: EDITOR_OWNER, lastSaveId: sent.saveId, updatedAt: '2026-11-28T09:00:00Z' };
+        throw new Error('response lost');
+      }
+      if (url !== '/posts/tk1') return response([]);
+      if (receipt && !visible) return response({}, 503);
+      return response(receipt || { ...fullPair(), ownerUserId: EDITOR_OWNER, lastSaveId: null, updatedAt: '2026-11-27T09:00:00Z' });
+    } });
+    const title = h.el('deTitle'), status = h.el('draftSaveState'), panel = h.document.querySelector('.write-recovery')!;
+    title.value = 'One save'; title.fire('input'); saveShortcut(title, true);
+    await settle();
+    expect(panel.querySelector('p')!.textContent).toBe(ui.en['editor.chrome.writeUnknown']);
+    expect(status.textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    if (newer) { title.value = 'Unsent'; title.fire('input'); }
+    visible = true; panel.querySelector('button')!.click(); await settle();
+    expect(h.requests.filter(r => r.options.method === 'PUT')).toHaveLength(1);
+    expect(status.textContent).toMatch(newer ? ui.en['editor.chrome.saveNewer'] : /^Draft saved at \d\d:\d\d\.$/);
+    expect(panel.hidden).toBe(true);
+    if (!newer) {
+      h.el('saveDraft').click(); await settle();
+      expect(status.textContent).toBe(ui.en['editor.chrome.saveNoChanges']);
+      expect(h.requests.filter(r => r.options.method === 'PUT')).toHaveLength(1);
+    }
+  });
+
+  it('preserves a definite refusal and its retry until a corrected direct save succeeds', async () => {
+    const h = await loadEditor({ fetch: async (url, init) => {
+      if (url !== '/posts' || init?.method !== 'POST') return response([]);
+      const sent = JSON.parse(String(init.body));
+      return sent.de.title === 'Corrected' ? response({ ...fullPair(), ...sent }) : response({ error: 'Invalid coordinates' }, 422);
+    } });
+    h.api.populateForm(fullPair());
+    const title = h.el('deTitle'), error = h.el('actionError');
+    title.fire('input'); saveShortcut(title); await settle();
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toContain('Invalid coordinates');
+    expect(error.textContent).toContain('Save draft again');
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    title.value = 'Corrected'; title.fire('input');
+    expect(error.hidden).toBe(false);
+    h.el('saveDraft').click(); await settle();
+    expect(error.hidden).toBe(true);
+    expect(h.requests.filter(r => r.options.method === 'POST').map(r => JSON.parse(String(r.options.body)).de.title))
+      .toEqual([fullPair().de.title, 'Corrected']);
+  });
+
   it.each([false, true])('persists both rapid save intents without saving later typing (new post: %s)', async (newPost) => {
     const posts = memoryPostStore();
     if (!newPost) await posts.upsertDraft(fullPair());
@@ -3176,6 +3253,11 @@ const reviewConfig = {
 const providerUrl = reviewConfig.aiBaseUrl + '/chat/completions';
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+function saveShortcut(target: Element, mac = false) {
+  const event = new EditorEvent('keydown', { key: 's', bubbles: true, cancelable: true, metaKey: mac, ctrlKey: !mac });
+  target.dispatchEvent(event);
+  return event;
+}
 
 function reviewResult(title = 'Four days exploring Bucharest'): EditorialReviewResult {
   return {
@@ -4569,6 +4651,42 @@ describe('inline gallery editing', () => {
     await settleAll();
     expect(h.document.querySelectorAll('.editor-gallery__alt').map((field) => field.value))
       .toEqual(['', '', 'English', 'English']);
+  });
+
+  it.each([false, true])('reserves manual gallery preparation ahead of preview without capturing later typing (edited: %s)', async edited => {
+    const pair = pairWithGallery(), network = mediaNetwork([]);
+    const held = Promise.withResolvers<void>();
+    let holding = false;
+    const h = await loadEditor({ fetch: async (url, init) => {
+      if (url.startsWith('/media')) return network(url, init);
+      if (init?.method) return response({ ...pair, ...JSON.parse(String(init.body)) });
+      return response([]);
+    }, galleryFetch: async (url, init) => {
+      if (holding) await held.promise;
+      return analyzeRequest(url, init);
+    } });
+    h.api.populateForm(pair); await settleAll();
+    holding = true;
+    const field = h.document.querySelector('.editor-gallery__alt')!;
+    field.value = 'Click-time alt'; field.fire('input');
+    h.el('saveDraft').click();
+    expect(h.el('saveDraft').getAttribute('aria-busy')).toBe('true');
+    const title = h.el('deTitle');
+    if (edited) { title.value = 'Changed during preparation'; title.fire('input'); }
+    saveShortcut(title);
+    if (!edited) h.el('previewBtn').click();
+    held.resolve(); await settleAll();
+    const writes = h.requests.filter(r => r.options.method === 'POST' || r.options.method === 'PUT');
+    expect(writes.map(r => r.options.method)).toEqual(edited ? [] : ['POST', 'PUT']);
+    expect(h.el('saveDraft').disabled).toBe(false);
+    if (edited) {
+      expect(h.el('actionError').textContent).toBe(ui.en['editor.chrome.savePreparationChanged']);
+      expect(title.value).toBe('Changed during preparation');
+      expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    } else {
+      expect(JSON.parse(String(writes[0]!.options.body)).de.bodyMarkdown).toContain('Click-time alt');
+      expect(h.el('actionStatus').querySelector('a')!.href).toContain('/preview?locale=de');
+    }
   });
 
   it('flushes every pending manual photo description before saving, across locale switches', async () => {
@@ -6123,6 +6241,21 @@ describe('reopening a saved story (#657)', () => {
     expect(dialog.open).toBe(true);
     dialog.returnValue = choice; dialog.close(); h.flushDialogEvents();
   };
+
+  it('skips only a confirmed clean existing draft, never a required preview write or incomplete load', async () => {
+    const h = await open(new Map());
+    h.el('saveDraft').click(); await settle();
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveNoChanges']);
+    expect(h.requests.filter(isPut)).toHaveLength(0);
+    h.el('previewBtn').click(); await settle();
+    expect(h.requests.filter(isPut)).toHaveLength(1);
+    expect(h.el('actionStatus').querySelector('a')!.href).toContain('/preview?locale=de');
+    const partial = pair();
+    Reflect.deleteProperty(partial.en, 'bodyMarkdown');
+    const uncertain = await open(new Map(), { fetch: async url => response(url === '/posts/tk1' ? partial : []) });
+    uncertain.el('saveDraft').click(); await settle();
+    expect(uncertain.requests.filter(isPut)).toHaveLength(1);
+  });
 
   it('drops only its own stashed B on reverting to A, then finds the older divergent C under a redundant copy', async () => {
     const storage = new Map<string, string>();
@@ -8114,6 +8247,7 @@ describe('Draft with AI in the real editor (#579)', () => {
     await flush();
     expect(saves()).toBe(0);
     h.el('draftClose').click();
+    h.el('enTitle').value = 'Unsaved title'; h.el('enTitle').fire('input');
     expect(press(h.el('enTitle')).defaultPrevented).toBe(true);
     await flush();
     expect(saves()).toBe(1);

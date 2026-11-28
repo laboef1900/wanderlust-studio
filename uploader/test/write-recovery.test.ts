@@ -148,6 +148,9 @@ describe('write outcome reconciliation', () => {
     const retained = JSON.parse([...f.local.map.values()][0]!);
     expect(retained.payload.de.title).toBe('Second');
     expect(retained.recovery.attempts.map((attempt: Attempt) => attempt.saveId)).toEqual([sent[1].saveId]);
+    const panel = f.dom.document.querySelector('.write-recovery')!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelector('p')!.textContent).toBe('writeAttemptsOne');
   });
   it.each(['normal', 'probe'] as const)('never adopts an acknowledgement belonging to another account (%s)', async mode => {
     const f = fixture(); f.edit('A private draft'); const other = randomUUID();

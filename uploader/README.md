@@ -919,10 +919,13 @@ Article titles grow and wrap in the editor while remaining single-line values in
 saved posts. Pasted line breaks become spaces; loaded and manually chosen slugs
 are not re-derived when the title changes.
 
-The command bar separates draft persistence from publish readiness:
-**Not saved yet**, **Unsaved changes**, **Saving…**, or **Saved to server**.
-Edits made during an in-flight save remain dirty until a later save includes them.
-Failed saves and cancelled URL-change confirmations retain the unsaved form.
+**Save draft** and **Cmd/Ctrl+S** share the command bar's live status. A confirmed
+unchanged draft reports **No changes to save** without writing. During preparation
+and saving the button reads **Saving…**; the manuscript stays editable. A receipt
+shows the save time or explains that newer edits remain unsaved. If an edit
+arrives while gallery descriptions are being prepared, review and save again.
+Correct a refused save and retry; for an unknown outcome use **Check again**.
+Save & preview, Save & leave, Publish and GPX still perform their own required writes.
 A browser recovery stash is not a server save, and saving a published post's draft
 does not change its live version.
 Restoring a local draft retains the saved-version token it was edited against.

@@ -120,6 +120,36 @@ test('a fresh editor offers only the other tab’s unsaved copy, with a safe key
   await expect(dialog).not.toBeVisible();
 });
 
+test('manual save feedback stays visible and keeps keyboard focus on desktop and phone', async ({ page }) => {
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(`/admin/editor.html?tk=${studio.tk}`));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const title = page.locator('#deTitle'), status = page.locator('#draftSaveState'), button = page.locator('#saveDraft');
+  await expect(title).not.toHaveValue('');
+  const original = await title.inputValue();
+  let writes = 0;
+  page.on('request', req => { if (req.method() === 'PUT' && req.url() === studio.base + '/posts/' + studio.tk) writes++; });
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await button.press('Enter');
+    await expect(status).toHaveText('No changes to save.');
+    await expect(status).toBeInViewport();
+    await expect(button).toBeFocused();
+    const writing = `${original} ${width}`;
+    await title.fill(writing);
+    await title.press('Control+s');
+    await expect(status).toHaveText(/^Draft saved at \d\d:\d\d\.$/);
+    await expect(title).toBeFocused();
+    await expect(status).toBeInViewport();
+    const row = await status.boundingBox(), tools = await page.locator('.editor-commandbar__tools').boundingBox();
+    expect(row!.x + row!.width).toBeLessThanOrEqual(width);
+    expect(row!.y + row!.height).toBeLessThanOrEqual(tools!.y + 1);
+    expect((await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title).toBe(writing);
+  }
+  expect(writes).toBe(2);
+});
+
 test('rendered admin fields have nonempty accessible names after initialization', async ({ page }) => {
   await page.goto(studio.base + '/login');
   await page.getByLabel('Username', { exact: true }).fill(studio.username);

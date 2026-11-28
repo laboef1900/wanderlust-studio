@@ -270,7 +270,7 @@ window.WriteRecovery = (function () {
         && (options.kind !== 'posts' || body.translationKey === resource())
         && (options.kind !== 'pages' || body.key === resource());
     }
-    async function adopt(body, attempt, acknowledged) {
+    async function adopt(body, attempt, acknowledged, checked = false) {
       if (!uuid.test(body?.ownerUserId)) return false;
       if (body.ownerUserId !== owner || attempt.expectedOwnerId !== owner) {
         observeOwner(body.ownerUserId); return false;
@@ -293,11 +293,14 @@ window.WriteRecovery = (function () {
       comparison = null;
       needsProbe = false;
       status = options.showSavedNotice === false ? '' : options.guard.isDirty() ? copy.saveNewer : copy.writeSaved;
+      if (options.kind === 'posts' && attempts.length) status = attempts.length === 1
+        ? copy.writeAttemptsOne : copy.writeAttemptsMany.replace('{count}', String(attempts.length));
       if (options.guard.isDirty() || attempts.length) options.guard.stashNow();
       render();
+      options.acknowledged?.(attempt.generation, checked);
       return true;
     }
-    async function probe() {
+    async function probe(checked = false) {
       if (!owner || paused) return false;
       needsProbe = true;
       status = copy.writeChecking; render();
@@ -316,7 +319,7 @@ window.WriteRecovery = (function () {
         if (!canAdopt(body.ownerUserId)) { observeOwner(body.ownerUserId); return false; }
         if (!validContent(body) || !(body.lastSaveId === null || typeof body.lastSaveId === 'string')) throw new Error('unsupported');
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
-        if (matched) return await adopt(body, matched, false);
+        if (matched) return await adopt(body, matched, false, checked);
         needsProbe = false;
         const base = options.base();
         if (!unsafeRestore && body.updatedAt === base) status = pending ? copy.writeNotVisible : '';
@@ -368,14 +371,14 @@ window.WriteRecovery = (function () {
     }
     check.addEventListener('click', async () => {
       if (busy || paused) return;
-      busy = true; render(); try { await probe(); } finally { busy = false; render(); }
+      busy = true; render(); try { await probe(true); } finally { busy = false; render(); }
     });
     resume.addEventListener('click', async () => {
       try {
         const response = await fetch('/auth/me', { cache: 'no-store' });
         if (!response.ok) return;
         const auth = await response.json();
-        if (resumeOwner(auth.userId)) await probe();
+        if (resumeOwner(auth.userId)) await probe(true);
       } catch (_) { /* stays paused, never a replay */ }
     });
     keepEditing.addEventListener('click', () => {

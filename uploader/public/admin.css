@@ -3511,7 +3511,8 @@ body.editor-page .editor-readiness > .locale-chip {
 body.editor-page .editor-readiness .locale-chip-link { min-height: var(--control-h-sm); text-align: left; }
 
 body.editor-page .editor-save-state {
-  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   margin: 0;
   color: var(--ink);
   font-size: 0.8125rem;
@@ -3548,11 +3549,8 @@ body.editor-page .lang-switch-bar .tab-btn {
   padding: 0.125rem 0.65rem;
   font-size: 0.8125rem;
 }
-body.editor-page :is(#draftSaveState, #publicationState, #publicationRetry, #publicationQualifier, #publishChecklist) {
+body.editor-page :is(#publicationState, #publicationRetry, #publicationQualifier, #publishChecklist) {
   display: none !important;
-}
-body.editor-page .editor-commandbar__status:not(:has(> :is(#translationUndo:not([hidden]), #actionStatus:not(:empty), #actionError:not([hidden])))) {
-  display: none;
 }
 /* Translate sits in the nav row and keeps the command bar's 2rem on every
    pointer (DESIGN.md, command-bar controls). */
@@ -4903,6 +4901,9 @@ body.editor-page .locale-chip-link:where(:not(:disabled)):hover { background: no
 
   body.editor-page .editor-commandbar__status {
     grid-row: 3;
+  }
+  body.editor-page .editor-commandbar__tools {
+    grid-row: 4;
   }
 
   body.editor-page .editor-commandbar__actions > button {
