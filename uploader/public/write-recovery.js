@@ -3,6 +3,54 @@ window.WriteRecovery = (function () {
   'use strict';
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+  const point = value => object(value) && Number.isFinite(value.lat) && Number.isFinite(value.lng);
+  const photo = value => object(value) && typeof value.src === 'string' && typeof value.alt === 'string'
+    && Number.isFinite(value.width) && Number.isFinite(value.height)
+    && (value.format === undefined || value.format === 'jpeg')
+    && (value.focus === undefined || Number.isFinite(value.focus?.x) && Number.isFinite(value.focus?.y));
+  function bilingualDraft(post) {
+    const s = post?.shared;
+    return object(s) && strings(s.categories) && strings(s.tags)
+      && typeof s.featured === 'boolean' && typeof s.commentsEnabled === 'boolean'
+      && ['date', 'region', 'countryCode', 'route'].every(k => s[k] === undefined || typeof s[k] === 'string')
+      && (s.coordinates === undefined || point(s.coordinates))
+      && (s.stops === undefined || Array.isArray(s.stops) && s.stops.every(stop => point(stop) && typeof stop.name === 'string'))
+      && ['de', 'en'].every(locale => {
+        const row = post[locale];
+        return row?.locale === locale && typeof row.omitted === 'boolean'
+          && ['slug', 'title', 'excerpt', 'country', 'bodyMarkdown'].every(field => typeof row[field] === 'string')
+          && object(row.images) && Object.values(row.images).every(image => object(image)
+            && Number.isInteger(image.width) && Number.isInteger(image.height)
+            && ['alt', 'caption'].every(k => image[k] == null || typeof image[k] === 'string'))
+          && (row.keyFacts === undefined || object(row.keyFacts) && Object.values(row.keyFacts).every(v => typeof v === 'string'))
+          && (row.heroImage === undefined || photo(row.heroImage)) && (row.titleImage === undefined || photo(row.titleImage));
+      });
+  }
+  // GET serializes stored rows (including the placeholder hero and omitted
+  // language); buildPayload serializes editor fields. Only a complete GET can
+  // authorize snapshotting its just-populated editor representation.
+  function completePost(post, key) {
+    if (!bilingualDraft(post) || !key || post.translationKey !== key || !validDate(post.updatedAt)
+      || !['draft', 'published'].includes(post.status)
+      || post.publication?.availability !== 'available' || post.publication.status !== post.status
+      || !(post.lastSaveId === null || uuid.test(post.lastSaveId))
+      || !['de', 'en'].every(l => photo(post[l].heroImage)
+        && (post[l].publishedAt === null || validDate(post[l].publishedAt)))) return false;
+    const s = post.shared;
+    return ['date', 'region', 'countryCode'].every(field => typeof s[field] === 'string')
+      && point(s.coordinates) && !Object.hasOwn(post, 'galleryAlts');
+  }
+  // Compare every own JSON field and preserve array order. Only the root
+  // concurrency echo may differ, after its provenance has been checked.
+  function sameJSON(a, b, ignoreBase = false) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k)
+      && (ignoreBase && k === 'updatedAt' || sameJSON(a[k], b[k])));
+  }
   function create(options) {
     let owner = null;
     let paused = false;
@@ -179,6 +227,17 @@ window.WriteRecovery = (function () {
       return { version: 1, expectedOwnerId: owner, kind: options.kind, resource: resource(), createKey,
         baseUpdatedAt: options.base(), attempts: structuredClone(attempts) };
     }
+    function settled() {
+      return !!owner && !busy && !unsafeRestore && !unresolved() && attempts.length === 0;
+    }
+    function settledCopy(payload, state) {
+      return settled() && options.kind === 'posts' && !!options.resourceId()
+        && state?.version === 1 && state.expectedOwnerId === owner && state.kind === 'posts'
+        && state.resource === options.resourceId() && uuid.test(state.createKey) && validDate(state.baseUpdatedAt)
+        && Array.isArray(state.attempts) && state.attempts.length === 0
+        && Object.keys(state).every(k => ['version', 'expectedOwnerId', 'kind', 'resource', 'createKey', 'baseUpdatedAt', 'attempts'].includes(k))
+        && payload?.translationKey === state.resource && payload.updatedAt === state.baseUpdatedAt && bilingualDraft(payload);
+    }
     function restore(state) {
       // A corrupt/missing base must never inherit the initial server load's token.
       unsafeRestore = true;
@@ -227,8 +286,10 @@ window.WriteRecovery = (function () {
       }
       await options.adopt(saved, attempt, acknowledged ? body : null);
       if (!canAdopt(body.ownerUserId)) return false;
-      options.guard.markClean(attempt.generation);
       attempts = attempts.filter(item => item.saveId !== attempt.saveId);
+      // A receipt for one attempt cannot retire evidence for another, even
+      // when the form generation matches. Stash destination-first below.
+      options.guard.markClean(attempt.generation, options.kind === 'posts' && attempts.length > 0);
       comparison = null;
       needsProbe = false;
       status = options.showSavedNotice === false ? '' : options.guard.isDirty() ? copy.saveNewer : copy.writeSaved;
@@ -272,6 +333,7 @@ window.WriteRecovery = (function () {
       if (unsafeRestore || options.resourceId() && !validDate(options.base()) && !(options.kind === 'pages' && options.base() === null)) {
         status = copy.writeUnsafeBase; render(); return false;
       }
+      options.invalidateBaseline?.();
       busy = true;
       const sentPayload = structuredClone(payload);
       if (options.kind === 'posts') sentPayload.translationKey = resource();
@@ -367,7 +429,7 @@ window.WriteRecovery = (function () {
      * checked or unknown, a changed stored version awaits comparison, or the session
      * belongs to another account. Writes that carry the version token must wait. */
     function unresolved() { return paused || needsProbe || !!comparison; }
-    return { initialize, ownerId: () => owner, canAdopt, observeOwner, resumeOwner, exportState, restore, save, probe, unresolved, createKey: () => createKey };
+    return { initialize, ownerId: () => owner, canAdopt, observeOwner, resumeOwner, exportState, restore, save, probe, unresolved, settled, settledCopy, createKey: () => createKey };
   }
-  return { create };
+  return { create, completePost, sameJSON };
 })();

@@ -549,6 +549,17 @@
       </div>
     </main>
 
+    <dialog id="localDraftDialog" class="admin-modal" aria-labelledby="localDraftTitle" aria-describedby="localDraftBody">
+      <form method="dialog">
+        <h2 id="localDraftTitle" class="card-heading"></h2>
+        <p id="localDraftBody" class="help admin-modal__body"></p>
+        <div class="admin-modal__foot">
+          <button type="submit" value="keep" id="localDraftKeep" class="btn-secondary" autofocus></button>
+          <button type="submit" value="discard" id="localDraftDiscard" class="btn-remove" hidden></button>
+          <button type="submit" value="restore" id="localDraftRestore"></button>
+        </div>
+      </form>
+    </dialog>
     <!-- The publish confirmation, and the one place publication languages are
          chosen. It sits outside the main element on purpose: its checkboxes
          must never reach the draft's dirty, stash and invalidation listeners.
@@ -798,8 +809,20 @@
       let loadedUpdatedAt = null;
       let loadBlocked = true;
       let recoveryDraft = null; // immutable pre-reload form while population is unsafe
-      // A restored stash that records no usable base version (#345): its content
-      // cannot be checked against what is stored, so it is never saved.
+      let serverDraft = null; // only a complete, uncontended existing-post GET can establish this
+      function invalidateBaseline() { serverDraft = null; }
+      function setPostBase(value) {
+        if (loadedUpdatedAt !== value) invalidateBaseline();
+        loadedUpdatedAt = value;
+      }
+      function comparableCopy(payload, recovery) {
+        return serverDraft !== null && !loadBlocked && !recoveryDraft && !pendingSaves
+          && serverDraft.owner === writeRecovery.ownerId() && serverDraft.payload.translationKey === currentTk
+          && serverDraft.payload.updatedAt === loadedUpdatedAt && writeRecovery.settledCopy(payload, recovery);
+      }
+      function redundantCopy(payload, recovery) {
+        return comparableCopy(payload, recovery) && WriteRecovery.sameJSON(payload, serverDraft.payload, true);
+      }
       let storyReview = null;
       let excerptAssist = null;
       let articleTranslation = null;
@@ -918,6 +941,7 @@
       const guard = DraftGuard.createDraftGuard({
         resource: initialTk ? 'post:' + initialTk : 'new',
         recovery: () => writeRecovery?.exportState(),
+        isRedundant: (payload, recovery) => !partialStopCount() && redundantCopy(payload, recovery),
         collect: () => recoveryDraft || collectDraft(),
         onSave: () => doSaveDraft(),
         onChange: (dirty) => {
@@ -977,7 +1001,8 @@
         resourceId: () => currentTk || initialTk, base: () => loadedUpdatedAt,
         collect: () => recoveryDraft || buildPayload(),
         describe: describeVersion,
-        restoreBase: (value) => { loadedUpdatedAt = value; articleTranslation?.invalidate(); storyDraft?.changed(); },
+        invalidateBaseline,
+        restoreBase: (value) => { invalidateBaseline(); setPostBase(value); articleTranslation?.invalidate(); storyDraft?.changed(); },
         error: (body, status) => showErr(SiteLanguage.error(body) || refusal('save', body, status)),
         adopt: async (body, attempt, acknowledgement) => {
           articleTranslation?.invalidate();
@@ -996,7 +1021,8 @@
             $('pageTitle').textContent = 'Edit post';
           }
           publicationRefresh.accept({ publication: body.publication });
-          loadedUpdatedAt = body.updatedAt;
+          invalidateBaseline();
+          setPostBase(body.updatedAt);
           loadedSlugs.de = body.de?.slug || '';
           loadedSlugs.en = body.en?.slug || '';
           savedRequestedLocales = language.locales.filter((locale) => body[locale] && !body[locale].omitted);
@@ -1009,7 +1035,8 @@
           articleTranslation?.invalidate();
           storyDraft?.changed();
           currentTk = body.translationKey;
-          loadedUpdatedAt = body.updatedAt;
+          invalidateBaseline();
+          setPostBase(body.updatedAt);
           loadedSlugs.de = body.de?.slug || '';
           loadedSlugs.en = body.en?.slug || '';
           guard.setResource('post:' + currentTk);
@@ -2999,7 +3026,7 @@
             showErr(BuildReporting.text('unknown')); setStatus(''); return;
           }
           publicationRefresh.accept({ publication: body.publication });
-          if (body.updatedAt) loadedUpdatedAt = body.updatedAt;
+          if (body.updatedAt) setPostBase(body.updatedAt);
           for (const locale of selection) {
             publishedLocales[locale] = true;
             slugFieldFor(locale).disabled = true;
@@ -3054,7 +3081,7 @@
           // Unpublish is an emergency brake even from a stale tab. Advancing
           // its save token is safe only if no unseen edit preceded the brake.
           if (body.previousUpdatedAt === loadedUpdatedAt && body.updatedAt) {
-            loadedUpdatedAt = body.updatedAt;
+            setPostBase(body.updatedAt);
           }
           publicationRefresh.accept({ publication: body.publication });
           for (const locale of ['de', 'en']) slugFieldFor(locale).disabled = publishedLocales[locale];
@@ -3226,6 +3253,9 @@
         // Reload explicitly replaces the editing base; older queued intents
         // must never be replayed against that newly accepted foreign version.
         const reloadEpoch = ++writeEpoch;
+        invalidateBaseline();
+        const initialLoad = !snapshot && deferRouteRefresh && tk === initialTk && !currentTk;
+        const openingGeneration = guard.snapshot();
         loadBlocked = true;
         installPublication({ publication: { availability: 'unavailable' } });
         setStatus('Loading…');
@@ -3245,6 +3275,12 @@
           if (!writeRecovery.canAdopt(post.ownerUserId)) {
             writeRecovery.observeOwner(post.ownerUserId);
             showErr(editorCopy.writeOwnerChanged);
+            return true;
+          }
+          if (post.translationKey !== tk || !post.shared || !post.de || !post.en
+            || initialLoad && (guard.isDirty() || guard.snapshot() !== openingGeneration)) {
+            showErr(editorCopy.reloadFailed);
+            setStatus('');
             return true;
           }
           for (const locale of ['de', 'en']) publishedLocales[locale] = Boolean(post[locale]?.publishedAt);
@@ -3276,12 +3312,18 @@
           setStatus('');
           return true;
         }
-        currentTk = post.translationKey || tk;
+        currentTk = tk;
         void JourneysUI.claim(currentTk, $('journeyClaim'));
-        loadedUpdatedAt = post.updatedAt || null;
+        setPostBase(post.updatedAt || null);
         loadedSlugs.de = post.de?.slug || '';
         loadedSlugs.en = post.en?.slug || '';
         recoveryDraft = null;
+        if (initialLoad && !guard.isDirty() && guard.snapshot() === openingGeneration && writeRecovery.settled()
+          && WriteRecovery.completePost(post, tk)) {
+          // No await between population and snapshot. Never use a save intent
+          // or the post-click DOM as a stand-in for what the server stored.
+          serverDraft = { owner: post.ownerUserId, payload: structuredClone(collectDraft()) };
+        }
         updateLocaleChip();
         $('pageTitle').textContent = 'Edit post';
         showErr('');
@@ -3397,7 +3439,7 @@
           });
         },
         saveError: () => $('actionError').textContent,
-        setBaseUpdatedAt: (value) => { loadedUpdatedAt = value; },
+        setBaseUpdatedAt: setPostBase,
         adoptStops: (stops) => {
           if (!Array.isArray(stops) || stops.some((stop) => !stop.name || !Number.isFinite(stop.lat) || !Number.isFinite(stop.lng))) throw new Error('invalid stops');
           stops.forEach((stop) => addStopRow(stop.name, stop.lat, stop.lng));
@@ -3425,6 +3467,33 @@
           noGeometry: GpxCopy.en.mapNoGeometry,
         },
       });
+      function localCopyDecision(stash) {
+        const dialog = $('localDraftDialog');
+        const generation = guard.snapshot(), version = formVersion, epoch = writeEpoch;
+        const owner = stash.ownerUserId, resource = currentTk, base = loadedUpdatedAt;
+        const eligible = () => writeRecovery.canAdopt(owner) && !guard.isDirty() && !pendingSaves
+          && resource === currentTk && base === loadedUpdatedAt && generation === guard.snapshot() && version === formVersion && epoch === writeEpoch;
+        if (!eligible() || typeof dialog.showModal !== 'function') return null;
+        const before = structuredClone(collectDraft());
+        $('localDraftTitle').textContent = editorCopy.restoreTitle;
+        $('localDraftBody').textContent = editorCopy.restoreBody.replace('{time}', AdminFormat.dateTime(stash.savedAt));
+        $('localDraftKeep').textContent = editorCopy.restoreKeep;
+        $('localDraftRestore').textContent = editorCopy.restoreConfirm;
+        const discard = $('localDraftDiscard');
+        discard.textContent = editorCopy.restoreDiscard;
+        discard.hidden = !stash.knownEnvelope || !comparableCopy(stash.payload, stash.recovery);
+        dialog.returnValue = '';
+        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+        dialog.showModal();
+        return { closed, apply() {
+          const choice = dialog.returnValue;
+          // Escape gives no consent, not even to deferring a record.
+          if (!choice) return 'cancel';
+          if (!eligible() || !WriteRecovery.sameJSON(before, collectDraft())
+            || choice === 'discard' && (discard.hidden || !comparableCopy(stash.payload, stash.recovery))) return false;
+          return guard.decideRestore(stash, choice, generation) && choice;
+        } };
+      }
       // ---- init ----
       (async () => {
         const s = await Auth.ensureAuthed();
@@ -3462,18 +3531,18 @@
           setStatus('New post. Fill in the fields and Save draft.');
         }
 
-        // Offer to restore a locally stashed draft (tab close, network loss, or a
-        // 401 mid-edit). Populating above fired CodeMirror change events, so settle
-        // the guard's dirty state here either way.
-        const stash = guard.tryRestore();
-        if (stash && !guard.wasDismissed(stash)) {
-          const restore = await AdminConfirm.ask({
-            title: editorCopy.restoreTitle,
-            body: editorCopy.restoreBody.replace('{time}', AdminFormat.dateTime(stash.savedAt)),
-            confirmLabel: editorCopy.restoreConfirm,
-          });
-          if (restore) {
-            if (!guard.adopt(stash)) return;
+        const stash = guard.tryRestore(s => guard.wasDismissed(s) || s.knownEnvelope && redundantCopy(s.payload, s.recovery));
+        if (stash) {
+          let choice;
+          try {
+            const decision = localCopyDecision(stash);
+            if (decision) { await decision.closed; choice = decision.apply(); }
+          } catch (_) { /* no consent on a dialog, form or storage failure */ }
+          if (!choice) showErr(editorCopy.restoreNotApplied);
+          if (choice === 'restore') {
+            // Install its actual base (or the unsafe-base block) before any
+            // partial population failure can re-stash stale content.
+            const validRecovery = writeRecovery.restore(stash.recovery);
             storyReview?.invalidate();
             let populated = true;
             try {
@@ -3504,11 +3573,11 @@
               guard.restoreGeneration(stash.generation);
               // The stash's version and unresolved attempts come back with it (#305,
               // #345): a base that cannot be judged blocks saving instead of guessing.
-              if (!writeRecovery.restore(stash.recovery)) {
+              if (!validRecovery) {
                 // @ai-warning #345: drop the freshly loaded token too. Otherwise a later
                 // re-stash records it as this draft's base, and the next restore would
                 // save stale content over the newer version without a conflict.
-                loadedUpdatedAt = null;
+                setPostBase(null);
                 loadBlocked = true;
                 showErr(editorCopy.writeUnsafeBase);
               } else {
@@ -3517,13 +3586,7 @@
               renderDraftState();
               setStatus(editorCopy.writeRestored + (keptLiveSlugs ? ' ' + editorCopy.restoreSlugsKept : ''));
             }
-          } else {
-            guard.dismissRestore(stash);
           }
-        } else if (stash) {
-          guard.dismissRestore(stash);
-        } else {
-          guard.markClean();
         }
         publicationRefresh.start();
         // A failed post load is not a reconciled baseline, even if a stash was

@@ -23,8 +23,9 @@ interface Guard {
   snapshot(): number;
   isDirty(): boolean;
   stashNow(): void;
-  tryRestore(): Stash | null;
+  tryRestore(skip?: (candidate: Stash) => boolean): Stash | null;
   adopt(stash: Stash | null): void;
+  decideRestore(stash: Stash, choice: string, generation: number): boolean;
   dismissRestore(stash: Stash | null): void;
   wasDismissed(stash: Stash | null): boolean;
   setResource(resource: string): void;
@@ -33,7 +34,7 @@ interface Guard {
 }
 interface DraftGuardApi {
   safeNextPath(raw: string | null): string;
-  createDraftGuard(opts: { resource: string; collect: () => unknown; debounceMs?: number }): Guard;
+  createDraftGuard(opts: { resource: string; collect: () => unknown; debounceMs?: number; isRedundant?: (payload: unknown) => boolean }): Guard;
 }
 
 describe('DraftGuard link protocols', () => {
@@ -341,6 +342,22 @@ describe('DraftGuard.createDraftGuard', () => {
     expect(guard.wasDismissed(stash)).toBe(false); // can't record → treated as not dismissed
   });
 
+  it('falls back to a destination-first backup when the exact own record cannot be retired', () => {
+    const sb = makeSandbox();
+    let title = 'B';
+    const guard = sb.api.createDraftGuard({ resource: KEY, collect: () => ({ title }), isRedundant: () => title === 'A' });
+    guard.markDirty(); sb.flushTimers();
+    const original = guard.tryRestore()!;
+    const changed = sb.store.get(original.key!)! + ' ';
+    sb.store.set(original.key!, changed);
+    title = 'A'; guard.markDirty(); sb.fire('pagehide');
+    expect(guard.isDirty()).toBe(true);
+    expect(sb.store.get(original.key!)).toBe(changed);
+    expect([...sb.store.values()].some(raw => JSON.parse(raw).payload.title === 'A')).toBe(true);
+    expect(guard.decideRestore(original, 'discard', guard.snapshot())).toBe(false);
+    expect(sb.store.get(original.key!)).toBe(changed);
+  });
+
   it('markClean with a current snapshot token cleans normally after a save', () => {
     const sb = makeSandbox();
     const guard = sb.api.createDraftGuard({ resource: KEY, collect: () => ({ c: 3 }) });
@@ -577,16 +594,6 @@ describe('admin page wiring', () => {
     expect(editor).toContain('GalleryFence.withLayout(current.directives,');
   });
 
-  it('declining the restore prompt keeps the stash (non-destructive) instead of wiping it', () => {
-    // A misclicked Cancel must not destroy unsaved work: both editors gate the
-    // prompt on wasDismissed() and, when a stash exists but is not restored,
-    // call dismissRestore() (keeps the stash) rather than the stash-deleting
-    // tokenless markClean(). markClean() stays only for the no-stash branch.
-    for (const page of [editor, about]) {
-      expect(page).toContain('guard.wasDismissed(stash)');
-      expect(page).toContain('guard.dismissRestore(stash)');
-    }
-  });
 
 
 

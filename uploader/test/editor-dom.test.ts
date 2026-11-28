@@ -100,6 +100,8 @@ interface EditorOptions {
   auth?: () => Promise<Response>;
   rawPostResponses?: boolean;
   storage?: Map<string, string>;
+  session?: Map<string, string>;
+  holdRecovery?: boolean;
   galleryFetch?: Fetch;
   review?: Review;
   /** LLM.updateArticlePracticalDetails; default: the real browser transport against `fetch`. */
@@ -441,7 +443,7 @@ async function loadEditor(options: EditorOptions = {}) {
     SiteIdentity: { canonicalOrigin: options.canonicalOrigin ?? null },
     location: { search: options.search ?? '', pathname: '/admin/editor.html', href: 'http://localhost/admin/editor.html' + (options.search ?? ''), origin: 'http://localhost', host: 'localhost' },
     history: { replaceState() {} },
-    sessionStorage: storage(),
+    sessionStorage: storage(options.session),
     localStorage: local,
     fetch: async (url: string, init: RequestInit = {}) => {
       if (String(url) === '/gallery/analyze') {
@@ -613,7 +615,21 @@ async function loadEditor(options: EditorOptions = {}) {
   if (options.translate && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'translateArticle', options.translate);
   if (options.draft && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'draftArticle', options.draft);
   options.beforeModule?.(ctx);
-  await editorScript.runInContext(ctx);
+  const opening = Promise.withResolvers<void>();
+  const recover = el('localDraftDialog');
+  const show = recover.showModal.bind(recover);
+  recover.showModal = () => {
+    show();
+    const prompt = { title: el('localDraftTitle').textContent, body: el('localDraftBody').textContent };
+    prompts.push(prompt);
+    opening.resolve();
+    if (options.holdRecovery) return;
+    recover.returnValue = (typeof options.confirm === 'function' ? options.confirm(prompt) : options.confirm) ? 'restore' : 'keep';
+    recover.close();
+    dom.flushDialogEvents();
+  };
+  const initialized = editorScript.runInContext(ctx);
+  await (options.holdRecovery ? Promise.race([initialized, opening.promise]) : initialized);
   const api = vm.runInContext('({ populateForm, buildPayload, loadPost, doSaveDraft, renderAltAudit })', ctx) as EditorApi;
   return {
     api, el, editors, richEditors, created: dom.created, document: dom.document, requests, galleryRequests, stopRouteRequests, linkRequests, prompts, local, galleryPickers,
@@ -6086,6 +6102,120 @@ describe('revision restore with both locales dirty', () => {
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
     expect(h.requests.every(({ options }) => !options.method || options.method === 'GET')).toBe(true);
   });
+});
+
+describe('reopening a saved story (#657)', () => {
+  const token = '2026-11-27T12:00:00.000Z';
+  const pair = () => {
+    const post = fullPair();
+    for (const l of ['de', 'en'] as const) Object.assign(post[l], { omitted: false, publishedAt: null });
+    return { ...post, updatedAt: token, shared: { ...post.shared, featured: false, commentsEnabled: true } };
+  };
+  const open = (storage: Map<string, string>, options: EditorOptions = {}) => loadEditor({
+    search: '?tk=tk1', storage, fetch: async url => response(url === '/posts/tk1' ? pair() : []), ...options,
+  });
+  interface Harness { document: { body: Element | null }; el(id: string): Element; flushDialogEvents(): void }
+  const isPut = (request: { options: RequestInit }) => request.options.method === 'PUT';
+  const hide = (h: Harness) => h.document.body!.fire('pagehide');
+  const title = (h: Harness, value: string) => { h.el('deTitle').value = value; h.el('deTitle').fire('input'); };
+  const close = (h: Harness, choice: string) => {
+    const dialog = h.el('localDraftDialog');
+    expect(dialog.open).toBe(true);
+    dialog.returnValue = choice; dialog.close(); h.flushDialogEvents();
+  };
+
+  it('drops only its own stashed B on reverting to A, then finds the older divergent C under a redundant copy', async () => {
+    const storage = new Map<string, string>();
+    const a = await open(storage), c = await open(storage);
+    hide(a); expect(storage.size).toBe(0);
+    title(c, 'C'); hide(c);
+    const sibling = [...storage.entries()];
+    title(a, 'B'); hide(a);
+    expect(stashRecords(a.local).map(r => r.payload.de.title).sort()).toEqual(['B', 'C']);
+    title(a, pair().de.title); hide(a);
+    expect([...storage.entries()]).toEqual(sibling);
+    // Another tab explicitly preserved an identical copy, with a valid older
+    // base. Neither it nor the earlier differing copy belongs to this opener.
+    vm.runInContext('guard.stashNow()', a.ctx);
+    const same = stashRecords(a.local).find(r => r.payload.de.title === pair().de.title)!;
+    const raw = JSON.parse(storage.get(same.key)!);
+    raw.savedAt = '2099-01-01T00:00:00Z';
+    raw.recovery.baseUpdatedAt = raw.payload.updatedAt = '2026-10-01T00:00:00Z';
+    raw.payload.shared = Object.fromEntries(Object.entries(raw.payload.shared).reverse());
+    storage.set(same.key, JSON.stringify(raw));
+    const duplicateOnly = new Map([[same.key, JSON.stringify(raw)]]);
+    expect((await open(duplicateOnly)).prompts).toEqual([]);
+    expect(duplicateOnly.get(same.key)).toBe(JSON.stringify(raw));
+    const h = await open(storage, { confirm: true });
+    expect(h.el('deTitle').value).toBe('C');
+    expect(h.requests.filter(isPut)).toEqual([]);
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(h.requests.filter(isPut)).toHaveLength(1);
+    expect(JSON.parse(String(h.requests.find(isPut)!.options.body)).de.title).toBe('C');
+    expect([...storage.keys()]).toEqual([same.key]);
+    expect(storage.get(same.key)).toBe(JSON.stringify(raw));
+  });
+
+  it('defers one copy per session; explicit discard removes exactly the selected copy across restarts', async () => {
+    const storage = new Map<string, string>(), session = new Map<string, string>();
+    const b = await open(storage), c = await open(storage);
+    title(b, 'B'); hide(b); title(c, 'C'); hide(c);
+    const copies = [...storage.entries()];
+    const h = await open(storage, { holdRecovery: true, session });
+    expect(h.document.activeElement?.id).toBe('localDraftKeep');
+    expect(h.el('localDraftDiscard').hidden).toBe(false);
+    close(h, 'keep'); await settle();
+    expect([...storage.entries()]).toEqual(copies);
+    const next = await open(storage, { holdRecovery: true, session });
+    close(next, 'discard'); await settle();
+    expect(storage.size).toBe(1);
+    const restart = await open(storage, { holdRecovery: true });
+    close(restart, 'discard'); await settle();
+    expect(storage.size).toBe(0);
+    expect((await open(storage)).prompts).toEqual([]);
+  });
+
+  it.each(['owner', 'record', 'generation', 'silent field'] as const)('refuses a stale restore when %s changes while deciding', async change => {
+    const storage = new Map<string, string>();
+    const source = await open(storage);
+    title(source, 'Recover me'); hide(source);
+    const key = [...storage.keys()][0]!;
+    const h = await open(storage, { holdRecovery: true });
+    if (change === 'owner') vm.runInContext('writeRecovery.observeOwner(null)', h.ctx);
+    if (change === 'record') storage.set(key, storage.get(key)! + ' ');
+    if (change === 'generation') title(h, 'Typing');
+    if (change === 'silent field') h.el('deTitle').value = 'Typing';
+    const bytes = storage.get(key);
+    close(h, 'restore'); await settle();
+    expect(h.el('deTitle').value).toBe(['generation', 'silent field'].includes(change) ? 'Typing' : pair().de.title);
+    expect(h.el('actionError').textContent).toBe(ui.en['editor.chrome.restoreNotApplied']);
+    expect(storage.get(key)).toBe(bytes);
+    expect(h.requests.filter(isPut)).toEqual([]);
+  });
+
+  it.each(['incomplete locale', 'wrong key', 'unknown base', 'unresolved attempt', 'unexpected metadata', 'gallery edit', 'unknown field', 'body whitespace'] as const)(
+    'never suppresses a copy on %s', async reason => {
+      const storage = new Map<string, string>();
+      const source = await open(storage);
+      vm.runInContext('guard.stashNow()', source.ctx);
+      const key = [...storage.keys()][0]!;
+      const record = JSON.parse(storage.get(key)!);
+      const post = pair();
+      if (reason === 'incomplete locale') Reflect.deleteProperty(post.en, 'bodyMarkdown');
+      if (reason === 'wrong key') post.translationKey = 'elsewhere';
+      if (reason === 'unknown base') delete record.recovery.baseUpdatedAt;
+      if (reason === 'unresolved attempt') record.recovery.attempts.push({ saveId: webcrypto.randomUUID() });
+      if (reason === 'unexpected metadata') record.recovery.future = true;
+      if (reason === 'gallery edit') record.payload.galleryAlts = { de: [{ src: 'photo', value: 'work' }] };
+      if (reason === 'unknown field') record.payload.en.future = 'work';
+      if (reason === 'body whitespace') record.payload.de.bodyMarkdown += '\n';
+      const raw = JSON.stringify(record); storage.set(key, raw);
+      const h = await open(storage, { holdRecovery: true, fetch: async url => response(url === '/posts/tk1' ? post : []) });
+      if (!['gallery edit', 'unknown field', 'body whitespace'].includes(reason)) expect(h.el('localDraftDiscard').hidden).toBe(true);
+      close(h, ''); await settle();
+      expect(storage.get(key)).toBe(raw);
+      expect(h.requests.filter(isPut)).toEqual([]);
+    });
 });
 
 describe('restoring a local draft keeps the version it was edited against (#345)', () => {

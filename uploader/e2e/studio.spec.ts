@@ -85,6 +85,41 @@ test('sign in, save/reload, recover an expired session, and publish through a ke
   await publicPage.screenshot({ path: info.outputPath('published-story.png'), fullPage: true });
 });
 
+test('a fresh editor offers only the other tab’s unsaved copy, with a safe keyboard default', async ({ page, context }) => {
+  const editor = `/admin/editor.html?tk=${studio.tk}`;
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const title = page.locator('#deTitle');
+  await expect(title).not.toHaveValue('');
+  const stored = await title.inputValue();
+  await title.fill(stored + ' local edit');
+  const recordCount = () => page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('swl:draft:u:')).length);
+  await expect.poll(recordCount, { timeout: 10_000 }).toBe(1);
+
+  const reader = await context.newPage();
+  await reader.setViewportSize({ width: 320, height: 700 });
+  await reader.goto(studio.base + editor);
+  const dialog = reader.getByRole('dialog', { name: 'Restore unsaved draft?' });
+  await expect(dialog.getByRole('button', { name: 'Keep for later' })).toBeFocused();
+  const discard = dialog.getByRole('button', { name: 'Discard this local copy' });
+  await expect(discard).toBeInViewport();
+  expect(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true);
+  await reader.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  expect(await recordCount()).toBe(1);
+  await reader.reload();
+  await expect(discard).toBeVisible();
+  await discard.click();
+  await expect(dialog).not.toBeVisible();
+  // The dialog closes before the queued native close event applies the decision.
+  await expect.poll(recordCount).toBe(0);
+  await reader.reload();
+  await expect(reader.locator('#deTitle')).toHaveValue(stored);
+  await expect(dialog).not.toBeVisible();
+});
+
 test('rendered admin fields have nonempty accessible names after initialization', async ({ page }) => {
   await page.goto(studio.base + '/login');
   await page.getByLabel('Username', { exact: true }).fill(studio.username);

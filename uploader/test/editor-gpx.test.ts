@@ -376,6 +376,7 @@ function fullEditor(candidate: typeof preview, fetchOverride?: SetupOptions['fet
   };
   return {
     editor, api: editor.gpxEditor, element, requests, local,
+    flushDialogEvents: dom.flushDialogEvents,
     /** WriteRecovery's status line (the pause notice while the owner is unconfirmed). */
     recoveryMessage: () => recovery().querySelector('p')!.textContent,
     comparisonShown: () => !recovery().querySelector('details')!.hidden,
@@ -1545,7 +1546,6 @@ describe('explicitly adopting the stored version reconciles the real editor and 
   // its client-chosen key and the unacknowledged first save, which the restore
   // probe confirms before the identity gets its one route read.
   it.each([false, true])('initialization offers stash before its single final route refresh (existing: %s)', async (existing) => {
-    const restore = Promise.withResolvers<boolean>();
     const createKey = webcrypto.randomUUID();
     const saveId = webcrypto.randomUUID();
     const tk = existing ? 'pair-1' : createKey;
@@ -1561,11 +1561,12 @@ describe('explicitly adopting the stored version reconciles the real editor and 
       stash: existing
         ? stashRecord('post:pair-1', payload, '2026-10-28T10:00:00.000Z')
         : stashRecord('new', payload, null, { createKey, attempts: [{ saveId, expectedOwnerId: EDITOR_OWNER, resource: createKey, baseUpdatedAt: null, generation: 1, sentPayload: payload }] }),
-      confirm: async (title) => title === ui.en['editor.chrome.restoreTitle'] ? restore.promise : true,
     });
     await settle();
     expect(routeReads(h)).toHaveLength(0);
-    restore.resolve(true);
+    const dialog = h.element('localDraftDialog');
+    expect(dialog.open).toBe(true);
+    dialog.returnValue = 'restore'; dialog.close(); h.flushDialogEvents();
     await settle();
     expect(routeReads(h).map(({ url }) => url)).toEqual(['/posts/' + tk + '/route']);
     expect(h.element('deTitle').value).toBe(payload.de.title);
@@ -1654,6 +1655,11 @@ it('keeps failed initialization in recovery mode without a route-only read after
     initialize: true, tk: 'pair-1',
     stash: stashRecord('post:pair-1', payload, '2026-10-28T10:00:00.000Z'),
   });
+  await settle();
+  const dialog = h.element('localDraftDialog');
+  expect(dialog.open).toBe(true);
+  expect(h.element('localDraftDiscard').hidden).toBe(true);
+  dialog.returnValue = 'restore'; dialog.close(); h.flushDialogEvents();
   await settle();
   expect(h.element('deTitle').value).toBe(payload.de.title);
   expect(routeReads(h)).toEqual([]);
