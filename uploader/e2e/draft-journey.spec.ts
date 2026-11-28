@@ -1,0 +1,126 @@
+import { expect, test, type Page } from '@playwright/test';
+import { startStudio, type StudioFixture } from './fixture.js';
+
+let studio: StudioFixture;
+test.beforeAll(async () => { studio = await startStudio(); });
+test.afterAll(async () => { await studio?.close(); });
+
+test('acknowledged draft survives Back → Edit; only an actual unsaved edit needs recovery', async ({ page, context }, info) => {
+  const endpoint = `${studio.base}/posts/${studio.tk}`;
+  const requests: string[] = [], responses: number[] = [], consoleTypes: string[] = [], failures: string[] = [];
+  const errors: string[] = [];
+  context.on('console', msg => {
+    if (['warning', 'error'].includes(msg.type())) consoleTypes.push(`${msg.type()}: ${msg.location().url === endpoint ? 'post endpoint' : msg.location().url ? 'other resource' : 'no URL'}`);
+  });
+  context.on('weberror', event => errors.push(event.error().name));
+  context.on('request', req => { if (req.url() === endpoint && req.method() === 'PUT') requests.push(req.method()); });
+  context.on('response', res => { if (res.url() === endpoint && res.request().method() === 'PUT') responses.push(res.status()); });
+  context.on('requestfailed', req => failures.push(`${req.method()} ${new URL(req.url()).pathname.replaceAll(studio.tk, ':post')}: ${req.failure()?.errorText}`));
+  await context.route('**/*', route => [studio.base, studio.imageBase].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
+  const records = (p: Page) => p.evaluate(tk => Object.keys(localStorage)
+    .filter(k => k.startsWith('swl:draft:u:') && k.includes(`:post:${tk}:`) && k.includes(':record:'))
+    .map(k => JSON.parse(localStorage.getItem(k)!).savedAt as string).sort(), studio.tk);
+  async function measure(p: Page, step: string, count: number) {
+    const savedAt = await records(p);
+    console.log(JSON.stringify({ step, count: savedAt.length, savedAt }));
+    expect(savedAt).toHaveLength(count);
+    for (const timestamp of savedAt) expect(timestamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  }
+  const dbTitle = async () => (await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title;
+  const posts = `${studio.base}/admin/posts.html`;
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent('/admin/posts.html'));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const edit = page.getByRole('link', { name: /^Edit / }).filter({ hasText: /^Edit$/ });
+  await edit.click();
+  const editor = page.url(), title = page.locator('#deTitle'), save = page.locator('#saveDraft');
+  const status = page.locator('#draftSaveState'), dialog = (p: Page) => p.getByRole('dialog', { name: 'Restore unsaved draft?' });
+  const original = await dbTitle(), changed = original + ' saved', local = changed + ' revision';
+  await expect(title).toHaveValue(original);
+  await measure(page, 'initial', 0);
+  await page.goBack();
+  await expect(page).toHaveURL(posts);
+  await measure(page, 'clean leave', 0);
+  await edit.click();
+  await expect(title).toHaveValue(original);
+  await expect(dialog(page)).toBeHidden();
+  await title.fill(changed);
+  // Delay delivery only: the original request still reaches Fastify and Postgres.
+  const release = Promise.withResolvers<void>();
+  await page.route(endpoint, async route => { await release.promise; await route.continue(); }, { times: 1 });
+  await save.click();
+  try {
+    await expect(save).toBeDisabled();
+    await expect(save).toHaveAccessibleName('Saving…');
+    await expect(save).toHaveAttribute('aria-busy', 'true');
+    await page.keyboard.press('Control+s');
+  } finally { release.resolve(); }
+  await expect(status).toHaveText(/^Draft saved at \d\d:\d\d\.$/);
+  await expect(status).toHaveAttribute('aria-live', 'polite');
+  await expect(save).toBeFocused();
+  expect(await dbTitle()).toBe(changed);
+  await page.locator('#editorCommandbar').screenshot({ path: info.outputPath('desktop-saved.png') });
+  await measure(page, 'acknowledged', 0);
+  await page.goBack();
+  await expect(page).toHaveURL(posts);
+  await measure(page, 'Back after save', 0);
+  await edit.click();
+  await expect(title).toHaveValue(changed);
+  await save.click();
+  await expect(status).toHaveText('No changes to save.');
+  await measure(page, 'Edit after Back', 0);
+  const writer = await context.newPage();
+  await writer.goto(editor);
+  await expect(writer.locator('#deTitle')).toHaveValue(changed);
+  await writer.locator('#deTitle').press('Meta+s');
+  await expect(writer.locator('#draftSaveState')).toHaveText('No changes to save.');
+  expect(requests).toHaveLength(1);
+  await writer.locator('#deTitle').fill(local);
+  await expect.poll(async () => (await records(writer)).length).toBe(1);
+  await measure(writer, 'genuine debounce', 1);
+  await writer.close();
+  await measure(page, 'dirty tab closed', 1);
+  await page.reload();
+  await expect(dialog(page).getByRole('button', { name: 'Keep for later' })).toBeFocused();
+  await dialog(page).getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(title).toHaveValue(local);
+  await expect(page.locator('#actionStatus')).toContainText('Your local draft is back in the editor.');
+  expect(await dbTitle()).toBe(changed);
+  await title.press('Control+s');
+  await expect(save).toHaveAttribute('aria-busy', 'false');
+  console.log(JSON.stringify({ step: 'restore shortcut', responses, errorVisible: await page.locator('#actionError').isVisible(), consoleTypes, errors }));
+  await expect(status).toHaveText(/^Draft saved at \d\d:\d\d\.$/);
+  await expect(title).toBeFocused();
+  expect(await dbTitle()).toBe(local);
+  await measure(page, 'adopted save', 0);
+  await page.reload();
+  await expect(title).toHaveValue(local);
+  await expect(dialog(page)).toBeHidden();
+
+  // A malformed permalink exercises a real server refusal, not a mocked response.
+  const slug = page.getByLabel('Permalink (DE)'), originalSlug = await slug.inputValue();
+  await slug.fill('not a valid slug');
+  await save.click();
+  await page.getByRole('button', { name: 'Change URL', exact: true }).click();
+  const reason = page.locator('#actionError');
+  await expect(reason).toContainText(/slug.*choose Save draft again/i);
+  await expect(save).toBeEnabled();
+  expect(await dbTitle()).toBe(local);
+  await slug.fill(originalSlug);
+  const corrected = local + ' corrected';
+  await title.fill(corrected);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await save.click();
+  await expect(status).toHaveText(/^Draft saved at \d\d:\d\d\.$/);
+  await expect(status).toBeInViewport();
+  await expect(reason).toBeHidden();
+  await expect(save).toBeFocused();
+  await page.locator('#editorCommandbar').screenshot({ path: info.outputPath('phone-saved.png') });
+  expect(await dbTitle()).toBe(corrected);
+  await measure(page, 'corrected retry', 0);
+  console.log(JSON.stringify({ requests: requests.length, responses, consoleTypes, failures, errors }));
+  expect(responses).toEqual([200, 200, 400, 200]);
+  expect(requests).toHaveLength(4);
+  expect(errors).toEqual([]);
+});
