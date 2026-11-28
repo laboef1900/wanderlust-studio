@@ -139,7 +139,7 @@ describe('write outcome reconciliation', () => {
     });
     expect(await f.save()).toBe(false);
     const key = f.recovery.exportState().createKey;
-    f.edit('Second'); expect(await f.save()).toBe(true);
+    f.edit('Second'); expect(await f.save()).toBe(false);
     expect(writes).toBe(2); expect(reads).toBe(2);
     expect(f.guard.isDirty()).toBe(true);
     const sent = f.calls.filter(c => c.init?.method === 'POST').map(c => JSON.parse(String(c.init?.body)));

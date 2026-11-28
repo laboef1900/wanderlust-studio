@@ -808,6 +808,7 @@
       // every save so the server can 409 when another tab/user saved meanwhile.
       let loadedUpdatedAt = null;
       let loadBlocked = true;
+      let needsPostReload = false; // A rebase is not a successful full-form reload.
       let recoveryDraft = null; // immutable pre-reload form while population is unsafe
       let serverDraft = null; // only a complete, uncontended existing-post GET can establish this
       let acknowledgedGeneration = null;
@@ -818,7 +819,7 @@
         loadedUpdatedAt = value;
       }
       function comparableCopy(payload, recovery) {
-        return serverDraft !== null && !loadBlocked && !recoveryDraft && !pendingSaves
+        return serverDraft !== null && !payload?.unfinished && !loadBlocked && !recoveryDraft && !pendingSaves
           && serverDraft.owner === writeRecovery.ownerId() && serverDraft.payload.translationKey === currentTk
           && serverDraft.payload.updatedAt === loadedUpdatedAt && writeRecovery.settledCopy(payload, recovery);
       }
@@ -951,7 +952,7 @@
       const guard = DraftGuard.createDraftGuard({
         resource: initialTk ? 'post:' + initialTk : 'new',
         recovery: () => writeRecovery?.exportState(),
-        isRedundant: (payload, recovery) => !partialStopCount() && redundantCopy(payload, recovery),
+        isRedundant: redundantCopy,
         collect: () => recoveryDraft || collectDraft(),
         onSave: () => doSaveDraft(),
         onChange: (dirty) => {
@@ -1014,7 +1015,9 @@
         showSavedNotice: false,
         onAvailabilityChange: renderSaveButton,
         resourceId: () => currentTk || initialTk, base: () => loadedUpdatedAt,
-        collect: () => recoveryDraft || buildPayload(),
+        collect: () => recoveryDraft || collectDraft(),
+        validateStored: WriteRecovery.storedPost,
+        hasUnsavedFields: () => loadBlocked || Boolean(collectDraft().unfinished),
         describe: describeVersion,
         invalidateBaseline,
         acknowledged: (generation, checked) => {
@@ -1055,6 +1058,7 @@
           setStatus(isPublished ? editorCopy.saveLiveUnchanged : '');
         },
         rebase: (body) => {
+          if (needsPostReload || recoveryDraft) throw new Error(editorCopy.reloadFailed);
           articleTranslation?.invalidate();
           storyDraft?.changed();
           currentTk = body.translationKey;
@@ -1085,7 +1089,7 @@
         },
       });
       function showSaveReceipt() {
-        saveFeedback = guard.isDirty() ? editorCopy.saveNewer
+        saveFeedback = guard.snapshot() === acknowledgedGeneration && collectDraft().unfinished ? editorCopy.saveIncomplete : guard.isDirty() ? editorCopy.saveNewer
           : editorCopy.saveAt.replace('{time}', AdminFormat.time(loadedUpdatedAt));
       }
       function renderSaveButton() {
@@ -1565,16 +1569,22 @@
       $('deAddKeyFact').addEventListener('click', () => addKeyFactRow('de'));
       $('enAddKeyFact').addEventListener('click', () => addKeyFactRow('en'));
 
-      function collectKeyFacts(locale) {
-        const rows = $(locale + 'KeyFactsList').querySelectorAll('.keyfact-row');
-        if (!rows.length) return undefined;
-        const obj = {};
-        rows.forEach((r) => {
-          const l = r.querySelector('.keyfact-label').value.trim();
-          const v = r.querySelector('.keyfact-value').value.trim();
-          if (l) obj[l] = v;
-        });
-        return Object.keys(obj).length ? obj : undefined;
+      function collectKeyFacts(locale, unfinished) {
+        const rows = [...$(locale + 'KeyFactsList').querySelectorAll('.keyfact-row')];
+        const facts = Object.create(null);
+        let incomplete = false;
+        for (const row of rows) {
+          const label = row.querySelector('.keyfact-label').value;
+          const value = row.querySelector('.keyfact-value').value;
+          const key = label.trim();
+          if ((!key && (label || value)) || Object.hasOwn(facts, key)) incomplete = true;
+          if (key) facts[key] = value.trim();
+        }
+        if (incomplete && unfinished) {
+          unfinished.keyFacts ||= {};
+          unfinished.keyFacts[locale] = rows.map(r => [r.querySelector('.keyfact-label').value, r.querySelector('.keyfact-value').value]);
+        }
+        return Object.keys(facts).length ? facts : undefined;
       }
 
       // ---- stops (optional rows: mini-map waypoints) ----
@@ -1658,36 +1668,26 @@
 
       // Canonical stops (#513): `via` only when true; `profile` (leg to the next
       // collected stop) only when not car and never on the last collected stop.
-      function collectStops() {
-        const rows = [...$('stopsList').querySelectorAll('.stop-row')].filter((r) => {
-          const name = r.querySelector('.stop-name').value.trim();
-          return name && Number.isFinite(parseFloat(r.querySelector('.stop-lat').value))
-            && Number.isFinite(parseFloat(r.querySelector('.stop-lng').value));
-        });
-        if (!rows.length) return undefined;
-        return rows.map((r, index) => ({
-          name: r.querySelector('.stop-name').value.trim(),
-          lat: parseFloat(r.querySelector('.stop-lat').value),
-          lng: parseFloat(r.querySelector('.stop-lng').value),
+      function collectStops(unfinished) {
+        const rows = [...$('stopsList').querySelectorAll('.stop-row')];
+        const stops = [];
+        let incomplete = false;
+        const raw = (r, index) => ({
+          name: r.querySelector('.stop-name').value,
+          lat: r.querySelector('.stop-lat').value, lng: r.querySelector('.stop-lng').value,
           ...stopRouteEditor.rowValues(r, index === rows.length - 1),
-        }));
-      }
-
-      // A stop row is "partial" when the author entered something but not all
-      // three of name + finite lat + finite lng — collectStops() drops such rows,
-      // so we surface a count on save rather than silently losing a half-entered
-      // waypoint (the exact silent-loss class issue #25 exists to prevent).
-      function partialStopCount() {
-        let n = 0;
-        $('stopsList').querySelectorAll('.stop-row').forEach((r) => {
-          const name = r.querySelector('.stop-name').value.trim();
-          const latRaw = r.querySelector('.stop-lat').value.trim();
-          const lngRaw = r.querySelector('.stop-lng').value.trim();
-          const anyFilled = name !== '' || latRaw !== '' || lngRaw !== '';
-          const complete = name !== '' && Number.isFinite(parseFloat(latRaw)) && Number.isFinite(parseFloat(lngRaw));
-          if (anyFilled && !complete) n += 1;
         });
-        return n;
+        rows.forEach((r, index) => {
+          const { name, lat, lng, ...routing } = raw(r, index);
+          if (name.trim() && Number.isFinite(parseFloat(lat)) && Number.isFinite(parseFloat(lng))) {
+            stops.push({ name: name.trim(), lat: parseFloat(lat), lng: parseFloat(lng), ...routing });
+          } else if (name || lat || lng || routing.via || routing.profile) incomplete = true;
+        });
+        // The wire has no onward leg on its final complete stop, even if the
+        // author has already selected travel to the next, unfinished row.
+        if (stops.at(-1)?.profile) { incomplete = true; delete stops.at(-1).profile; }
+        if (incomplete && unfinished) unfinished.stops = rows.map(raw);
+        return stops.length ? stops : undefined;
       }
 
       // ---- photo status ----
@@ -2188,20 +2188,20 @@
       // (existing?.status ?? 'draft' — Publish is a separate admin-only route)
       // and nothing consumes scheduled_at, so a control for either would be
       // inert (#121).
-      function buildPayload() {
+      function buildPayload(unfinished) {
         const categoriesRaw = $('fmCategories') ? $('fmCategories').value.trim() : '';
         const tagsRaw = $('fmTags') ? $('fmTags').value.trim() : '';
         const categories = categoriesRaw ? categoriesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const tags = tagsRaw ? tagsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        const lat = $('fmLat').value, lng = $('fmLng').value;
+        if (unfinished && Boolean(lat) !== Boolean(lng)) unfinished.coordinates = { lat, lng };
 
         const shared = {
           date: $('fmDate').value || undefined,
           countryCode: $('fmCountryCode').value.trim().toUpperCase() || undefined,
           region: $('fmRegion').value || undefined,
-          coordinates: ($('fmLat').value && $('fmLng').value)
-            ? { lat: parseFloat($('fmLat').value), lng: parseFloat($('fmLng').value) }
-            : undefined,
-          stops: collectStops(),
+          coordinates: lat && lng ? { lat: parseFloat(lat), lng: parseFloat(lng) } : undefined,
+          stops: collectStops(unfinished),
           route: $('fmRoute').value.trim() || undefined,
           categories,
           tags,
@@ -2222,6 +2222,14 @@
           const heroH = parseInt($(loc + 'HeroHeight').value, 10);
           const heroFormat = $(loc + 'HeroFormat').value;
           const heroAlt = $(loc + 'HeroAlt').value.trim();
+          if (unfinished && !heroSrc && $(loc + 'HeroAlt').value) {
+            unfinished.heroAlt ||= {};
+            unfinished.heroAlt[loc] = $(loc + 'HeroAlt').value;
+          }
+          if (unfinished && $(loc + 'BodyImgAlt').value) {
+            unfinished.bodyPhotoAlt ||= {};
+            unfinished.bodyPhotoAlt[loc] = $(loc + 'BodyImgAlt').value;
+          }
           // 50/50 is the unset value: omitting `focus` there keeps a post
           // nobody has framed byte-identical to what it was before the field
           // existed, and makes "Reset to centre" a real removal rather than a
@@ -2249,7 +2257,7 @@
             titleImage: titleImages[loc].get(),
             bodyMarkdown: mde.value(),
             images: loc === 'de' ? { ...deImages } : { ...enImages },
-            keyFacts: collectKeyFacts(loc),
+            keyFacts: collectKeyFacts(loc, unfinished),
           };
         }
 
@@ -2271,7 +2279,9 @@
       }
 
       function collectDraft() {
-        const payload = buildPayload();
+        const unfinished = {};
+        const payload = buildPayload(unfinished);
+        if (Object.keys(unfinished).length) payload.unfinished = unfinished;
         for (const locale of ['de', 'en']) {
           const pending = galleryEditors[locale]?.snapshotAlts() || [];
           if (pending.length) {
@@ -2693,7 +2703,9 @@
         notice: setStatus, on401: () => guard.redirectToLogin(), isAdmin: () => reviewIsAdmin,
       });
       function snapshotIntent() {
-        return { snap: guard.snapshot(), payload: structuredClone(buildPayload()), skipped: partialStopCount() };
+        const unfinished = {};
+        const payload = structuredClone(buildPayload(unfinished));
+        return { snap: guard.snapshot(), payload, incomplete: Object.keys(unfinished).length > 0 };
       }
       // Synchronous at the click unless a gallery edit is still settling, so
       // typing after the click stays out of this intent (#362).
@@ -2756,9 +2768,9 @@
           AdminField.invalid(titleField, editorCopy.titleRequired.replace('{language}', SiteLanguage.names[language.primary]));
           return false;
         }
-        if (direct && !guard.isDirty() && currentTk && !pendingSaves && !partialStopCount() && writeRecovery.settled()
-          && !Object.values(galleryEditors).some(editor => editor.snapshotAlts().length)
-          && (acknowledgedGeneration === guard.snapshot() || redundantCopy(collectDraft(), writeRecovery.exportState()))) {
+        const cleanDraft = direct && !guard.isDirty() && currentTk && !pendingSaves && writeRecovery.settled() && collectDraft();
+        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts
+          && (acknowledgedGeneration === guard.snapshot() || redundantCopy(cleanDraft, writeRecovery.exportState()))) {
           showErr('');
           setStatus('');
           saveFeedback = editorCopy.saveNoChanges;
@@ -2769,7 +2781,7 @@
       }
       // Called only while holding the editor write queue (also by Publish/GPX).
       // Identity, version and the save receipt are bound by WriteRecovery when it runs (#305).
-      async function saveDraftNow({ snap, payload, skipped }, direct = false) {
+      async function saveDraftNow({ snap, payload, incomplete }, direct = false) {
         if (loadBlocked) {
           showErr(editorCopy.reloadFailed);
           return false;
@@ -2811,10 +2823,11 @@
         }
         if (saved) {
           if (direct) showSaveReceipt();
-          const savedMsg = !direct && guard.isDirty() ? editorCopy.saveNewer : isPublished ? editorCopy.saveLiveUnchanged : '';
-          if (skipped || savedMsg) setStatus(skipped
-            ? savedMsg + ' Note: ' + AdminFormat.count(skipped, 'incomplete stop was', 'incomplete stops were') + ' skipped: each needs a name, latitude and longitude.'
-            : savedMsg);
+          if (incomplete) {
+            saveFeedback = editorCopy.saveIncomplete;
+            return false; // Never authorize leave/preview/publish/attach with an incomplete intent.
+          }
+          if (!direct && guard.isDirty()) setStatus(editorCopy.saveNewer);
         } else if (direct && $('actionError').textContent) {
           showErr(editorCopy.saveRetry.replace('{reason}', () => $('actionError').textContent));
         }
@@ -3212,10 +3225,12 @@
       });
 
       // ---- load existing post ----
-      function populateKeyFacts(locale, facts) {
+      function populateKeyFacts(locale, facts, rows) {
         releaseFit($(locale + 'KeyFactsList'));
         $(locale + 'KeyFactsList').innerHTML = '';
-        if (facts && typeof facts === 'object') {
+        if (rows) {
+          for (const [label, value] of rows) addKeyFactRow(locale, label, value);
+        } else if (facts && typeof facts === 'object') {
           Object.entries(facts).forEach(([l, v]) => addKeyFactRow(locale, l, v));
         }
         updateKeyFactsSummary(locale);
@@ -3232,14 +3247,14 @@
         stopRouteEditor.update();
       }
 
-      function populateLocale(loc, data) {
+      function populateLocale(loc, data, unfinished) {
         data = data || {};
         $(loc + 'Title').value = singleLineTitle(data.title || '');
         fitTextarea($(loc + 'Title'));
         $(loc + 'Country').value = data.country || '';
         $(loc + 'Excerpt').value = data.excerpt || '';
         fitTextarea($(loc + 'Excerpt'));
-        populateKeyFacts(loc, data.keyFacts);
+        populateKeyFacts(loc, data.keyFacts, unfinished?.keyFacts?.[loc]);
         // Written unconditionally: buildPayload() omits heroImage when unset, so
         // a restore payload without it must CLEAR the hero fields rather than
         // leave a previously loaded value on screen (no field resurrection).
@@ -3248,7 +3263,8 @@
         $(loc + 'HeroWidth').value = hero.width || '';
         $(loc + 'HeroHeight').value = hero.height || '';
         $(loc + 'HeroFormat').value = hero.format || '';
-        $(loc + 'HeroAlt').value = hero.alt || '';
+        $(loc + 'HeroAlt').value = unfinished?.heroAlt?.[loc] ?? hero.alt ?? '';
+        $(loc + 'BodyImgAlt').value = unfinished?.bodyPhotoAlt?.[loc] ?? '';
         $(loc + 'HeroStatus').textContent = '';
         // Same no-field-resurrection rule as the fields above: a payload with
         // no `focus` must recentre, not keep whatever was last on screen.
@@ -3300,7 +3316,7 @@
         $('fmDate').value = shared.date || '';
         $('fmCountryCode').value = shared.countryCode || '';
         $('fmRegion').value = shared.region || '';
-        const coords = shared.coordinates || {};
+        const coords = post.unfinished?.coordinates ?? shared.coordinates ?? {};
         $('fmLat').value = coords.lat ?? '';
         $('fmLng').value = coords.lng ?? '';
         $('fmRoute').value = shared.route || '';
@@ -3309,10 +3325,10 @@
         $('fmFeatured').checked = shared.featured === true;
         // Absent = enabled per post (matches the server's draftWithDefaults).
         $('fmCommentsEnabled').checked = shared.commentsEnabled !== false;
-        populateStops(shared.stops);
+        populateStops(post.unfinished?.stops ?? shared.stops);
 
-        populateLocale('de', post.de);
-        populateLocale('en', post.en);
+        populateLocale('de', post.de, post.unfinished);
+        populateLocale('en', post.en, post.unfinished);
         // EN tab is hidden on load; refresh its CodeMirror so it renders at full width when shown
         enMDE.codemirror.refresh();
 
@@ -3360,6 +3376,7 @@
         const initialLoad = !snapshot && deferRouteRefresh && tk === initialTk && !currentTk;
         const openingGeneration = guard.snapshot();
         loadBlocked = true;
+        needsPostReload = true;
         installPublication({ publication: { availability: 'unavailable' } });
         setStatus('Loading…');
         let post;
@@ -3380,7 +3397,7 @@
             showErr(editorCopy.writeOwnerChanged);
             return true;
           }
-          if (post.translationKey !== tk || !post.shared || !post.de || !post.en
+          if (!WriteRecovery.storedPost(post, tk)
             || initialLoad && (guard.isDirty() || guard.snapshot() !== openingGeneration)) {
             showErr(editorCopy.reloadFailed);
             setStatus('');
@@ -3447,7 +3464,7 @@
         // Explicit Reload holds the write queue closed across both reads.
         const routeReady = deferRouteRefresh || await gpxEditor.refresh();
         stopRouteEditor.refresh();
-        if (reloadEpoch === writeEpoch) loadBlocked = !routeReady;
+        if (reloadEpoch === writeEpoch) loadBlocked = needsPostReload = !routeReady;
         // Publish availability follows the barrier (#284 disables it while blocked).
         updateLocaleChip();
         return true;
@@ -3688,7 +3705,7 @@
                   // Keep Save unavailable through the route-read barrier
                   // used at the end of initialization, not just the receipt GET.
                   if (!loadBlocked && !await gpxEditor.refresh()) {
-                    loadBlocked = true;
+                    loadBlocked = needsPostReload = true;
                     showErr(editorCopy.reloadFailed);
                   }
                   routeChecked = true;
@@ -3706,7 +3723,7 @@
         publicationRefresh.start();
         // A failed post load is not a reconciled baseline, even if a stash was
         // recovered. Do not promote a route-only read to a reviewed token.
-        if (!routeChecked && !loadBlocked && !await gpxEditor.refresh()) loadBlocked = true;
+        if (!routeChecked && !loadBlocked && !await gpxEditor.refresh()) loadBlocked = needsPostReload = true;
         document.querySelector('main').addEventListener('input', updateLocaleChip);
         articleTranslation.refresh();
         storyDraft.refresh();

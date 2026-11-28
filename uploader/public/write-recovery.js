@@ -10,13 +10,15 @@ window.WriteRecovery = (function () {
     && Number.isFinite(value.width) && Number.isFinite(value.height)
     && (value.format === undefined || value.format === 'jpeg')
     && (value.focus === undefined || Number.isFinite(value.focus?.x) && Number.isFinite(value.focus?.y));
-  function bilingualDraft(post) {
+  function bilingualDraft(post, stored = false) {
+    const absent = value => value === undefined || stored && value === null;
     const s = post?.shared;
     return object(s) && strings(s.categories) && strings(s.tags)
       && typeof s.featured === 'boolean' && typeof s.commentsEnabled === 'boolean'
-      && ['date', 'region', 'countryCode', 'route'].every(k => s[k] === undefined || typeof s[k] === 'string')
+      && ['date', 'region', 'countryCode'].every(k => s[k] === undefined || typeof s[k] === 'string')
+      && (absent(s.route) || typeof s.route === 'string')
       && (s.coordinates === undefined || point(s.coordinates))
-      && (s.stops === undefined || Array.isArray(s.stops) && s.stops.every(stop => point(stop) && typeof stop.name === 'string'))
+      && (absent(s.stops) || Array.isArray(s.stops) && s.stops.every(stop => point(stop) && typeof stop.name === 'string'))
       && ['de', 'en'].every(locale => {
         const row = post[locale];
         return row?.locale === locale && typeof row.omitted === 'boolean'
@@ -24,23 +26,24 @@ window.WriteRecovery = (function () {
           && object(row.images) && Object.values(row.images).every(image => object(image)
             && Number.isInteger(image.width) && Number.isInteger(image.height)
             && ['alt', 'caption'].every(k => image[k] == null || typeof image[k] === 'string'))
-          && (row.keyFacts === undefined || object(row.keyFacts) && Object.values(row.keyFacts).every(v => typeof v === 'string'))
-          && (row.heroImage === undefined || photo(row.heroImage)) && (row.titleImage === undefined || photo(row.titleImage));
+          && (absent(row.keyFacts) || object(row.keyFacts) && Object.values(row.keyFacts).every(v => typeof v === 'string'))
+          && (row.heroImage === undefined || photo(row.heroImage)) && (absent(row.titleImage) || photo(row.titleImage));
       });
   }
-  // GET serializes stored rows (including the placeholder hero and omitted
-  // language); buildPayload serializes editor fields. Only a complete GET can
-  // authorize snapshotting its just-populated editor representation.
-  function completePost(post, key) {
-    if (!bilingualDraft(post) || !key || post.translationKey !== key || !validDate(post.updatedAt)
+  // A full-pair PUT replaces both manuscripts. Even the omitted locale must
+  // have its stored fields; publication enrichment and receipts are separate.
+  function storedPost(post, key) {
+    if (!bilingualDraft(post, true) || !key || post.translationKey !== key || !validDate(post.updatedAt)
       || !['draft', 'published'].includes(post.status)
-      || post.publication?.availability !== 'available' || post.publication.status !== post.status
-      || !(post.lastSaveId === null || uuid.test(post.lastSaveId))
       || !['de', 'en'].every(l => photo(post[l].heroImage)
         && (post[l].publishedAt === null || validDate(post[l].publishedAt)))) return false;
     const s = post.shared;
     return ['date', 'region', 'countryCode'].every(field => typeof s[field] === 'string')
-      && point(s.coordinates) && !Object.hasOwn(post, 'galleryAlts');
+      && point(s.coordinates) && !Object.hasOwn(post, 'galleryAlts') && !Object.hasOwn(post, 'unfinished');
+  }
+  function completePost(post, key) {
+    return storedPost(post, key) && post.publication?.availability === 'available' && post.publication.status === post.status
+      && (post.lastSaveId === null || uuid.test(post.lastSaveId));
   }
   // Compare every own JSON field and preserve array order. Only the root
   // concurrency echo may differ, after its provenance has been checked.
@@ -288,9 +291,11 @@ window.WriteRecovery = (function () {
       await options.adopt(saved, attempt, acknowledged ? body : null);
       if (!canAdopt(body.ownerUserId)) return false;
       attempts = attempts.filter(item => item.saveId !== attempt.saveId);
-      // A receipt for one attempt cannot retire evidence for another, even
-      // when the form generation matches. Stash destination-first below.
-      options.guard.markClean(attempt.generation, options.kind === 'posts' && attempts.length > 0);
+      // A receipt covers only wire fields and only this attempt. Incomplete
+      // form input stays dirty even when its generation equals the receipt's.
+      if (!options.hasUnsavedFields?.()) {
+        options.guard.markClean(attempt.generation, options.kind === 'posts' && attempts.length > 0);
+      }
       comparison = null;
       needsProbe = false;
       status = options.showSavedNotice === false ? '' : options.guard.isDirty() ? copy.saveNewer : copy.writeSaved;
@@ -301,7 +306,7 @@ window.WriteRecovery = (function () {
       options.acknowledged?.(attempt.generation, checked);
       return true;
     }
-    async function probe(checked = false) {
+    async function probe(checked = false, awaitingId = null) {
       if (!owner || paused) return false;
       needsProbe = true;
       status = copy.writeChecking; render();
@@ -318,9 +323,10 @@ window.WriteRecovery = (function () {
         const body = await response.json();
         if (!uuid.test(body?.ownerUserId)) throw new Error('unsupported');
         if (!canAdopt(body.ownerUserId)) { observeOwner(body.ownerUserId); return false; }
-        if (!validContent(body) || !(body.lastSaveId === null || typeof body.lastSaveId === 'string')) throw new Error('unsupported');
+        if (!validContent(body) || options.validateStored && !options.validateStored(body, resource())
+          || !(body.lastSaveId === null || typeof body.lastSaveId === 'string')) throw new Error('unsupported');
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
-        if (matched) return await adopt(body, matched, false, checked);
+        if (matched) return await adopt(body, matched, false, checked) && (awaitingId === null || matched.saveId === awaitingId);
         needsProbe = false;
         const base = options.base();
         if (!unsafeRestore && body.updatedAt === base) status = pending ? copy.writeNotVisible : '';
@@ -357,14 +363,14 @@ window.WriteRecovery = (function () {
             body: JSON.stringify({ ...sentPayload, saveId: attempt.saveId, expectedOwnerId: owner }),
           });
           if (response.status !== 401) body = await response.json();
-        } catch (_) { return await probe(); }
+        } catch (_) { return await probe(false, attempt.saveId); }
         if (response.status === 401) { paused = true; options.guard.redirectToLogin(); return false; }
         if (response.status === 403 && body?.code === 'owner_changed') { paused = true; options.guard.stashNow(); render(); return false; }
         if (response.ok) {
           if (body?.saveId === attempt.saveId && await adopt(body, attempt, true)) return true;
-          return await probe();
+          return await probe(false, attempt.saveId);
         }
-        if (response.status >= 500 || response.status === 409 && ['conflict', 'already_exists'].includes(body?.code)) return await probe();
+        if (response.status >= 500 || response.status === 409 && ['conflict', 'already_exists'].includes(body?.code)) return await probe(false, attempt.saveId);
         // A refusal never resolves an earlier attempt with the same identity.
         if (!prior) attempts = attempts.filter(item => item !== attempt);
         options.error(body, response.status); return false;
@@ -439,5 +445,5 @@ window.WriteRecovery = (function () {
     function unresolved() { return paused || needsProbe || !!comparison; }
     return { initialize, ownerId: () => owner, canAdopt, observeOwner, resumeOwner, exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, createKey: () => createKey };
   }
-  return { create, completePost, sameJSON };
+  return { create, storedPost, completePost, sameJSON };
 })();

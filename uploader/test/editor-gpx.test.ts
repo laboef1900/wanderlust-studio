@@ -1233,13 +1233,13 @@ describe('candidate failure recovery boundaries', () => {
 
 function reloadPostFixture(updatedAt = '2026-10-28T10:00:00.000Z'): PostPair & { updatedAt: string } {
   const locale = (lang: 'de' | 'en') => ({
-    locale: lang, slug: lang + '-walk', title: lang + ' walk', excerpt: 'A walk',
+    locale: lang, omitted: false, publishedAt: null, slug: lang + '-walk', title: lang + ' walk', excerpt: 'A walk',
     country: 'Romania', heroImage: { src: 'https://img/hero', width: 900, height: 600, alt: 'Hills' },
     bodyMarkdown: '## A walk\n\nAlong the hills.', images: {}, keyFacts: {},
   });
   return {
     translationKey: 'pair-1', status: 'draft', updatedAt,
-    shared: { date: '2026-10-24', countryCode: 'RO', region: 'europe', coordinates: { lat: 44, lng: 26 }, categories: [], tags: [] },
+    shared: { date: '2026-10-24', countryCode: 'RO', region: 'europe', coordinates: { lat: 44, lng: 26 }, categories: [], tags: [], featured: false, commentsEnabled: true },
     de: locale('de'), en: locale('en'),
   };
 }

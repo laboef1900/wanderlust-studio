@@ -926,6 +926,11 @@ shows the save time or explains that newer edits remain unsaved. If an edit
 arrives while gallery descriptions are being prepared, review and save again.
 Correct a refused save and retry; for an unknown outcome use **Check again**.
 Save & preview, Save & leave, Publish and GPX still perform their own required writes.
+Each command needs its own receipt. A confirmed earlier write cannot open the preview,
+leave the editor or publish a later unconfirmed draft. Unfinished key facts, waypoints,
+coordinate pairs and photo alt text remain protected locally after saving the other fields.
+Complete or remove them and save again. An incomplete server manuscript blocks writes
+until the entire pair loads; missing publication status alone does not block draft saving.
 A browser recovery stash is not a server save, and saving a published post's draft
 does not change its live version.
 Restoring a local draft retains the saved-version token it was edited against.

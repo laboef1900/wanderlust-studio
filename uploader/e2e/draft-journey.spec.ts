@@ -208,3 +208,44 @@ test('a full Chromium restart recovers only unacknowledged work from the same pr
     expect(writes).toBe(1);
   } finally { await rm(profile, { recursive: true, force: true }); }
 });
+
+test('an unfinished key fact survives a real save, Back to Posts, and reopening in another tab', async ({ page, context }, info) => {
+  const editor = `${studio.base}/admin/editor.html?tk=${studio.tk}`;
+  await page.goto(`${studio.base}/login?next=${encodeURIComponent(new URL(editor).pathname + new URL(editor).search)}`);
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  await expect(page).toHaveURL(editor);
+  await page.locator('#deKeyFactsSummary').click();
+  await page.locator('#deAddKeyFact').click();
+  const value = '  Near the old station  ';
+  await page.getByRole('textbox', { name: 'Key fact value (DE)' }).last().fill(value);
+  await expect.poll(() => records(page)).toHaveLength(1);
+  const writes: string[] = [];
+  context.on('request', req => { if (req.method() === 'PUT' && req.url() === `${studio.base}/posts/${studio.tk}`) writes.push(req.postData()!); });
+  await page.locator('#deTitle').fill('Saved apart from the unfinished fact');
+  await page.locator('#saveDraft').click();
+  await expect(page.locator('#draftSaveState')).toContainText('Unfinished details are local only.');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).not.toContain(value.trim());
+  const stored = await studio.pool.query("SELECT title, key_facts FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk]);
+  expect(stored.rows[0].title).toBe('Saved apart from the unfinished fact');
+  expect(JSON.stringify(stored.rows[0].key_facts)).not.toContain(value.trim());
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(page.locator('#draftSaveState')).toBeInViewport();
+  await page.locator('#editorCommandbar').screenshot({ path: info.outputPath('phone-unfinished.png') });
+  await page.locator('#backToPosts').click();
+  const leave = page.getByRole('dialog', { name: 'Unsaved changes' });
+  await expect(leave.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await leave.getByRole('button', { name: 'Save draft' }).click();
+  await expect.poll(() => writes.length).toBe(2);
+  await expect(page.locator('#draftSaveState')).toContainText('Unfinished details are local only.');
+  await expect(page).toHaveURL(editor);
+  const other = await context.newPage();
+  await other.goto(editor);
+  await other.getByRole('dialog', { name: 'Restore unsaved draft?' }).getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(other.locator('#actionStatus')).toContainText('Your local draft is back in the editor.');
+  await other.locator('#deKeyFactsSummary').click();
+  await expect(other.getByRole('textbox', { name: 'Key fact value (DE)' }).last()).toHaveValue(value);
+  expect(writes).toHaveLength(2);
+});

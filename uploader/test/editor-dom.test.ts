@@ -733,7 +733,7 @@ describe('story journey membership', () => {
 
 function fullPair(): PostPair {
   const loc = (locale: 'de' | 'en', slug: string, title: string, country: string) => ({
-    locale, slug, title, excerpt: 'x', country,
+    locale, omitted: false, publishedAt: null, slug, title, excerpt: 'x', country,
     heroImage: { src: 'https://img/h', width: 768, height: 512, alt: 'a' },
     bodyMarkdown: '## Hi', images: {}, keyFacts: { Dauer: '4 Tage' },
   });
@@ -743,10 +743,20 @@ function fullPair(): PostPair {
       date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 44.4, lng: 26.1 },
       stops: [{ name: 'Bukarest', lat: 44.4, lng: 26.1 }], route: 'Bukarest – Brașov',
       categories: ['City', 'Culture'], tags: ['balkan', 'autumn'],
+      featured: false, commentsEnabled: true,
     },
     de: loc('de', 'bukarest', 'Bukarest', 'Rumänien'),
     en: loc('en', 'bucharest', 'Bucharest', 'Romania'),
   };
+}
+// These fixtures return a read of an existing row after accepting a wire
+// payload. Publication history and status are store-owned, not sent by Save.
+function persistedWrite(sent: Pick<PostPair, 'de' | 'en'>) {
+  return { ...sent, status: 'draft' as const, de: { ...sent.de, publishedAt: null }, en: { ...sent.en, publishedAt: null } };
+}
+
+function wireLocale({ publishedAt: _history, ...fields }: PostPair['de']) {
+  return fields;
 }
 
 describe('editor language modes and translation coverage', () => {
@@ -1838,7 +1848,7 @@ describe('serialized writes in the real editor', () => {
     const h = await loadEditor({ search: '?tk=tk1', rawPostResponses: true, fetch: async (url, init) => {
       if (init?.method === 'PUT') {
         const sent = JSON.parse(String(init.body));
-        receipt = { ...sent, ownerUserId: EDITOR_OWNER, lastSaveId: sent.saveId, updatedAt: '2026-11-28T09:00:00Z' };
+        receipt = { ...persistedWrite(sent), ownerUserId: EDITOR_OWNER, lastSaveId: sent.saveId, updatedAt: '2026-11-28T09:00:00Z' };
         throw new Error('response lost');
       }
       if (url !== '/posts/tk1') return response([]);
@@ -2282,7 +2292,7 @@ describe('authenticated editor write recovery', () => {
       if (init?.method === 'PUT') {
         const sent = JSON.parse(String(init.body));
         if (sent.updatedAt !== stored.updatedAt) return response({ code: 'conflict' }, 409);
-        stored = { ...stored, ...sent, updatedAt: '2026-10-25T12:00:00.000Z', lastSaveId: sent.saveId };
+        stored = { ...stored, ...persistedWrite(sent), updatedAt: '2026-10-25T12:00:00.000Z', lastSaveId: sent.saveId };
         return response({ ...stored, saveId: sent.saveId });
       }
       return response(url === '/posts/tk1' ? stored : []);
@@ -2346,7 +2356,7 @@ describe('authenticated editor write recovery', () => {
   });
   it('restores an own landed create receipt but retains newer recovered text and its generation', async () => {
     const storage = new Map<string, string>();
-    let saved: Record<string, unknown> | null = null;
+    let saved: (PostPair & { saveId: string }) | null = null;
     const a = await loadEditor({ storage, rawPostResponses: true, fetch: async (_url, init) => {
       if (init?.method === 'POST') saved = JSON.parse(String(init.body));
       throw new TypeError('lost write and read responses');
@@ -2361,7 +2371,7 @@ describe('authenticated editor write recovery', () => {
     storage.set(key, JSON.stringify(record));
     const b = await loadEditor({ storage, confirm: true, rawPostResponses: true, fetch: async (url) =>
       response(url === '/posts/' + saved!.translationKey
-        ? { ...saved, ownerUserId: EDITOR_OWNER, lastSaveId: saved!.saveId, updatedAt: token } : []) });
+        ? { ...persistedWrite(saved!), ownerUserId: EDITOR_OWNER, lastSaveId: saved!.saveId, updatedAt: token } : []) });
     await settle();
     expect(b.api.buildPayload().de.title).toBe('Recovered newer');
     expect(b.api.buildPayload().updatedAt).toBe(token);
@@ -2376,7 +2386,7 @@ describe('authenticated editor write recovery', () => {
     const h = await loadEditor({ rawPostResponses: true, fetch: async (url, options) => {
       if (options?.method === 'PUT') {
         const sent = JSON.parse(String(options.body));
-        stored = { ...stored, ...sent, updatedAt: '2026-10-25T11:00:00.000Z', lastSaveId: sent.saveId };
+        stored = { ...stored, ...persistedWrite(sent), updatedAt: '2026-10-25T11:00:00.000Z', lastSaveId: sent.saveId };
         committed.resolve();
         return lost.promise;
       }
@@ -4584,7 +4594,7 @@ describe('inline gallery editing', () => {
     expect(edited).toContain('https://img/replacement');
     expect(edited).not.toContain('https://img/photo');
     expect(h.api.buildPayload().de.images).toEqual(pair.de.images);
-    expect(h.api.buildPayload().en).toEqual({ ...pair.en, omitted: false });
+    expect(h.api.buildPayload().en).toEqual(wireLocale(pair.en));
     const logical = (await analyzeGallerySource(edited)).blocks.find((entry) => entry.isGallery)!.content;
     expect(logical).toContain('alt="A &amp; &lt;view&gt;"');
     expect(editor.undoHistory).toEqual([body]);
@@ -4637,7 +4647,7 @@ describe('inline gallery editing', () => {
     fields[0]!.dispatchEvent(new EditorEvent('input', { bubbles: true }));
     await settleAll();
     expect(fields[1]!.value).toBe(fields[0]!.value);
-    expect(h.api.buildPayload().en).toEqual({ ...pair.en, omitted: false });
+    expect(h.api.buildPayload().en).toEqual(wireLocale(pair.en));
     expect((await normalizeGalleryFences(h.api.buildPayload().de.bodyMarkdown, pair.de.images)).images['https://img/photo']?.alt)
       .toBe('A \"quote\" | and\nnewline');
     fields[0]!.value = '';
@@ -4837,7 +4847,7 @@ describe('inline gallery editing', () => {
     expect(current.de.bodyMarkdown.startsWith('New introduction\n\nIntro')).toBe(true);
     expect((await normalizeGalleryFences(current.de.bodyMarkdown, current.de.images)).images['https://img/photo']?.alt)
       .toBe('Retained description');
-    expect(current.en).toEqual({ ...pair.en, omitted: false });
+    expect(current.en).toEqual(wireLocale(pair.en));
   });
 
   it('does not carry pending descriptions or an awaiting Save into a deliberately loaded post', async () => {
@@ -4869,7 +4879,7 @@ describe('inline gallery editing', () => {
     await settleAll();
     expect(await saving).toBe(false);
     expect(h.requests.some((request) => request.options.method === 'POST')).toBe(false);
-    expect(h.api.buildPayload().de).toEqual({ ...next.de, omitted: false });
+    expect(h.api.buildPayload().de).toEqual(wireLocale(next.de));
     expect(h.editors[0]!.undoHistory).toEqual([]);
   });
 
@@ -6150,7 +6160,7 @@ describe('revision restore protects unsaved bilingual work (#390)', () => {
       await settle();
       expect(h.prompts).toHaveLength(1);
       expect(h.api.buildPayload()).toMatchObject({
-        de: revision.snapshot.de, en: revision.snapshot.en, shared: revision.snapshot.shared,
+        de: wireLocale(revision.snapshot.de), en: wireLocale(revision.snapshot.en), shared: revision.snapshot.shared,
         updatedAt: loadedAt,
       });
       expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
@@ -6180,7 +6190,7 @@ describe('revision restore protects unsaved bilingual work (#390)', () => {
     await settle();
     expect(h.prompts).toEqual([]);
     expect(h.api.buildPayload()).toMatchObject({
-      de: revision.snapshot.de, en: revision.snapshot.en, shared: revision.snapshot.shared,
+      de: wireLocale(revision.snapshot.de), en: wireLocale(revision.snapshot.en), shared: revision.snapshot.shared,
       updatedAt: loadedAt,
     });
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
@@ -6224,11 +6234,7 @@ describe('revision restore with both locales dirty', () => {
 
 describe('reopening a saved story (#657)', () => {
   const token = '2026-11-27T12:00:00.000Z';
-  const pair = () => {
-    const post = fullPair();
-    for (const l of ['de', 'en'] as const) Object.assign(post[l], { omitted: false, publishedAt: null });
-    return { ...post, updatedAt: token, shared: { ...post.shared, featured: false, commentsEnabled: true } };
-  };
+  const pair = () => ({ ...fullPair(), updatedAt: token });
   const open = (storage: Map<string, string>, options: EditorOptions = {}) => loadEditor({
     search: '?tk=tk1', storage, fetch: async url => response(url === '/posts/tk1' ? pair() : []), ...options,
   });
@@ -6298,7 +6304,7 @@ describe('reopening a saved story (#657)', () => {
     }
   });
 
-  it('skips only a confirmed clean existing draft, never a required preview write or incomplete load', async () => {
+  it('skips only a confirmed clean existing draft, never a required preview write', async () => {
     const h = await open(new Map());
     h.el('saveDraft').click(); await settle();
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveNoChanges']);
@@ -6306,11 +6312,140 @@ describe('reopening a saved story (#657)', () => {
     h.el('previewBtn').click(); await settle();
     expect(h.requests.filter(isPut)).toHaveLength(1);
     expect(h.el('actionStatus').querySelector('a')!.href).toContain('/preview?locale=de');
-    const partial = pair();
-    Reflect.deleteProperty(partial.en, 'bodyMarkdown');
-    const uncertain = await open(new Map(), { fetch: async url => response(url === '/posts/tk1' ? partial : []) });
-    uncertain.el('saveDraft').click(); await settle();
-    expect(uncertain.requests.filter(isPut)).toHaveLength(1);
+  });
+
+  it.each(['bodyMarkdown', 'images', 'omitted', 'publishedAt', 'heroImage'] as const)(
+    'refuses an incomplete persisted EN row (%s) until a complete reload, keeping local evidence', async field => {
+      const storage = new Map<string, string>();
+      const writer = await open(storage);
+      title(writer, 'Keep this copy'); hide(writer);
+      const [source] = [...storage.entries()];
+      const partial = pair();
+      Reflect.deleteProperty(partial.en, field);
+      const tab = { location: { href: '' }, close: vi.fn() };
+      const bad = await open(storage, { isAdmin: true, confirm: true, open: () => tab,
+        fetch: async url => response(url === '/posts/tk1' ? partial : []) });
+      expect(bad.el('deTitle').value).toBe('Keep this copy');
+      expect(bad.el('actionError').textContent).toBe(ui.en['editor.chrome.reloadFailed']);
+      bad.el('saveDraft').click(); saveShortcut(bad.el('deTitle'));
+      expect(await bad.api.doSaveDraft()).toBe(false);
+      bad.el('previewBtn').click(); bad.el('publishBtn').click();
+      await settle();
+      expect(tab.close).toHaveBeenCalledOnce();
+      expect(tab.location.href).toBe('');
+      expect(bad.el('publishDialog').open).toBe(false);
+      expect(bad.requests.filter(r => r.options.method === 'PUT' || r.url.endsWith('/publish'))).toEqual([]);
+      expect(storage.get(source![0])).toBe(source![1]);
+
+      const ready = await open(storage, { confirm: true });
+      expect(ready.el('deTitle').value).toBe('Keep this copy');
+      expect(await ready.api.doSaveDraft()).toBe(true);
+      const [put] = ready.requests.filter(isPut);
+      expect(JSON.parse(String(put!.options.body))).toMatchObject({
+        updatedAt: token, de: { title: 'Keep this copy' }, en: { bodyMarkdown: pair().en.bodyMarkdown },
+      });
+      expect(storage.size).toBe(0);
+    });
+
+  it('saves complete content without publication enrichment or optional metadata', async () => {
+    const stored = pair();
+    Object.assign(stored.en, { title: '', excerpt: '', country: '', bodyMarkdown: '', omitted: true, titleImage: null, keyFacts: null });
+    Object.assign(stored.shared, { stops: null, route: null, scheduledAt: null });
+    const h = await open(new Map(), { fetch: async url => response(url === '/posts/tk1'
+      ? { ...stored, publication: { availability: 'unavailable' } } : []) });
+    title(h, 'Still editable');
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(JSON.parse(String(h.requests.find(isPut)!.options.body))).toMatchObject({
+      de: { title: 'Still editable' }, en: { bodyMarkdown: '', omitted: true }, updatedAt: token,
+    });
+  });
+
+  it.each(['publish', 'preview', 'leave'] as const)('does not let A’s receipt authorize B’s %s with the same locales', async command => {
+    const writes: (PostPair & { saveId: string })[] = [];
+    const tab = { location: { href: '' }, close: vi.fn() };
+    const h = await open(new Map(), { isAdmin: true, open: () => tab, fetch: async (url, init) => {
+      if (url !== '/posts/tk1') return response([]);
+      if (init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)));
+        if (writes.length === 1) throw new TypeError('response lost');
+        return response({ code: 'conflict' }, 409);
+      }
+      return response(writes.length < 2 ? pair() : { ...persistedWrite(writes[0]!), updatedAt: '2026-11-28T10:00:00Z', lastSaveId: writes[0]!.saveId });
+    } });
+    title(h, 'First'); expect(await h.api.doSaveDraft()).toBe(false);
+    title(h, 'Second');
+    const location = h.ctx.location;
+    if (!location || typeof location !== 'object' || !('href' in location)) throw new Error('Missing editor URL');
+    const original = location.href;
+    if (command === 'publish') publishThroughDialog(h.el);
+    if (command === 'preview') h.el('previewBtn').click();
+    if (command === 'leave') {
+      const link = h.el('backToPosts');
+      Object.assign(link, { protocol: 'http:' });
+      const click = Object.assign(new EditorEvent('click', { bubbles: true, cancelable: true }), { button: 0 });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      const dialog = h.el('draftLeaveDialog');
+      expect(dialog.open).toBe(true);
+      dialog.returnValue = 'save'; dialog.close(); h.flushDialogEvents();
+    }
+    await settle();
+    expect(writes.map(w => [w.de.title, w.de.omitted, w.en.omitted])).toEqual([['First', false, false], ['Second', false, false]]);
+    expect(writes[1]!.saveId).not.toBe(writes[0]!.saveId);
+    expect(h.requests.some(r => r.url.endsWith('/publish'))).toBe(false);
+    expect(tab.close).toHaveBeenCalledTimes(command === 'preview' ? 1 : 0);
+    expect(tab.location.href).toBe('');
+    expect(h.el('actionStatus').querySelector('a')).toBeNull();
+    expect(location.href).toBe(original);
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    const latest = latestStash(h.local, 'post:tk1')!;
+    expect(latest.payload.de.title).toBe('Second');
+    expect(latest.recovery?.baseUpdatedAt).toBe('2026-11-28T10:00:00Z');
+    expect(latest.recovery?.attempts).toEqual([expect.objectContaining({ saveId: writes[1]!.saveId, sentPayload: expect.objectContaining({ de: expect.objectContaining({ title: 'Second' }) }) })]);
+  });
+
+  it('restores ordered unfinished fields before and after a receipt while leaving another tab’s bytes alone', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const storage = new Map<string, string>();
+      const sibling = await open(storage), writer = await open(storage, { clock: true });
+      title(sibling, 'Independent copy'); hide(sibling);
+      const [other] = [...storage.entries()];
+      const facts = (h: Harness, loc: string) => h.el(loc + 'KeyFactsList').querySelectorAll('.keyfact-row')
+        .map(row => [required(row, '.keyfact-label').value, required(row, '.keyfact-value').value]);
+      const type = (field: Element, value: string) => { field.value = value; field.fire('input'); };
+      writer.el('enAddKeyFact').click();
+      type(writer.el('enKeyFactsList').querySelectorAll('.keyfact-value')[1]!, '  unlabelled  ');
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(storage.size).toBe(2);
+      expect(writer.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      const restored = await open(storage, { confirm: true });
+      expect(facts(restored, 'en')).toEqual([['Dauer', '4 Tage'], ['', '  unlabelled  ']]);
+      expect(facts(restored, 'de')).toEqual([['Dauer', '4 Tage']]);
+      restored.el('enAddKeyFact').click();
+      type(restored.el('enKeyFactsList').querySelectorAll('.keyfact-label')[2]!, 'Next');
+      type(restored.el('enKeyFactsList').querySelectorAll('.keyfact-value')[2]!, 'Kept');
+      restored.el('addStop').click();
+      type(restored.el('stopsList').querySelectorAll('.stop-name')[1]!, '  unfinished stop  ');
+      type(restored.el('stopsList').querySelectorAll('.stop-lat')[1]!, '0');
+      type(restored.el('fmLng'), '');
+      restored.el('saveDraft').click(); await settle();
+      const sent = JSON.parse(String(restored.requests.find(isPut)!.options.body));
+      expect(sent).not.toHaveProperty('unfinished');
+      expect(sent.en.keyFacts).toEqual({ Dauer: '4 Tage', Next: 'Kept' });
+      expect(sent.shared.stops).toEqual(pair().shared.stops);
+      expect(sent.shared).not.toHaveProperty('coordinates');
+      expect(restored.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveIncomplete']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(restored.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      expect(storage.get(other![0])).toBe(other![1]);
+      const reopened = await open(storage, { confirm: true });
+      expect(facts(reopened, 'en')).toEqual([['Dauer', '4 Tage'], ['', '  unlabelled  '], ['Next', 'Kept']]);
+      expect(reopened.el('stopsList').querySelectorAll('.stop-name').map(i => i.value)).toEqual(['Bukarest', '  unfinished stop  ']);
+      expect(reopened.el('stopsList').querySelectorAll('.stop-lat')[1]!.value).toBe('0');
+      expect([reopened.el('fmLat').value, reopened.el('fmLng').value]).toEqual(['44.4', '']);
+      expect(storage.get(other![0])).toBe(other![1]);
+    } finally { vi.useRealTimers(); }
   });
 
   it('drops only its own stashed B on reverting to A, then finds the older divergent C under a redundant copy', async () => {
