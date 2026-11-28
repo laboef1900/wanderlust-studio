@@ -1,9 +1,16 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { startStudio, type StudioFixture } from './fixture.js';
 
 let studio: StudioFixture;
 test.beforeAll(async () => { studio = await startStudio(); });
 test.afterAll(async () => { await studio?.close(); });
+
+const records = (page: Page) => page.evaluate(tk => Object.keys(localStorage)
+  .filter(k => k.startsWith('swl:draft:u:') && k.includes(`:post:${tk}:`) && k.includes(':record:'))
+  .map(k => JSON.parse(localStorage.getItem(k)!).savedAt as string).sort(), studio.tk);
 
 test('acknowledged draft survives Back → Edit; only an actual unsaved edit needs recovery', async ({ page, context }, info) => {
   const endpoint = `${studio.base}/posts/${studio.tk}`;
@@ -17,9 +24,6 @@ test('acknowledged draft survives Back → Edit; only an actual unsaved edit nee
   context.on('response', res => { if (res.url() === endpoint && res.request().method() === 'PUT') responses.push(res.status()); });
   context.on('requestfailed', req => failures.push(`${req.method()} ${new URL(req.url()).pathname.replaceAll(studio.tk, ':post')}: ${req.failure()?.errorText}`));
   await context.route('**/*', route => [studio.base, studio.imageBase].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
-  const records = (p: Page) => p.evaluate(tk => Object.keys(localStorage)
-    .filter(k => k.startsWith('swl:draft:u:') && k.includes(`:post:${tk}:`) && k.includes(':record:'))
-    .map(k => JSON.parse(localStorage.getItem(k)!).savedAt as string).sort(), studio.tk);
   async function measure(p: Page, step: string, count: number) {
     const savedAt = await records(p);
     console.log(JSON.stringify({ step, count: savedAt.length, savedAt }));
@@ -83,9 +87,31 @@ test('acknowledged draft survives Back → Edit; only an actual unsaved edit nee
   await measure(page, 'dirty tab closed', 1);
   await page.reload();
   await expect(dialog(page).getByRole('button', { name: 'Keep for later' })).toBeFocused();
-  await dialog(page).getByRole('button', { name: 'Restore', exact: true }).click();
-  await expect(title).toHaveValue(local);
+  // Hold the restore GET itself, not Save or a synthetic response. A shortcut
+  // as soon as the manuscript appears must not be queued behind this read.
+  const probeRelease = Promise.withResolvers<void>();
+  await page.route(endpoint, async route => {
+    try {
+      expect(route.request().method()).toBe('GET');
+      await probeRelease.promise;
+    } finally { await route.continue(); }
+  }, { times: 1 });
+  try {
+    await dialog(page).getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(title).toHaveValue(local);
+    await title.press('Control+s');
+    await expect(save).toBeDisabled();
+    await expect(save).toHaveAccessibleName('Checking…');
+    await expect(save).toHaveAttribute('aria-busy', 'true');
+    await expect(save).toHaveAccessibleDescription('Checking the restored draft against the server. You can keep editing.');
+    await expect(page.locator('#actionStatus')).toHaveText('Nothing was sent. Choose Save draft again after the check.');
+    await expect(title).toBeFocused();
+    expect(requests).toHaveLength(1);
+    await measure(page, 'early restore shortcut did not write', 1);
+  } finally { probeRelease.resolve(); }
   await expect(page.locator('#actionStatus')).toContainText('Your local draft is back in the editor.');
+  await expect(save).toBeEnabled();
+  expect(requests).toHaveLength(1);
   expect(await dbTitle()).toBe(changed);
   await title.press('Control+s');
   await expect(save).toHaveAttribute('aria-busy', 'false');
@@ -123,4 +149,62 @@ test('acknowledged draft survives Back → Edit; only an actual unsaved edit nee
   expect(responses).toEqual([200, 200, 400, 200]);
   expect(requests).toHaveLength(4);
   expect(errors).toEqual([]);
+});
+
+test('a full Chromium restart recovers only unacknowledged work from the same profile', async ({ playwright }) => {
+  // This path and the fixture database are unique to this run. Closing the
+  // persistent context shuts down its browser process; no storageState replay.
+  const profile = await mkdtemp(join(tmpdir(), 'studio-draft-profile-'));
+  const editor = `/admin/editor.html?tk=${studio.tk}`;
+  let writes = 0;
+  async function withProcess(run: (page: Page) => Promise<void>) {
+    const context = await playwright.chromium.launchPersistentContext(profile);
+    try {
+      await context.route('**/*', route => [studio.base, studio.imageBase].includes(new URL(route.request().url()).origin)
+        ? route.continue() : route.abort());
+      context.on('request', req => { if (req.method() === 'PUT' && req.url() === `${studio.base}/posts/${studio.tk}`) writes++; });
+      const page = context.pages()[0] || await context.newPage();
+      const auth = await context.request.get(studio.base + '/auth/status');
+      if ((await auth.json()).authenticated) await page.goto(studio.base + editor);
+      else {
+        await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
+        await page.getByLabel('Username', { exact: true }).fill(studio.username);
+        await page.getByLabel('Password', { exact: true }).fill(studio.password);
+        await page.getByLabel('Password', { exact: true }).press('Enter');
+      }
+      await expect(page).toHaveURL(studio.base + editor);
+      await run(page);
+    } finally { await context.close(); }
+  }
+  const saved = 'Restart: saved draft', local = 'Restart: local edit';
+  try {
+    await withProcess(async page => {
+      const title = page.locator('#deTitle');
+      await expect(title).not.toHaveValue('');
+      await title.fill(saved);
+      await expect.poll(() => records(page)).toHaveLength(1);
+      await page.locator('#saveDraft').click();
+      await expect(page.locator('#draftSaveState')).toHaveText(/^Draft saved at/);
+      await expect.poll(() => records(page)).toHaveLength(0);
+    });
+    await withProcess(async page => {
+      const title = page.locator('#deTitle');
+      await expect(title).toHaveValue(saved);
+      await page.locator('#saveDraft').click();
+      await expect(page.locator('#draftSaveState')).toHaveText('No changes to save.');
+      await expect(page.getByRole('dialog', { name: 'Restore unsaved draft?' })).toBeHidden();
+      await title.fill(local);
+      await expect.poll(() => records(page)).toHaveLength(1);
+    });
+    await withProcess(async page => {
+      const dialog = page.getByRole('dialog', { name: 'Restore unsaved draft?' });
+      await expect(dialog.getByRole('button', { name: 'Keep for later' })).toBeFocused();
+      await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
+      await expect(page.locator('#deTitle')).toHaveValue(local);
+      await expect(page.locator('#actionStatus')).toContainText('Your local draft is back in the editor.');
+      expect(await records(page)).toHaveLength(1);
+      expect((await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title).toBe(saved);
+    });
+    expect(writes).toBe(1);
+  } finally { await rm(profile, { recursive: true, force: true }); }
 });

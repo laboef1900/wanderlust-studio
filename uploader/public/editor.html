@@ -31,7 +31,7 @@
         </div>
 
         <div class="editor-commandbar__actions">
-          <button id="saveDraft" type="button" class="commandbar__save" aria-busy="false"></button>
+          <button id="saveDraft" type="button" class="commandbar__save" aria-busy="false" aria-describedby="draftSaveState"></button>
           <button id="publishBtn" type="button" class="btn-primary-publish" hidden>Publish</button>
           <!-- Review story and secondary lifecycle actions live in More actions;
                below 74rem publish readiness lives here too. -->
@@ -836,12 +836,14 @@
       let galleryCommitCount = 0;
       let reviewIsAdmin = false;
       let pendingSaves = 0;
+      let checkingRestoredDraft = false;
+      let manualSaving = false;
       let confirmingSave = false;
       let writeRecovery = null;
       let writeTail = Promise.resolve();
       let writeEpoch = 0;
       function enqueueWrite(write, onStale) {
-        if (loadBlocked) return Promise.resolve(false);
+        if (loadBlocked || checkingRestoredDraft) return Promise.resolve(false);
         saveFeedback = '';
         const epoch = writeEpoch;
         pendingSaves += 1;
@@ -1010,6 +1012,7 @@
         kind: 'posts', guard, copy: editorCopy,
         // The command bar already announces saved/unsaved state; recovery is for problems.
         showSavedNotice: false,
+        onAvailabilityChange: renderSaveButton,
         resourceId: () => currentTk || initialTk, base: () => loadedUpdatedAt,
         collect: () => recoveryDraft || buildPayload(),
         describe: describeVersion,
@@ -1085,10 +1088,17 @@
         saveFeedback = guard.isDirty() ? editorCopy.saveNewer
           : editorCopy.saveAt.replace('{time}', AdminFormat.time(loadedUpdatedAt));
       }
+      function renderSaveButton() {
+        const button = $('saveDraft');
+        const busy = checkingRestoredDraft || manualSaving;
+        button.disabled = busy || !language || writeRecovery?.unresolved();
+        button.setAttribute('aria-busy', String(busy));
+        button.textContent = checkingRestoredDraft ? editorCopy.saveChecking : manualSaving ? editorCopy.saveSaving : editorCopy.saveAction;
+      }
       function renderDraftState() {
         const state = pendingSaves ? 'saveSaving' : guard.isDirty() ? 'saveUnsaved' : currentTk ? 'saveSaved' : 'saveNew';
         const el = $('draftSaveState');
-        const text = !pendingSaves && saveFeedback || editorCopy[state];
+        const text = checkingRestoredDraft ? editorCopy.saveCheckingRestore : !pendingSaves && saveFeedback || editorCopy[state];
         if (el.textContent !== text) el.textContent = text;
         articleTranslation?.refresh();
         storyDraft?.refresh();
@@ -1137,7 +1147,7 @@
       // Cmd/Ctrl+S already saves (keydown handler below); say so where Save is.
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
       const shortcutLabel = (key) => (isMac ? '⌘' : 'Ctrl+') + key;
-      $('saveDraft').textContent = editorCopy.saveAction;
+      renderSaveButton();
       $('saveDraft').title = editorCopy.saveAction + ' (' + shortcutLabel('S') + ')';
       $('saveDraft').setAttribute('aria-keyshortcuts', 'Meta+S Control+S');
       // Delegated listeners cover every static field plus dynamic key-fact rows;
@@ -2724,6 +2734,10 @@
         }, onStale);
       }
       async function doSaveDraft(direct = false) {
+        if (checkingRestoredDraft) {
+          setStatus(editorCopy.saveAfterCheck);
+          return false;
+        }
         if (loadBlocked) {
           showErr(editorCopy.reloadFailed);
           return false;
@@ -2808,17 +2822,21 @@
       }
       async function manualSave() {
         const button = $('saveDraft');
+        if (checkingRestoredDraft) {
+          // A shortcut still reaches us when the native button is disabled.
+          // Decline explicitly; a later read must never release this intent.
+          setStatus(editorCopy.saveAfterCheck);
+          return;
+        }
         if (button.disabled) return;
         const focused = document.activeElement === button;
-        button.disabled = true;
-        button.setAttribute('aria-busy', 'true');
-        button.textContent = editorCopy.saveSaving;
+        manualSaving = true;
+        renderSaveButton();
         try {
           await doSaveDraft(true);
         } finally {
-          button.textContent = editorCopy.saveAction;
-          button.setAttribute('aria-busy', 'false');
-          button.disabled = !language && loadBlocked;
+          manualSaving = false;
+          renderSaveButton();
           if (focused && document.activeElement === document.body) button.focus({ preventScroll: true });
         }
       }
@@ -3583,6 +3601,7 @@
         try {
           language = await SiteLanguage.get();
           loadBlocked = false;
+          renderSaveButton();
           for (const locale of ['de', 'en']) omitted[locale] = !language.locales.includes(locale);
           SiteLanguage.tabs(document.querySelector('[role="tablist"]'), language, tabsApi);
           activateLocale(language.primary);
@@ -3609,6 +3628,7 @@
           setStatus('New post. Fill in the fields and Save draft.');
         }
 
+        let routeChecked = false;
         const stash = guard.tryRestore(s => guard.wasDismissed(s) || s.knownEnvelope && redundantCopy(s.payload, s.recovery));
         if (stash) {
           let choice;
@@ -3658,18 +3678,35 @@
                 setPostBase(null);
                 loadBlocked = true;
                 showErr(editorCopy.writeUnsafeBase);
+                renderDraftState();
               } else {
-                await writeRecovery.probe();
+                checkingRestoredDraft = true;
+                renderSaveButton();
+                renderDraftState();
+                try {
+                  await writeRecovery.probe();
+                  // Keep Save unavailable through the route-read barrier
+                  // used at the end of initialization, not just the receipt GET.
+                  if (!loadBlocked && !await gpxEditor.refresh()) {
+                    loadBlocked = true;
+                    showErr(editorCopy.reloadFailed);
+                  }
+                  routeChecked = true;
+                } finally {
+                  checkingRestoredDraft = false;
+                  renderSaveButton();
+                  renderDraftState();
+                }
               }
-              renderDraftState();
-              setStatus(editorCopy.writeRestored + (keptLiveSlugs ? ' ' + editorCopy.restoreSlugsKept : ''));
+              const restored = !loadBlocked && !writeRecovery.unresolved() && guard.isDirty() ? editorCopy.writeRestored : '';
+              setStatus([restored, keptLiveSlugs && editorCopy.restoreSlugsKept].filter(Boolean).join(' '));
             }
           }
         }
         publicationRefresh.start();
         // A failed post load is not a reconciled baseline, even if a stash was
         // recovered. Do not promote a route-only read to a reviewed token.
-        if (!loadBlocked && !await gpxEditor.refresh()) loadBlocked = true;
+        if (!routeChecked && !loadBlocked && !await gpxEditor.refresh()) loadBlocked = true;
         document.querySelector('main').addEventListener('input', updateLocaleChip);
         articleTranslation.refresh();
         storyDraft.refresh();

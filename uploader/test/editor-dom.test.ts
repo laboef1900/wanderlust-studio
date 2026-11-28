@@ -6242,6 +6242,62 @@ describe('reopening a saved story (#657)', () => {
     dialog.returnValue = choice; dialog.close(); h.flushDialogEvents();
   };
 
+  it.each(['ready', 'conflict', 'owner'] as const)('does not replay a shortcut made during restore reconciliation (%s)', async outcome => {
+    const storage = new Map<string, string>();
+    const writer = await open(storage);
+    title(writer, 'Recover this'); hide(writer);
+    const original = [...storage.entries()][0]!;
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const route = Promise.withResolvers<boolean>();
+    let hold = false, reads = 0;
+    const h = await open(storage, { holdRecovery: true, routeRefresh: () => route.promise, fetch: async (url, init) => {
+      if (url !== '/posts/tk1') return response([]);
+      if (hold && !init?.method) {
+        reads++; started.resolve(); await release.promise;
+        return response({ ...pair(), updatedAt: outcome === 'conflict' ? '2026-11-28T13:00:00Z' : token,
+          ownerUserId: outcome === 'owner' ? '22222222-2222-4222-8222-222222222222' : EDITOR_OWNER });
+      }
+      return response(pair());
+    } });
+    hold = true; close(h, 'restore'); await started.promise;
+    const button = h.el('saveDraft'), field = h.el('deTitle'), state = h.el('draftSaveState');
+    expect(field.value).toBe('Recover this');
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe(ui.en['editor.chrome.saveChecking']);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(state.textContent).toBe(ui.en['editor.chrome.saveCheckingRestore']);
+    button.click(); field.focus();
+    expect(saveShortcut(field).defaultPrevented).toBe(true);
+    expect(h.el('actionStatus').textContent).toBe(ui.en['editor.chrome.saveAfterCheck']);
+    const check = required(h.document.querySelector('.write-recovery')!, 'button');
+    expect(check.disabled).toBe(true); check.click();
+    expect(reads).toBe(1);
+    expect(h.requests.filter(isPut)).toHaveLength(0);
+    title(h, 'Newer typing'); hide(h);
+    expect(stashRecords(h.local).some(record => record.payload.de.title === 'Newer typing')).toBe(true);
+    expect(storage.get(original[0])).toBe(original[1]);
+    release.resolve(); await settle();
+    expect(button.disabled).toBe(true);
+    route.resolve(true); await settle();
+    expect(h.requests.filter(isPut)).toHaveLength(0);
+    expect(h.document.activeElement).toBe(field);
+    expect(state.textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    expect(button.getAttribute('aria-busy')).toBe('false');
+    expect(button.disabled).toBe(outcome !== 'ready');
+    if (outcome !== 'ready') {
+      expect(storedComparison(h).status.textContent).toBe(ui.en[outcome === 'owner' ? 'editor.chrome.writeOwnerChanged' : 'editor.chrome.writeChanged']);
+      saveShortcut(field); await settle();
+      expect(h.requests.filter(isPut)).toHaveLength(0);
+      expect(storage.get(original[0])).toBe(original[1]);
+    } else {
+      saveShortcut(field); await settle();
+      const writes = h.requests.filter(isPut);
+      expect(writes).toHaveLength(1);
+      expect(JSON.parse(String(writes[0]!.options.body))).toMatchObject({ de: { title: 'Newer typing' }, updatedAt: token, expectedOwnerId: EDITOR_OWNER });
+      expect(storage.size).toBe(0);
+    }
+  });
+
   it('skips only a confirmed clean existing draft, never a required preview write or incomplete load', async () => {
     const h = await open(new Map());
     h.el('saveDraft').click(); await settle();
@@ -6417,7 +6473,6 @@ describe('restoring a local draft keeps the version it was edited against (#345)
     await settle();
     expect(h.prompts.map((prompt) => prompt.title)).toEqual([copy['editor.chrome.restoreTitle']]);
     expect(h.prompts[0]!.body).toBe(restorePrompt);
-    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.writeRestored']);
     expect(h.el('deTitle').value).toBe('Stashed DE edit');
     // The restore's probe judged the base against v2 before any write.
     const comparison = storedComparison(h);
@@ -6593,7 +6648,6 @@ describe('restoring a local draft keeps the version it was edited against (#345)
     await settle();
     expect(h.prompts[0]!.body).toBe(restorePrompt);
     expect(h.el('actionError').textContent).toBe(copy['editor.chrome.writeUnsafeBase']);
-    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.writeRestored']);
     // The text is on screen to copy out.
     expect(h.el('deTitle').value).toBe('Stashed DE edit');
     expect(await h.api.doSaveDraft()).toBe(false);
@@ -6638,7 +6692,7 @@ describe('restoring a local draft keeps the version it was edited against (#345)
     await settle();
     expect([h.el('slugFieldDe').value, h.el('slugFieldEn').value]).toEqual(['bukarest', 'bucharest']);
     expect(h.el('slugFieldDe').disabled).toBe(true);
-    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.writeRestored'] + ' ' + copy['editor.chrome.restoreSlugsKept']);
+    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.restoreSlugsKept']);
     expect(h.el('deTitle').value).toBe('Stashed DE edit');
     // Published since the stash: the comparison holds the save, and what it would
     // send — and what a re-stash keeps — carries the live slugs.

@@ -929,6 +929,9 @@ Save & preview, Save & leave, Publish and GPX still perform their own required w
 A browser recovery stash is not a server save, and saving a published post's draft
 does not change its live version.
 Restoring a local draft retains the saved-version token it was edited against.
+While the editor checks that version, **Checking…** replaces **Save draft**.
+Typing stays available. An early save shortcut sends nothing and queues nothing;
+choose **Save draft** after the check or use the recovery controls if it finds a conflict.
 A stale restore gets a conflict rather than overwriting a newer server version.
 An existing post's stash without a usable version can be restored for copying, but
 cannot be saved: copy the needed text, reload, and decline the restore to return to

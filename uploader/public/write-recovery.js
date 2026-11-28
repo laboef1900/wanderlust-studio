@@ -207,6 +207,7 @@ window.WriteRecovery = (function () {
       login.hidden = !paused; resume.hidden = !paused; resume.disabled = busy;
       compare.hidden = !comparison;
       if (comparison) renderComparison();
+      options.onAvailabilityChange?.();
     }
     document.querySelector('main').addEventListener('input', () => { if (comparison) render(); });
     function initialize(userId) {
@@ -369,16 +370,20 @@ window.WriteRecovery = (function () {
         options.error(body, response.status); return false;
       } finally { busy = false; render(); }
     }
-    check.addEventListener('click', async () => {
-      if (busy || paused) return;
-      busy = true; render(); try { await probe(true); } finally { busy = false; render(); }
-    });
+    // Restoring, Check again and resuming the account share the same read
+    // lock. An initial restore must not race a second probe from the panel.
+    async function checkStored(checked = false) {
+      if (busy || paused) return false;
+      busy = true;
+      try { return await probe(checked); } finally { busy = false; render(); }
+    }
+    check.addEventListener('click', () => checkStored(true));
     resume.addEventListener('click', async () => {
       try {
         const response = await fetch('/auth/me', { cache: 'no-store' });
         if (!response.ok) return;
         const auth = await response.json();
-        if (resumeOwner(auth.userId)) await probe(true);
+        if (resumeOwner(auth.userId)) await checkStored(true);
       } catch (_) { /* stays paused, never a replay */ }
     });
     keepEditing.addEventListener('click', () => {
@@ -432,7 +437,7 @@ window.WriteRecovery = (function () {
      * checked or unknown, a changed stored version awaits comparison, or the session
      * belongs to another account. Writes that carry the version token must wait. */
     function unresolved() { return paused || needsProbe || !!comparison; }
-    return { initialize, ownerId: () => owner, canAdopt, observeOwner, resumeOwner, exportState, restore, save, probe, unresolved, settled, settledCopy, createKey: () => createKey };
+    return { initialize, ownerId: () => owner, canAdopt, observeOwner, resumeOwner, exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, createKey: () => createKey };
   }
   return { create, completePost, sameJSON };
 })();
