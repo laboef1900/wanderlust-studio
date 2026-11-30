@@ -85,6 +85,71 @@ test('sign in, save/reload, recover an expired session, and publish through a ke
   await publicPage.screenshot({ path: info.outputPath('published-story.png'), fullPage: true });
 });
 
+test('a fresh editor offers only the other tab’s unsaved copy, with a safe keyboard default', async ({ page, context }) => {
+  const editor = `/admin/editor.html?tk=${studio.tk}`;
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const title = page.locator('#deTitle');
+  await expect(title).not.toHaveValue('');
+  const stored = await title.inputValue();
+  await title.fill(stored + ' local edit');
+  const recordCount = () => page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('swl:draft:u:')).length);
+  await expect.poll(recordCount, { timeout: 10_000 }).toBe(1);
+
+  const reader = await context.newPage();
+  await reader.setViewportSize({ width: 320, height: 700 });
+  await reader.goto(studio.base + editor);
+  const dialog = reader.getByRole('dialog', { name: 'Restore unsaved draft?' });
+  await expect(dialog.getByRole('button', { name: 'Keep for later' })).toBeFocused();
+  const discard = dialog.getByRole('button', { name: 'Discard this local copy' });
+  await expect(discard).toBeInViewport();
+  expect(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true);
+  await reader.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  expect(await recordCount()).toBe(1);
+  await reader.reload();
+  await expect(discard).toBeVisible();
+  await discard.click();
+  await expect(dialog).not.toBeVisible();
+  // The dialog closes before the queued native close event applies the decision.
+  await expect.poll(recordCount).toBe(0);
+  await reader.reload();
+  await expect(reader.locator('#deTitle')).toHaveValue(stored);
+  await expect(dialog).not.toBeVisible();
+});
+
+test('manual save feedback stays visible and keeps keyboard focus on desktop and phone', async ({ page }) => {
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(`/admin/editor.html?tk=${studio.tk}`));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const title = page.locator('#deTitle'), status = page.locator('#draftSaveState'), button = page.locator('#saveDraft');
+  await expect(title).not.toHaveValue('');
+  const original = await title.inputValue();
+  let writes = 0;
+  page.on('request', req => { if (req.method() === 'PUT' && req.url() === studio.base + '/posts/' + studio.tk) writes++; });
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await button.press('Enter');
+    await expect(status).toHaveText('No changes to save.');
+    await expect(status).toBeInViewport();
+    await expect(button).toBeFocused();
+    const writing = `${original} ${width}`;
+    await title.fill(writing);
+    await title.press('Control+s');
+    await expect(status).toHaveText(/^Draft saved at \d\d:\d\d\.$/);
+    await expect(title).toBeFocused();
+    await expect(status).toBeInViewport();
+    const row = await status.boundingBox(), tools = await page.locator('.editor-commandbar__tools').boundingBox();
+    expect(row!.x + row!.width).toBeLessThanOrEqual(width);
+    expect(row!.y + row!.height).toBeLessThanOrEqual(tools!.y + 1);
+    expect((await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title).toBe(writing);
+  }
+  expect(writes).toBe(2);
+});
+
 test('rendered admin fields have nonempty accessible names after initialization', async ({ page }) => {
   await page.goto(studio.base + '/login');
   await page.getByLabel('Username', { exact: true }).fill(studio.username);

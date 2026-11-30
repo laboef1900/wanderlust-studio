@@ -197,6 +197,18 @@ in the open tab but have not gained a new recovery copy; free storage or copy th
 leaving. A restored copy keeps its original base, not the token of the newly loaded page.
 A missing or corrupt base requires explicit comparison/rebase.
 Missing or unavailable receipt evidence stays Unknown; it does not prove the request failed.
+If an earlier save is confirmed while a later one is being checked, that confirms only
+the earlier version. Preview, Publish and Save before leaving do not continue on its receipt.
+
+You can save the manuscript before finishing Story details. An unlabelled key fact,
+a partial waypoint or coordinate pair, and alt text for a photo not yet chosen or
+inserted stay in the editor’s browser recovery copy, not in the server draft.
+Finish or remove those details and save again before previewing, publishing or leaving.
+If two key facts in one language have the same label after trimming spaces, nothing
+is sent to the server. Both rows stay in order in the local copy. Rename or remove
+one, then save again.
+If either language of an existing post fails to load completely, saving stays blocked;
+reload the page and restore your local copy when offered.
 
 **A different account in another tab:** the form keeps its original owner and pauses.
 Sign in in a second tab, then explicitly resume as that same account. Signing in/focusing
@@ -210,10 +222,10 @@ other mode's unsent text.
 
 Old unscoped copies have no trustworthy owner and are not shown or adopted by any account,
 including admins. Browser-profile access can still expose local copies on a shared device.
-Writes from one editor tab run in order. Repeated **Save draft** clicks or
-**Cmd/Ctrl+S** requests each keep the form as it was when requested; a second
-save waits for the first response and uses its updated version. This also applies
-when saving during **Building…**: the save waits for Publish to finish, then
+Writes from one editor tab run in order. **Save draft** and **Cmd/Ctrl+S** share one
+pending command; pressing either again while it saves does not send a duplicate. Each
+queued command keeps the form as requested and uses the current version when sent.
+When saving during **Building…**, the save waits for Publish to finish, then
 stores a draft without changing the published snapshot. New posts are created
 once; subsequent queued saves update that same bilingual pair. Preview's save,
 Unpublish and GPX attachment/detachment share the same ordering.

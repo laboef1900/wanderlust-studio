@@ -139,12 +139,18 @@ describe('write outcome reconciliation', () => {
     });
     expect(await f.save()).toBe(false);
     const key = f.recovery.exportState().createKey;
-    f.edit('Second'); expect(await f.save()).toBe(true);
+    f.edit('Second'); expect(await f.save()).toBe(false);
     expect(writes).toBe(2); expect(reads).toBe(2);
     expect(f.guard.isDirty()).toBe(true);
     const sent = f.calls.filter(c => c.init?.method === 'POST').map(c => JSON.parse(String(c.init?.body)));
     expect(sent.map(p => p.translationKey)).toEqual([key, key]);
     expect(sent[0].saveId).not.toBe(sent[1].saveId);
+    const retained = JSON.parse([...f.local.map.values()][0]!);
+    expect(retained.payload.de.title).toBe('Second');
+    expect(retained.recovery.attempts.map((attempt: Attempt) => attempt.saveId)).toEqual([sent[1].saveId]);
+    const panel = f.dom.document.querySelector('.write-recovery')!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelector('p')!.textContent).toBe('writeAttemptsOne');
   });
   it.each(['normal', 'probe'] as const)('never adopts an acknowledgement belonging to another account (%s)', async mode => {
     const f = fixture(); f.edit('A private draft'); const other = randomUUID();

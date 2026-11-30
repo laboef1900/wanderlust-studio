@@ -919,13 +919,24 @@ Article titles grow and wrap in the editor while remaining single-line values in
 saved posts. Pasted line breaks become spaces; loaded and manually chosen slugs
 are not re-derived when the title changes.
 
-The command bar separates draft persistence from publish readiness:
-**Not saved yet**, **Unsaved changes**, **Saving…**, or **Saved to server**.
-Edits made during an in-flight save remain dirty until a later save includes them.
-Failed saves and cancelled URL-change confirmations retain the unsaved form.
+**Save draft** and **Cmd/Ctrl+S** share the command bar's live status. A confirmed
+unchanged draft reports **No changes to save** without writing. During preparation
+and saving the button reads **Saving…**; the manuscript stays editable. A receipt
+shows the save time or explains that newer edits remain unsaved. If an edit
+arrives while gallery descriptions are being prepared, review and save again.
+Correct a refused save and retry; for an unknown outcome use **Check again**.
+Save & preview, Save & leave, Publish and GPX still perform their own required writes.
+Each command needs its own receipt. A confirmed earlier write cannot open the preview,
+leave the editor or publish a later unconfirmed draft. Unfinished key facts, waypoints,
+coordinate pairs and photo alt text remain protected locally after saving the other fields.
+Complete or remove them and save again. An incomplete server manuscript blocks writes
+until the entire pair loads; missing publication status alone does not block draft saving.
 A browser recovery stash is not a server save, and saving a published post's draft
 does not change its live version.
 Restoring a local draft retains the saved-version token it was edited against.
+While the editor checks that version, **Checking…** replaces **Save draft**.
+Typing stays available. An early save shortcut sends nothing and queues nothing;
+choose **Save draft** after the check or use the recovery controls if it finds a conflict.
 A stale restore gets a conflict rather than overwriting a newer server version.
 An existing post's stash without a usable version can be restored for copying, but
 cannot be saved: copy the needed text, reload, and decline the restore to return to
