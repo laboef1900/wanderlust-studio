@@ -1424,6 +1424,13 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   updated article** changes the body of the active language, and **Undo update** restores it.
   Nothing is saved or published from the dialog. Closing it discards typed answers, which the
   dialog says. All of its copy comes from `editor.chrome.*` in `site/src/i18n/ui.ts`.
+- After a completed Story review, **Follow-up** sits below all findings, independently of
+  Practical details. Its labelled composer and plain-text transcript are for questions, not
+  facts to insert. **Ask** names its destination and what it sends. Replies are announced
+  without moving focus; closing the review discards the conversation.
+- While an explicit translation runs, its button and the editor trigger show progress.
+  The status names the target language; reduced motion keeps the indicator static.
+  Cancel and the final status remain available without implying the draft has changed.
 - **Translate** (accessible name **Translate with AI**) stays beside the locale tabs, its label
   led by the shared 1rem stroke AI icon (`AdminIcons.ai()`, `currentColor`, hidden from assistive
   technology) and kept on one line at every width. It also works for a language that is not

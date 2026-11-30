@@ -4,6 +4,12 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Editor AI (#662, #660, #658 phase 1):** Translate shows progress through validation.
+  Story review separates model questions from verified facts. A reply never updates the
+  manuscript; only a separate article update, preview and Apply can incorporate typed facts.
+  Web search is not included. No schema or deployment migration; see the
+  [editor AI design](../superpowers/specs/2026-11-30-issue-662-editor-ai.md).
+
 - **Implemented (issue #653, 2026-11-26): Optional About profile portraits.** Pages → About
   saves each enabled language's library portrait and alt independently from the manuscript.
   Portrait and equipment share one revision; Settings preserves portraits. The next rebuild
