@@ -23,6 +23,9 @@ window.EditorTranslation = (function () {
     const dialog = $('articleTranslationDialog');
     const trigger = $('translateArticle');
     const run = $('translationRun');
+    const runLabel = $('translationRunLabel');
+    const runSpinner = $('translationRunSpinner');
+    const content = $('translationContent');
     const apply = $('translationApply');
     const undo = $('translationUndo');
     const close = $('translationClose');
@@ -48,7 +51,11 @@ window.EditorTranslation = (function () {
     const triggerLabel = document.createElement('span');
     triggerLabel.className = 'btn-icon__label';
     triggerLabel.textContent = copy.translationAction;
-    trigger.replaceChildren(window.AdminIcons.ai(), triggerLabel);
+    const triggerIcon = window.AdminIcons.ai();
+    const triggerSpinner = document.createElement('span');
+    triggerSpinner.className = 'review-spinner';
+    triggerSpinner.setAttribute('aria-hidden', 'true');
+    trigger.replaceChildren(triggerIcon, triggerLabel);
     trigger.setAttribute('aria-label', copy.translationActionName);
 
     // Publication is chosen at Publish, so an omitted language is still a
@@ -67,12 +74,18 @@ window.EditorTranslation = (function () {
       epoch++;
       active?.controller.abort();
       active = null;
-      dialog.setAttribute('aria-busy', 'false');
     }
     function say(message, state) {
       dialog.dataset.state = state;
       status.textContent = message;
-      dialog.setAttribute('aria-busy', String(state === 'preparing' || state === 'translating'));
+      const busy = ['checking', 'translating', 'validating'].includes(state);
+      content.setAttribute('aria-busy', String(busy));
+      if (runSpinner.hidden === busy) {
+        runSpinner.hidden = !busy;
+        trigger.replaceChildren(busy ? triggerSpinner : triggerIcon, triggerLabel);
+        trigger.setAttribute('aria-label', busy ? copy.translationBusyName : copy.translationActionName);
+      }
+      run.disabled = busy || state === 'preparing' || state === 'unavailable';
     }
     function clearResult() {
       result.hidden = true;
@@ -99,9 +112,8 @@ window.EditorTranslation = (function () {
       const hadRequest = !!active;
       release();
       clearResult();
-      run.disabled = false;
       run.hidden = false;
-      run.textContent = copy.translationPrepare;
+      runLabel.textContent = copy.translationPrepare;
       if (dialog.open && hadRequest) say(copy.translationStale, 'stale');
       refresh();
     }
@@ -113,7 +125,9 @@ window.EditorTranslation = (function () {
       else invalidate();
     }
     function closeDialog() {
+      const cancelled = !runSpinner.hidden;
       release();
+      say('', 'idle');
       clearResult();
       $('translationDestination').textContent = '';
       draftNote.hidden = true;
@@ -122,6 +136,7 @@ window.EditorTranslation = (function () {
       if (dialog.open) { queuedCloseEvents++; dialog.close(); }
       const target = trigger.hidden || trigger.disabled ? $('tabbtn-' + options.capture().sourceLocale) : trigger;
       target.focus({ preventScroll: true });
+      if (cancelled) options.notice(copy.translationCancelled);
     }
     function disclose(request, prepared) {
       request.prepared = prepared;
@@ -129,8 +144,7 @@ window.EditorTranslation = (function () {
         provider: prepared.providerName, kind: prepared.providerKind,
         endpoint: prepared.baseUrl, model: prepared.model, timeout: String(prepared.timeoutMs / 1000),
       });
-      run.textContent = text('translationStart', { target: localeName(request.snapshot.targetLocale) });
-      run.disabled = false;
+      runLabel.textContent = text('translationStart', { target: localeName(request.snapshot.targetLocale) });
     }
     function errorMessage(error, stage, withLinks) {
       if (error.name === 'TimeoutError') return copy.translationTimedOut;
@@ -183,7 +197,9 @@ window.EditorTranslation = (function () {
       let apiKey = null;
       let withLinks = false;
       let stage = 'links';
-      say(copy.translationPreparing, 'preparing');
+      if (!approved) runLabel.textContent = copy.translationPrepare;
+      say(copy.translationPreparing, approved ? 'checking' : 'preparing');
+      if (approved) close.focus({ preventScroll: true });
       try {
         const flushed = await options.flush();
         if (!current(request)) return;
@@ -216,13 +232,13 @@ window.EditorTranslation = (function () {
         apiKey = config.apiKey;
         config.apiKey = null;
         stage = 'inference';
-        run.disabled = true;
-        say(copy.translationRunning, 'translating');
+        say(text('translationRunning', { target: localeName(input.targetLocale) }), 'translating');
         const output = await window.LLM.translateArticle({ baseUrl: prepared.baseUrl, model: prepared.model,
           timeoutMs: prepared.timeoutMs, apiKey, sourceLocale: input.sourceLocale, targetLocale: input.targetLocale,
           prompt: prepared.prompt, slots: plan.slots, signal: request.controller.signal });
         if (!current(request)) return;
         apiKey = null;
+        say(copy.translationValidating, 'validating');
         const patch = await json('/translation/validate', request, { ...input, output });
         if (!current(request)) return;
         // Server validation is authoritative; still reject an accidental contract
@@ -250,8 +266,7 @@ window.EditorTranslation = (function () {
       } catch (error) {
         if (!current(request)) return;
         say(errorMessage(error, stage, withLinks), 'error');
-        run.disabled = false;
-        run.textContent = copy.translationPrepare;
+        runLabel.textContent = copy.translationPrepare;
         request.prepared = null;
         run.focus({ preventScroll: true });
       } finally {

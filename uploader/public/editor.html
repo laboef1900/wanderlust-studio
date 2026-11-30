@@ -585,13 +585,12 @@
         <h2 id="translationHeading"></h2>
         <button id="translationClose" type="button" class="btn-secondary" autofocus></button>
       </header>
-      <div class="article-translation__body">
+      <div id="translationContent" class="article-translation__body" aria-busy="false">
         <p id="translationDestination" class="article-translation__destination"></p>
         <p id="translationData"></p>
         <p id="translationLibrary" class="muted"></p>
         <p id="translationDraftNote" hidden></p>
         <p id="translationWarnings" class="notice-warn"></p>
-        <p id="translationStatus" role="status" aria-live="polite" aria-atomic="true"></p>
         <a id="translationSettings" href="/admin/settings.html#ai-models" target="_blank" rel="noopener"></a>
         <section id="translationResult" hidden>
           <label id="translationTitleLabel" for="translationTitle"></label>
@@ -609,7 +608,8 @@
         </section>
       </div>
       <footer class="article-translation__footer">
-        <button id="translationRun" type="button" aria-describedby="translationDestination translationData" disabled></button>
+        <p id="translationStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+        <button id="translationRun" class="btn-icon" type="button" aria-describedby="translationDestination translationData" disabled><span id="translationRunSpinner" class="review-spinner" aria-hidden="true" hidden></span><span id="translationRunLabel"></span></button>
         <button id="translationApply" type="button" hidden disabled></button>
       </footer>
     </dialog>

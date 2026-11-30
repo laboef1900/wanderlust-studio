@@ -7355,6 +7355,61 @@ describe('explicit article translation of the current unsaved pair', () => {
     return pair;
   }
 
+  function expectProgress(h: TranslationHarness, busy: boolean) {
+    const trigger = h.el('translateArticle');
+    expect(trigger.querySelector('.review-spinner') !== null).toBe(busy);
+    expect(trigger.querySelector('svg') !== null).toBe(!busy);
+    expect(trigger.getAttribute('aria-label')).toBe(ui.en[busy ? 'editor.chrome.translationBusyName' : 'editor.chrome.translationActionName']);
+    expect(h.el('translationRunSpinner').hidden).toBe(!busy);
+    expect(h.el('translationContent').getAttribute('aria-busy')).toBe(String(busy));
+    if (busy) expect(h.el('translationRun').disabled).toBe(true);
+  }
+
+  it('shows approved preparation synchronously, names the inference target, and remains busy until validation finishes', async () => {
+    const inference = Promise.withResolvers<TranslationOutput>();
+    const validation = Promise.withResolvers<Response>();
+    const translate = vi.fn(() => inference.promise);
+    const h = await loadEditor({ fetch: network({ validate: () => validation.promise }), translate });
+    h.api.populateForm(fullPair());
+    h.el('translateArticle').click();
+    expectProgress(h, false);
+    await flush();
+    h.el('translationRun').click();
+    expectProgress(h, true);
+    expect(h.el('translationStatus').closest('[aria-busy="true"]')).toBeNull();
+    expect(h.el('translationStatus').textContent).toContain('No model has been contacted');
+    expect(translate).not.toHaveBeenCalled();
+    h.el('translationRun').click();
+    await flush();
+    expect(translate).toHaveBeenCalledTimes(1);
+    expect(h.el('translationStatus').textContent).toContain('Translating to English');
+    inference.resolve({ translations: [] }); await flush();
+    expectProgress(h, true);
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationValidating']);
+    validation.resolve(response({ title: 'Reviewed', excerpt: '', bodyMarkdown: '', images: {} })); await flush();
+    expectProgress(h, false);
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationReview']);
+  });
+
+  it('keeps the next translation busy when an earlier cancelled call rejects late', async () => {
+    const first = Promise.withResolvers<TranslationOutput>(), next = Promise.withResolvers<TranslationOutput>();
+    const translate = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    const h = await loadEditor({ fetch: network(), translate });
+    h.api.populateForm(fullPair());
+    await start(h);
+    h.el('translationClose').click();
+    expectProgress(h, false);
+    expect(h.el('actionStatus').textContent).toBe(ui.en['editor.chrome.translationCancelled']);
+    await start(h);
+    first.reject(new Error('old request')); await flush();
+    expectProgress(h, true);
+    expect(h.el('translationStatus').textContent).toContain('Translating to English');
+    next.reject(new Error('current request')); await flush();
+    expectProgress(h, false);
+    expect(h.el('translationRun').disabled).toBe(false);
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationFailed']);
+  });
+
   it.each(['de', 'en'] as const)('translates latest unsaved %s text, reviews all fields, and applies only the target allowlist', async (locale) => {
     const calls: TranslationRequest[] = [];
     const h = await loadEditor({ fetch: network(), translate: async (request) => { calls.push(request); return translated(request); } });
@@ -7478,6 +7533,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     h.el('translationRun').click(); await flush();
     expect(calls).toHaveLength(0);
     expect(h.el('translationStatus').textContent).toContain('changed');
+    expectProgress(h, false);
     h.el('translationRun').click(); await flush();
     expect(calls).toHaveLength(1);
     expect(h.el('articleTranslationDialog').dataset.state).toBe('review');
@@ -7581,6 +7637,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     else if (change === 'recovery') h.api.populateForm(fullPair());
     else vm.runInContext('loadedUpdatedAt = \"new-save-base\"; articleTranslation.invalidate()', h.ctx);
     expect(request!.signal.aborted).toBe(true);
+    expectProgress(h, false);
     const newer = h.api.buildPayload();
     pending.resolve(translated(request!)); await flush();
     expect(h.api.buildPayload()).toEqual(newer);
@@ -7609,6 +7666,8 @@ describe('explicit article translation of the current unsaved pair', () => {
     if (kind === 'escape') h.el('articleTranslationDialog').fire('keydown', { key: 'Escape' });
     else h.el('translationClose').click();
     expect(request!.signal.aborted).toBe(true);
+    expectProgress(h, false);
+    if (kind !== 'discard') expect(h.el('actionStatus').textContent).toBe(ui.en['editor.chrome.translationCancelled']);
     pending.resolve(translated(request!)); await flush(); h.flushDialogEvents();
     expect(h.api.buildPayload()).toEqual(before);
     expect(h.el('articleTranslationDialog').open).toBe(false);
