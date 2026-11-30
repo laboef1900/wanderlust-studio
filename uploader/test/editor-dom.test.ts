@@ -73,6 +73,9 @@ interface UpdateRequest {
   apiKey: string | null; timeoutMs: number; signal: AbortSignal;
 }
 type Update = (request: UpdateRequest) => Promise<{ markdown: string }>;
+type AskRequest = Pick<UpdateRequest, 'baseUrl' | 'model' | 'story' | 'timeoutMs' | 'apiKey' | 'signal'> & {
+  findings: EditorialReviewResult; question: string; history: { question: string; reply: string }[];
+};
 type Fetch = (url: string, options?: RequestInit) => Promise<Response>;
 interface TranslationRequest {
   baseUrl: string; model: string; apiKey: string | null; timeoutMs: number;
@@ -106,6 +109,7 @@ interface EditorOptions {
   review?: Review;
   /** LLM.updateArticlePracticalDetails; default: the real browser transport against `fetch`. */
   update?: Update;
+  ask?: (request: AskRequest) => Promise<string>;
   translate?: (request: TranslationRequest) => Promise<TranslationOutput>;
   /** LLM.draftArticle; default: the real browser transport against `fetch`. */
   draft?: (request: DraftRequest) => Promise<DraftOutput>;
@@ -503,6 +507,7 @@ async function loadEditor(options: EditorOptions = {}) {
     addEventListener: dom.document.addEventListener,
     removeEventListener: dom.document.removeEventListener,
     Date,
+    performance,
     URLSearchParams,
     URL,
     AbortController,
@@ -612,6 +617,7 @@ async function loadEditor(options: EditorOptions = {}) {
   }
   if (options.review) (ctx.LLM as { reviewStory: Review }).reviewStory = options.review;
   if (options.update && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'updateArticlePracticalDetails', options.update);
+  if (options.ask && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'askReviewFollowUp', options.ask);
   if (options.translate && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'translateArticle', options.translate);
   if (options.draft && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'draftArticle', options.draft);
   options.beforeModule?.(ctx);
@@ -3988,6 +3994,7 @@ describe('Story review in the real editor', () => {
     await startAiReview(h);
     expect(h.el('reviewSemantic').querySelectorAll('.review-answer__input')).toEqual([]);
     expect(h.el('reviewSemantic').querySelector('[data-review-action="updateArticle"]')).toBeNull();
+    expect(h.el('reviewFollowUp').hidden).toBe(false);
     h.el('closeReview').click();
     h.flushDialogEvents();
   });
@@ -4291,6 +4298,284 @@ describe('Story review in the real editor', () => {
     h.el('closeReview').click();
     h.flushDialogEvents();
   });
+});
+
+describe('Story review Follow-up', () => {
+  function type(h: ReviewControls, id: string, value: string) {
+    h.el(id).value = value;
+    h.el(id).fire('input');
+  }
+  function send(h: ReviewControls, question: string) {
+    type(h, 'reviewQuestion', question);
+    h.el('reviewAsk').click();
+  }
+  const text = (reply: string) => response({ choices: [{ finish_reason: 'stop', message: { content: reply } }] });
+
+  it('keeps questions and literal replies out of facts, editor data and storage; stops after six turns', async () => {
+    const storage = new Map<string, string>();
+    const wires: { story: unknown; findings: EditorialReviewResult; history: {question: string; reply: string}[]; question: string }[] = [];
+    const reply = '<img src=x> https://example.invalid/' + 'x'.repeat(512);
+    const h = await loadEditor({ storage, review: async () => reviewResult(), fetch: async (url, init) => {
+      if (url === '/ai-config') return response(reviewConfig);
+      if (url !== providerUrl) throw new Error('Unexpected request');
+      const body = JSON.parse(String(init?.body));
+      wires.push(JSON.parse(body.messages[1].content));
+      return text(reply);
+    } });
+    h.api.populateForm(fullPair());
+    const before = h.api.buildPayload(), stored = [...storage], dirty = h.dirtyCalls();
+    await startAiReview(h);
+    notesInput(h).value = 'Private verified fact';
+    notesInput(h).fire('input');
+    const log = h.el('reviewConversation');
+    expect(log.getAttribute('role')).toBe('log');
+    const turns: AskRequest['history'] = [];
+    for (let i = 0; i < 6; i++) {
+      const question = `Question <b>${i}</b>?`;
+      send(h, question);
+      await settle();
+      expect(wires[i]).toEqual({ story: { locale: 'de', title: before.de.title, excerpt: before.de.excerpt, markdown: before.de.bodyMarkdown },
+        findings: reviewResult(), history: turns, question });
+      turns.push({ question, reply });
+      expect(log.children[i]!.textContent).toContain(question);
+      expect(log.children[i]!.textContent).toContain(reply);
+      expect(log.querySelector('img, a, b')).toBeNull();
+      expect(h.el('reviewQuestion').value).toBe('');
+      expect(h.document.activeElement).toBe(i === 5 ? h.el('runReview') : h.el('reviewQuestion'));
+    }
+    expect(h.el('reviewAskStatus').textContent).toMatch(/fresh review/i);
+    h.el('reviewAsk').fire('click');
+    await settle();
+    expect(wires).toHaveLength(6);
+    expect(h.requests.filter(x => x.url === '/ai-config')).toHaveLength(8);
+    expect(answerInputs(h)[0]!.value).toBe('');
+    expect(notesInput(h).value).toBe('Private verified fact');
+    expect(h.api.buildPayload()).toEqual(before);
+    expect([...storage]).toEqual(stored);
+    expect(h.dirtyCalls()).toBe(dirty);
+    h.el('closeReview').fire('keydown', { key: 'Escape' });
+    expect(log.children).toHaveLength(0);
+    expect(h.el('reviewFollowUp').hidden).toBe(true);
+  });
+
+  it.each(['resolve', 'reject'])('a cancelled Update cannot %s over a newer cancellable Ask', async (late) => {
+    const updates = deferredUpdates(), pending = Promise.withResolvers<string>();
+    const ask = vi.fn((_req: AskRequest) => pending.promise);
+    const h = await loadEditor({ review: async () => reviewResult(), fetch: async () => response(reviewConfig), update: updates.update, ask });
+    h.api.populateForm(fullPair());
+    await startAiReview(h);
+    notesInput(h).value = 'Retain verified facts'; notesInput(h).fire('input');
+    updateButton(h).click(); await settle();
+    const cancelUpdate = required(updateCard(h), '[data-review-action="cancelUpdate"]');
+    cancelUpdate.click();
+    send(h, 'Retain this question?'); await settle();
+    const cancelAsk = h.el('reviewCancelAsk');
+    expect(h.document.activeElement).toBe(cancelAsk);
+    if (late === 'resolve') updates.calls[0]!.result.resolve({ markdown: 'Obsolete preview' });
+    else updates.calls[0]!.result.reject(new Error('Article update HTTP 401'));
+    await settle();
+    expect(updateStatus(h).textContent).toMatch(/cancelled/i);
+    expect(updateCard(h).querySelector('.review-update-preview__body')).toBeNull();
+    expect(updateButton(h).disabled).toBe(true);
+    expect(h.el('runReview').disabled).toBe(true);
+    expect(h.redirects()).toBe(0);
+    // Actual handler guards, not just disabled button rendering.
+    updateButton(h).fire('click'); required(h.el('reviewSemantic'), '[data-review-action="title"]').fire('click');
+    h.el('reviewAsk').fire('click'); h.el('runReview').fire('click');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(updates.calls).toHaveLength(1);
+    cancelAsk.click();
+    expect(ask.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(h.el('reviewAskStatus').textContent).toMatch(/cancelled/i);
+    expect(h.el('reviewQuestion').value).toBe('Retain this question?');
+    expect(notesInput(h).value).toBe('Retain verified facts');
+    expect(h.document.activeElement).toBe(h.el('reviewQuestion'));
+    // Converse: stale Ask cannot complete, fail or unlock a newer Update.
+    updateButton(h).click(); await settle();
+    if (late === 'resolve') pending.resolve('Obsolete reply'); else pending.reject(new Error('secret'));
+    await settle();
+    expect(h.el('reviewConversation').children).toHaveLength(0);
+    expect(h.el('reviewAskStatus').textContent).toMatch(/cancelled/i);
+    expect(h.el('reviewAsk').disabled).toBe(true);
+    expect(cancelUpdate.hidden).toBe(false);
+    cancelUpdate.click();
+    expect(updates.calls[1]!.request.signal.aborted).toBe(true);
+    expect(h.el('reviewAsk').disabled).toBe(false);
+  });
+
+  it.each(['aiProvider', 'aiBaseUrl', 'aiModel', 'reviewPrompt', 'reviewUpdatePrompt', 'reviewTimeoutMs'] as const)(
+    'requires separate consent for each visible action after %s changes', async field => {
+      let config = { ...reviewConfig };
+      const review = vi.fn(async () => reviewResult());
+      const ask = vi.fn(async () => 'Earlier reply');
+      const updates = deferredUpdates();
+      const h = await loadEditor({ review, ask, update: updates.update, fetch: async () => response(config) });
+      h.api.populateForm(fullPair()); await startAiReview(h);
+      send(h, 'First?'); await settle();
+      config = { ...config, [field]: field === 'aiProvider' ? 'lm-studio' : field === 'aiBaseUrl' ? 'https://changed.invalid/v1' :
+        field === 'reviewTimeoutMs' ? 30000 : 'Changed' };
+      notesInput(h).value = 'A fact'; notesInput(h).fire('input'); updateButton(h).click(); await settle();
+      expect(updates.calls).toHaveLength(0);
+      send(h, 'Second?'); await settle();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(h.el('reviewAskStatus').textContent).toMatch(/earlier conversation/i);
+      expect(h.el('reviewQuestion').value).toBe('Second?');
+      expect(h.el('reviewConversation').textContent).toContain('Earlier reply');
+      expect(h.el('reviewAskDisclosure').textContent).toContain(config.aiBaseUrl);
+      h.el('reviewAsk').click(); await settle();
+      expect(ask).toHaveBeenCalledTimes(2);
+      h.el('runReview').click(); await settle();
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(h.el('reviewFollowUp').hidden).toBe(true);
+      expect(h.el('reviewConversation').textContent).toBe('');
+      h.el('runReview').click(); await settle();
+      expect(review).toHaveBeenCalledTimes(2);
+    });
+
+  it.each(['title', 'excerpt', 'markdown'])('erases the conversation on %s Apply without resurrecting applied controls', async field => {
+    const updates = deferredUpdates();
+    const ask = vi.fn(async () => 'Private reply');
+    const h = await loadEditor({ review: async () => reviewResult(), ask, update: updates.update, fetch: async () => response(reviewConfig) });
+    h.api.populateForm(fullPair()); await startAiReview(h);
+    send(h, 'Private question?'); await settle();
+    type(h, 'reviewQuestion', 'Unsent question');
+    notesInput(h).value = 'A verified fact'; notesInput(h).fire('input');
+    if (field !== 'markdown') required(h.el('reviewSemantic'), `[data-review-action="${field}"]`).click();
+    updateButton(h).click(); await settle();
+    expect(updates.calls[0]!.request.additionalNotes).toBe('A verified fact');
+    expect(JSON.stringify(updates.calls[0]!.request)).not.toMatch(/Private|Unsent question/);
+    updates.calls[0]!.result.resolve({ markdown: '## Hi\n\nAdded fact.' }); await settle();
+    if (field !== 'markdown') expect(required(h.el('reviewSemantic'), `[data-review-action="${field}"]`).disabled).toBe(true);
+    required(updateCard(h), '[data-review-action="applyMarkdown"]').click();
+    expect(h.el('reviewConversation').textContent).toBe('');
+    expect(h.el('reviewFollowUp').hidden).toBe(true);
+    expect(h.el('reviewQuestion').value).toBe('');
+    required(updateCard(h), '[data-review-action="undoMarkdown"]').click();
+    expect(h.el('reviewFollowUp').hidden).toBe(true);
+    expect(h.editors[0]!.value()).toBe('## Hi');
+    send(h, 'Stale handler?'); await settle();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['before send', 'during refresh', 'during inference'])('rejects a silently changed reviewed field %s', async when => {
+    const body = Promise.withResolvers<unknown>(), reply = Promise.withResolvers<string>();
+    const ask = vi.fn(() => reply.promise);
+    let reads = 0;
+    const h = await loadEditor({ review: async () => reviewResult(), ask, fetch: async () => {
+      const r = response(reviewConfig);
+      if (++reads > 2 && when === 'during refresh') r.json = () => body.promise;
+      return r;
+    } });
+    await startAiReview(h);
+    if (when === 'before send') h.el('deExcerpt').value = 'New draft';
+    send(h, 'Question?'); await settle();
+    h.el('deExcerpt').value = 'New draft';
+    body.resolve({ ...reviewConfig }); reply.resolve('Stale reply'); await settle();
+    expect(ask).toHaveBeenCalledTimes(when === 'during inference' ? 1 : 0);
+    expect(h.el('storyReviewDialog').open).toBe(false);
+    expect(h.el('reviewConversation').textContent).toBe('');
+    expect(h.el('reviewQuestion').value).toBe('');
+  });
+
+  it('cancels a delayed config body, scrubs its credentials and never submits it over a new question', async () => {
+    const body = Promise.withResolvers<unknown>();
+    const keyPair = { ...reviewConfig, aiApiKey: 'test-review-key', captionApiKey: 'test-caption-key' };
+    let reads = 0;
+    const ask = vi.fn(async () => 'Current reply');
+    const h = await loadEditor({ review: async () => reviewResult(), ask, fetch: async () => {
+      const r = response(reviewConfig);
+      if (++reads === 3) r.json = () => body.promise;
+      return r;
+    } });
+    await startAiReview(h); send(h, 'Old?'); await settle();
+    expect(h.el('runReview').disabled).toBe(true);
+    h.el('reviewCancelAsk').click(); send(h, 'Current?'); await settle();
+    body.resolve(keyPair); await settle();
+    expect(keyPair.aiApiKey).toBeNull(); expect(keyPair.captionApiKey).toBeNull();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(h.el('reviewConversation').textContent).toContain('Current reply');
+    expect(h.el('reviewConversation').textContent).not.toContain('Old?');
+  });
+
+  it.each(['headers', 'body', 'provider'])('spends one deadline across refresh and inference: delayed %s', async stage => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const headers = Promise.withResolvers<Response>(), body = Promise.withResolvers<unknown>(), reply = Promise.withResolvers<string>();
+      const config = { ...reviewConfig, reviewTimeoutMs: 1000 };
+      let reads = 0;
+      const ask = vi.fn((_req: AskRequest) => reply.promise);
+      const h = await loadEditor({ clock: true, review: async () => reviewResult(), ask, fetch: async () => {
+        if (++reads !== 3) return response(config);
+        if (stage === 'headers') return headers.promise;
+        const r = response({}); r.json = () => body.promise; return r;
+      } });
+      await startAiReview(h); send(h, 'Still here?'); await settle();
+      await vi.advanceTimersByTimeAsync(720);
+      if (stage === 'provider') {
+        body.resolve({ ...config }); await settle();
+        expect(ask.mock.calls[0]![0].timeoutMs).toBe(280);
+      }
+      await vi.advanceTimersByTimeAsync(280);
+      expect(h.el('reviewAskStatus').textContent).toMatch(/timed out/i);
+      expect(h.el('reviewQuestion').value).toBe('Still here?');
+      expect(h.el('reviewAsk').disabled).toBe(false);
+      headers.resolve(response(config)); body.resolve({ ...config }); reply.resolve('Too late'); await settle();
+      expect(h.el('reviewConversation').textContent).toBe('');
+      expect(ask).toHaveBeenCalledTimes(stage === 'provider' ? 1 : 0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['Escape', 'close', 'edit title', 'edit body', 'switch locale', 'restore draft', 'switch post'])(
+    'discards an in-flight question and earlier history on %s', async transition => {
+      const pending = Promise.withResolvers<string>();
+      const ask = vi.fn((_req: AskRequest) => pending.promise).mockResolvedValueOnce('Earlier answer');
+      const next = fullPair(); next.translationKey = 'other';
+      const h = await loadEditor({ review: async () => reviewResult(), ask, fetch: async url =>
+        url === '/ai-config' ? response(reviewConfig) : url === '/posts/other' ? response(next) : response({}, 404) });
+      h.api.populateForm(fullPair()); await startAiReview(h);
+      send(h, 'Earlier?'); await settle(); send(h, 'In flight?'); await settle();
+      if (transition === 'Escape') h.el('reviewCancelAsk').fire('keydown', { key: 'Escape' });
+      if (transition === 'close') h.el('closeReview').click();
+      if (transition === 'edit title') type(h, 'deTitle', 'Edited draft');
+      if (transition === 'edit body') h.editors[0]!.value('Edited body');
+      if (transition === 'switch locale') h.el('tabbtn-en').click();
+      if (transition === 'restore draft') h.api.populateForm(fullPair());
+      if (transition === 'switch post') await h.api.loadPost('other');
+      expect(ask.mock.calls[1]![0].signal.aborted).toBe(true);
+      await startAiReview(h);
+      pending.resolve('Old reply'); await settle();
+      expect(h.el('reviewQuestion').value).toBe('');
+      expect(h.el('reviewConversation').textContent).toBe('');
+      expect(h.el('reviewFollowUp').hidden).toBe(false);
+    });
+
+  it.each(['provider auth', 'session expiry', 'bad reply', 'refusal', 'search model', 'missing key'] as const)(
+    'uses local feedback for %s and never adds a partial turn', async failure => {
+      let reads = 0, providerCalls = 0;
+      const remote = { ...reviewConfig, aiProvider: 'openai', aiApiKey: 'fixture-key', aiModel: failure === 'search model' ? 'gpt-4o-mini-search-preview' : 'ordinary' };
+      const h = await loadEditor({ review: async () => reviewResult(), fetch: async url => {
+        if (url === '/ai-config') {
+          if (++reads > 2 && failure === 'session expiry') return response({}, 401);
+          return response({ ...remote, aiApiKey: reads > 2 && failure === 'missing key' ? null : remote.aiApiKey });
+        }
+        providerCalls++;
+        if (failure === 'provider auth') return response({ error: 'sensitive provider detail' }, 401);
+        if (failure === 'refusal') return response({ choices: [{ finish_reason: 'stop', message: { refusal: 'sensitive provider detail' } }] });
+        return text('');
+      } });
+      await startAiReview(h); send(h, 'Question?'); await settle();
+      expect(h.el('reviewConversation').children).toHaveLength(0);
+      expect(h.redirects()).toBe(failure === 'session expiry' ? 1 : 0);
+      expect(providerCalls).toBe(['provider auth', 'bad reply', 'refusal'].includes(failure) ? 1 : 0);
+      if (failure === 'session expiry') expect(h.el('reviewQuestion').value).toBe('');
+      else {
+        const marker = { 'provider auth': /refused access/i, 'bad reply': /complete text/i, refusal: /declined/i,
+          'search model': /non-search/i, 'missing key': /api key/i }[failure];
+        expect(h.el('reviewAskStatus').textContent).toMatch(marker);
+        expect(h.el('reviewAskStatus').textContent).not.toMatch(/sensitive provider detail|fixture-key/);
+        expect(h.el('reviewQuestion').value).toBe('Question?');
+      }
+    });
 });
 
 describe('waypoint location lookup', () => {

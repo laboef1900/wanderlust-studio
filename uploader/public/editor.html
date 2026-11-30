@@ -683,6 +683,19 @@
           <div id="reviewStatus" class="review-status" role="status" aria-live="polite" aria-atomic="true"></div>
           <div id="reviewSemantic" class="review-results"></div>
         </section>
+        <section id="reviewFollowUp" class="story-review__section review-follow-up" aria-labelledby="reviewFollowUpHeading" hidden>
+          <h3 id="reviewFollowUpHeading"></h3>
+          <p id="reviewFollowUpIntro" class="story-review__advisory"></p>
+          <div id="reviewConversation" role="log" aria-labelledby="reviewFollowUpHeading" aria-live="polite" aria-relevant="additions"></div>
+          <label id="reviewQuestionLabel" class="review-answer__label" for="reviewQuestion"></label>
+          <textarea id="reviewQuestion" class="review-notes__input" rows="2" aria-describedby="reviewFollowUpIntro"></textarea>
+          <p id="reviewAskDisclosure" class="review-update__disclosure muted"></p>
+          <div class="review-update__actions">
+            <button id="reviewAsk" class="btn-secondary" type="button" aria-describedby="reviewAskDisclosure"></button>
+            <button id="reviewCancelAsk" class="btn-secondary" type="button" hidden></button>
+          </div>
+          <p id="reviewAskStatus" class="review-update__status" role="status" aria-live="polite" aria-atomic="true"></p>
+        </section>
       </div>
       <footer class="story-review__footer">
         <p id="reviewFooterNote" class="muted"></p>
