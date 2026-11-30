@@ -1,5 +1,11 @@
 # #662 · Translation progress and Story review questions
 
+**D2 supersedes D1.** Independent review rejected D1 (`ba90dafe45c74870308232f8e91d3e680fd3080a47d244093f0ed567e5b772eb`): a model identifier can implicitly select billable search without a tool field; old Update cleanup can race a newer Ask. D2 requires:
+
+- Refuse known search-implying assignments before any **Ask provider** fetch, including OpenRouter `:online` and the OpenAI Chat Completions search-model families (also when routed through OpenRouter or a custom compatible endpoint under those names). Use a bounded documented model-ID check, not a new registry or a claim that all aliases can be identified. Show fixed actionable local feedback to choose a non-search assignment. Test zero provider requests for known search models and an ordinary supported ID still working. [OpenRouter](https://openrouter.ai/docs/guides/features/plugins/web-search) · [OpenAI](https://developers.openai.com/api/docs/guides/tools-web-search).
+- Where this design says “no web research,” the promise is **Studio does not request web search or verify answers**. Endpoint operators, including private proxies, control their own processing; do not claim to enforce how they run inference. Disclose this boundary; never label an answer researched.
+- Test Cancel Update → Ask → late Update resolution/rejection/finally. Every update continuation checks the exact sub-operation, not just review ownership. A cancelled update cannot publish preview/status, clear the newer controller or unlock controls during Ask; the converse applies to cancelled Ask. Verify the newer operation can still cancel and its question/answers are retained.
+
 Design D1, `dev` at `f9cfb9347403eea768cd9a6d4aaef95f1b881c66`. Normal risk: editor-only changes; no route, setting, provider schema, storage, credentials API, AI proxy, dependency or publication change. #660 and #658 phase 1 ship together but work independently. #658 phase 2 is not authorized: #662 explicitly excludes approval of web search; deciding supported provider(s), separate spec and human approval precede any new data flow. No search switch, source fetch, tool call or claim of current research.
 
 ## #660: show what Translate is doing
