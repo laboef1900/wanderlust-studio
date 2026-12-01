@@ -4,7 +4,7 @@
   "generator": "uploader/scripts/generate-third-party-inventory.mjs",
   "evidence": {
     "path": "docs/third-party-evidence.json",
-    "sha256": "52f0993730c20ab30001e9af26a3400ee9a09e8343562f4a0a78a66b43f95107",
+    "sha256": "94b3a0b8021821768e19bd984784d59ad0086e9165cb9ba4d6e4843282a28b05",
     "reviewedAt": "2026-10-27"
   },
   "imageEvidence": {
@@ -14,13 +14,13 @@
   "lockfiles": {
     "site": {
       "path": "site/package-lock.json",
-      "sha256": "3716639235ad559587dff9cb300a61cbcf9398bfaf97de945b98ec65c40738f0",
+      "sha256": "111d7a87e8c5a8b288cc23db5b913055a8790a8b4041ed36b50039d5ff71de3c",
       "lockfileVersion": 3,
       "entries": 500
     },
     "uploader": {
       "path": "uploader/package-lock.json",
-      "sha256": "52af231d16313e8ba35c97e564d804c1f2fa797ec9e3991f4cf69e5d81e836d9",
+      "sha256": "fb6297863eb5afaeb57785b994557dfd3f85e9bf84cd1b203fbc7cb00ab5db84",
       "lockfileVersion": 3,
       "entries": 390
     }
@@ -30,7 +30,7 @@
       "tree": "site",
       "path": "",
       "name": "site",
-      "version": "0.27.1",
+      "version": "0.28.0",
       "license": "AGPL-3.0-only",
       "resolved": null,
       "integrity": null,
@@ -7536,7 +7536,7 @@
       "tree": "uploader",
       "path": "",
       "name": "simonswanderlust-images",
-      "version": "0.27.1",
+      "version": "0.28.0",
       "license": "AGPL-3.0-only",
       "resolved": null,
       "integrity": null,
