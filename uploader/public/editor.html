@@ -31,7 +31,7 @@
         </div>
 
         <div class="editor-commandbar__actions">
-          <button id="saveDraft" type="button" class="commandbar__save">Save draft</button>
+          <button id="saveDraft" type="button" class="commandbar__save" aria-busy="false" aria-describedby="draftSaveState"></button>
           <button id="publishBtn" type="button" class="btn-primary-publish" hidden>Publish</button>
           <!-- Review story and secondary lifecycle actions live in More actions;
                below 74rem publish readiness lives here too. -->
@@ -65,7 +65,7 @@
         <!-- After the actions in the DOM so Tab reaches Save before the status
              line; the grid still draws it as the bar's second row. -->
         <div class="editor-commandbar__status">
-          <p id="draftSaveState" class="editor-save-state" role="status"></p>
+          <p id="draftSaveState" class="editor-save-state" role="status" aria-live="polite" aria-atomic="true"></p>
           <button id="translationUndo" type="button" class="btn-link" hidden></button>
           <details id="publishChecklist" class="editor-readiness help-details">
             <summary><span id="publishChecklistLabel"></span><span id="publishChecklistCount" class="editor-readiness__count"></span></summary>
@@ -549,6 +549,17 @@
       </div>
     </main>
 
+    <dialog id="localDraftDialog" class="admin-modal" aria-labelledby="localDraftTitle" aria-describedby="localDraftBody">
+      <form method="dialog">
+        <h2 id="localDraftTitle" class="card-heading"></h2>
+        <p id="localDraftBody" class="help admin-modal__body"></p>
+        <div class="admin-modal__foot">
+          <button type="submit" value="keep" id="localDraftKeep" class="btn-secondary" autofocus></button>
+          <button type="submit" value="discard" id="localDraftDiscard" class="btn-remove" hidden></button>
+          <button type="submit" value="restore" id="localDraftRestore"></button>
+        </div>
+      </form>
+    </dialog>
     <!-- The publish confirmation, and the one place publication languages are
          chosen. It sits outside the main element on purpose: its checkboxes
          must never reach the draft's dirty, stash and invalidation listeners.
@@ -574,13 +585,12 @@
         <h2 id="translationHeading"></h2>
         <button id="translationClose" type="button" class="btn-secondary" autofocus></button>
       </header>
-      <div class="article-translation__body">
+      <div id="translationContent" class="article-translation__body" aria-busy="false">
         <p id="translationDestination" class="article-translation__destination"></p>
         <p id="translationData"></p>
         <p id="translationLibrary" class="muted"></p>
         <p id="translationDraftNote" hidden></p>
         <p id="translationWarnings" class="notice-warn"></p>
-        <p id="translationStatus" role="status" aria-live="polite" aria-atomic="true"></p>
         <a id="translationSettings" href="/admin/settings.html#ai-models" target="_blank" rel="noopener"></a>
         <section id="translationResult" hidden>
           <label id="translationTitleLabel" for="translationTitle"></label>
@@ -598,7 +608,8 @@
         </section>
       </div>
       <footer class="article-translation__footer">
-        <button id="translationRun" type="button" aria-describedby="translationDestination translationData" disabled></button>
+        <p id="translationStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+        <button id="translationRun" class="btn-icon" type="button" aria-describedby="translationDestination translationData" disabled><span id="translationRunSpinner" class="review-spinner" aria-hidden="true" hidden></span><span id="translationRunLabel"></span></button>
         <button id="translationApply" type="button" hidden disabled></button>
       </footer>
     </dialog>
@@ -671,6 +682,19 @@
           <h3 id="reviewSemanticHeading"></h3>
           <div id="reviewStatus" class="review-status" role="status" aria-live="polite" aria-atomic="true"></div>
           <div id="reviewSemantic" class="review-results"></div>
+        </section>
+        <section id="reviewFollowUp" class="story-review__section review-follow-up" aria-labelledby="reviewFollowUpHeading" hidden>
+          <h3 id="reviewFollowUpHeading"></h3>
+          <p id="reviewFollowUpIntro" class="story-review__advisory"></p>
+          <div id="reviewConversation" role="log" aria-labelledby="reviewFollowUpHeading" aria-live="polite" aria-relevant="additions"></div>
+          <label id="reviewQuestionLabel" class="review-answer__label" for="reviewQuestion"></label>
+          <textarea id="reviewQuestion" class="review-notes__input" rows="2" aria-describedby="reviewFollowUpIntro"></textarea>
+          <p id="reviewAskDisclosure" class="review-update__disclosure muted"></p>
+          <div class="review-update__actions">
+            <button id="reviewAsk" class="btn-secondary" type="button" aria-describedby="reviewAskDisclosure"></button>
+            <button id="reviewCancelAsk" class="btn-secondary" type="button" hidden></button>
+          </div>
+          <p id="reviewAskStatus" class="review-update__status" role="status" aria-live="polite" aria-atomic="true"></p>
         </section>
       </div>
       <footer class="story-review__footer">
@@ -797,9 +821,24 @@
       // every save so the server can 409 when another tab/user saved meanwhile.
       let loadedUpdatedAt = null;
       let loadBlocked = true;
+      let needsPostReload = false; // A rebase is not a successful full-form reload.
       let recoveryDraft = null; // immutable pre-reload form while population is unsafe
-      // A restored stash that records no usable base version (#345): its content
-      // cannot be checked against what is stored, so it is never saved.
+      let serverDraft = null; // only a complete, uncontended existing-post GET can establish this
+      let acknowledgedGeneration = null;
+      let saveFeedback = '';
+      function invalidateBaseline() { serverDraft = null; acknowledgedGeneration = null; saveFeedback = ''; }
+      function setPostBase(value) {
+        if (loadedUpdatedAt !== value) invalidateBaseline();
+        loadedUpdatedAt = value;
+      }
+      function comparableCopy(payload, recovery) {
+        return serverDraft !== null && !payload?.unfinished && !loadBlocked && !recoveryDraft && !pendingSaves
+          && serverDraft.owner === writeRecovery.ownerId() && serverDraft.payload.translationKey === currentTk
+          && serverDraft.payload.updatedAt === loadedUpdatedAt && writeRecovery.settledCopy(payload, recovery);
+      }
+      function redundantCopy(payload, recovery) {
+        return comparableCopy(payload, recovery) && WriteRecovery.sameJSON(payload, serverDraft.payload, true);
+      }
       let storyReview = null;
       let excerptAssist = null;
       let articleTranslation = null;
@@ -808,20 +847,28 @@
       // or drafting): dirty tracking and invalidations wait for its didCommit.
       let fieldsApplying = false;
       let translationGalleryChange = false;
+      let galleryCommitCount = 0;
       let reviewIsAdmin = false;
       let pendingSaves = 0;
+      let checkingRestoredDraft = false;
+      let manualSaving = false;
       let confirmingSave = false;
       let writeRecovery = null;
       let writeTail = Promise.resolve();
       let writeEpoch = 0;
-      function enqueueWrite(write) {
-        if (loadBlocked) return Promise.resolve(false);
+      function enqueueWrite(write, onStale) {
+        if (loadBlocked || checkingRestoredDraft) return Promise.resolve(false);
+        saveFeedback = '';
         const epoch = writeEpoch;
         pendingSaves += 1;
         articleTranslation?.invalidate();
         storyDraft?.changed();
         renderDraftState();
-        const result = writeTail.then(() => epoch === writeEpoch && !loadBlocked ? write() : false).finally(() => {
+        const result = writeTail.then(() => {
+          if (epoch === writeEpoch && !loadBlocked) return write();
+          onStale?.();
+          return false;
+        }).finally(() => {
           pendingSaves -= 1;
           renderDraftState();
         });
@@ -918,9 +965,14 @@
       const guard = DraftGuard.createDraftGuard({
         resource: initialTk ? 'post:' + initialTk : 'new',
         recovery: () => writeRecovery?.exportState(),
+        isRedundant: redundantCopy,
         collect: () => recoveryDraft || collectDraft(),
         onSave: () => doSaveDraft(),
         onChange: (dirty) => {
+          if (dirty) {
+            saveFeedback = '';
+            if (translationGalleryChange) galleryCommitCount++;
+          }
           articleTranslation?.changed(translationGalleryChange);
           storyDraft?.changed();
           if (dirty && !pendingSaves) setStatus('');
@@ -974,10 +1026,22 @@
         kind: 'posts', guard, copy: editorCopy,
         // The command bar already announces saved/unsaved state; recovery is for problems.
         showSavedNotice: false,
+        onAvailabilityChange: renderSaveButton,
         resourceId: () => currentTk || initialTk, base: () => loadedUpdatedAt,
-        collect: () => recoveryDraft || buildPayload(),
+        collect: () => recoveryDraft || collectDraft(),
+        validateStored: WriteRecovery.storedPost,
+        hasUnsavedFields: () => loadBlocked || Boolean(collectDraft().unfinished),
         describe: describeVersion,
-        restoreBase: (value) => { loadedUpdatedAt = value; articleTranslation?.invalidate(); storyDraft?.changed(); },
+        invalidateBaseline,
+        acknowledged: (generation, checked) => {
+          acknowledgedGeneration = generation;
+          if (checked) {
+            showErr('');
+            showSaveReceipt();
+            renderDraftState();
+          }
+        },
+        restoreBase: (value) => { invalidateBaseline(); setPostBase(value); articleTranslation?.invalidate(); storyDraft?.changed(); },
         error: (body, status) => showErr(SiteLanguage.error(body) || refusal('save', body, status)),
         adopt: async (body, attempt, acknowledgement) => {
           articleTranslation?.invalidate();
@@ -996,7 +1060,8 @@
             $('pageTitle').textContent = 'Edit post';
           }
           publicationRefresh.accept({ publication: body.publication });
-          loadedUpdatedAt = body.updatedAt;
+          invalidateBaseline();
+          setPostBase(body.updatedAt);
           loadedSlugs.de = body.de?.slug || '';
           loadedSlugs.en = body.en?.slug || '';
           savedRequestedLocales = language.locales.filter((locale) => body[locale] && !body[locale].omitted);
@@ -1006,10 +1071,12 @@
           setStatus(isPublished ? editorCopy.saveLiveUnchanged : '');
         },
         rebase: (body) => {
+          if (needsPostReload || recoveryDraft) throw new Error(editorCopy.reloadFailed);
           articleTranslation?.invalidate();
           storyDraft?.changed();
           currentTk = body.translationKey;
-          loadedUpdatedAt = body.updatedAt;
+          invalidateBaseline();
+          setPostBase(body.updatedAt);
           loadedSlugs.de = body.de?.slug || '';
           loadedSlugs.en = body.en?.slug || '';
           guard.setResource('post:' + currentTk);
@@ -1034,10 +1101,22 @@
           guard.markClean();
         },
       });
+      function showSaveReceipt() {
+        saveFeedback = guard.snapshot() === acknowledgedGeneration && collectDraft().unfinished ? editorCopy.saveIncomplete : guard.isDirty() ? editorCopy.saveNewer
+          : editorCopy.saveAt.replace('{time}', AdminFormat.time(loadedUpdatedAt));
+      }
+      function renderSaveButton() {
+        const button = $('saveDraft');
+        const busy = checkingRestoredDraft || manualSaving;
+        button.disabled = busy || !language || writeRecovery?.unresolved();
+        button.setAttribute('aria-busy', String(busy));
+        button.textContent = checkingRestoredDraft ? editorCopy.saveChecking : manualSaving ? editorCopy.saveSaving : editorCopy.saveAction;
+      }
       function renderDraftState() {
         const state = pendingSaves ? 'saveSaving' : guard.isDirty() ? 'saveUnsaved' : currentTk ? 'saveSaved' : 'saveNew';
         const el = $('draftSaveState');
-        if (el.textContent !== editorCopy[state]) el.textContent = editorCopy[state];
+        const text = checkingRestoredDraft ? editorCopy.saveCheckingRestore : !pendingSaves && saveFeedback || editorCopy[state];
+        if (el.textContent !== text) el.textContent = text;
         articleTranslation?.refresh();
         storyDraft?.refresh();
       }
@@ -1085,7 +1164,8 @@
       // Cmd/Ctrl+S already saves (keydown handler below); say so where Save is.
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
       const shortcutLabel = (key) => (isMac ? '⌘' : 'Ctrl+') + key;
-      $('saveDraft').title = 'Save draft (' + shortcutLabel('S') + ')';
+      renderSaveButton();
+      $('saveDraft').title = editorCopy.saveAction + ' (' + shortcutLabel('S') + ')';
       $('saveDraft').setAttribute('aria-keyshortcuts', 'Meta+S Control+S');
       // Delegated listeners cover every static field plus dynamic key-fact rows;
       // the EasyMDE bodies live in CodeMirror and need their own change hooks.
@@ -1502,16 +1582,30 @@
       $('deAddKeyFact').addEventListener('click', () => addKeyFactRow('de'));
       $('enAddKeyFact').addEventListener('click', () => addKeyFactRow('en'));
 
-      function collectKeyFacts(locale) {
-        const rows = $(locale + 'KeyFactsList').querySelectorAll('.keyfact-row');
-        if (!rows.length) return undefined;
-        const obj = {};
-        rows.forEach((r) => {
-          const l = r.querySelector('.keyfact-label').value.trim();
-          const v = r.querySelector('.keyfact-value').value.trim();
-          if (l) obj[l] = v;
-        });
-        return Object.keys(obj).length ? obj : undefined;
+      function collectKeyFacts(locale, unfinished, validation) {
+        const rows = [...$(locale + 'KeyFactsList').querySelectorAll('.keyfact-row')];
+        const facts = Object.create(null);
+        let incomplete = false;
+        let duplicate = '';
+        for (const row of rows) {
+          const label = row.querySelector('.keyfact-label').value;
+          const value = row.querySelector('.keyfact-value').value;
+          const key = label.trim();
+          if (!key) incomplete ||= Boolean(label || value);
+          else if (Object.hasOwn(facts, key)) duplicate ||= key;
+          else facts[key] = value.trim();
+        }
+        if ((incomplete || duplicate) && unfinished) {
+          unfinished.keyFacts ||= {};
+          unfinished.keyFacts[locale] = rows.map(r => [r.querySelector('.keyfact-label').value, r.querySelector('.keyfact-value').value]);
+        }
+        if (duplicate) {
+          // Only the raw ordered rows represent this locale. No map can choose a value for this label.
+          if (validation) validation.error ||= editorCopy.saveDuplicateFact
+            .replace('{locale}', locale.toUpperCase()).replace('{label}', () => duplicate);
+          return undefined;
+        }
+        return Object.keys(facts).length ? facts : undefined;
       }
 
       // ---- stops (optional rows: mini-map waypoints) ----
@@ -1595,36 +1689,26 @@
 
       // Canonical stops (#513): `via` only when true; `profile` (leg to the next
       // collected stop) only when not car and never on the last collected stop.
-      function collectStops() {
-        const rows = [...$('stopsList').querySelectorAll('.stop-row')].filter((r) => {
-          const name = r.querySelector('.stop-name').value.trim();
-          return name && Number.isFinite(parseFloat(r.querySelector('.stop-lat').value))
-            && Number.isFinite(parseFloat(r.querySelector('.stop-lng').value));
-        });
-        if (!rows.length) return undefined;
-        return rows.map((r, index) => ({
-          name: r.querySelector('.stop-name').value.trim(),
-          lat: parseFloat(r.querySelector('.stop-lat').value),
-          lng: parseFloat(r.querySelector('.stop-lng').value),
+      function collectStops(unfinished) {
+        const rows = [...$('stopsList').querySelectorAll('.stop-row')];
+        const stops = [];
+        let incomplete = false;
+        const raw = (r, index) => ({
+          name: r.querySelector('.stop-name').value,
+          lat: r.querySelector('.stop-lat').value, lng: r.querySelector('.stop-lng').value,
           ...stopRouteEditor.rowValues(r, index === rows.length - 1),
-        }));
-      }
-
-      // A stop row is "partial" when the author entered something but not all
-      // three of name + finite lat + finite lng — collectStops() drops such rows,
-      // so we surface a count on save rather than silently losing a half-entered
-      // waypoint (the exact silent-loss class issue #25 exists to prevent).
-      function partialStopCount() {
-        let n = 0;
-        $('stopsList').querySelectorAll('.stop-row').forEach((r) => {
-          const name = r.querySelector('.stop-name').value.trim();
-          const latRaw = r.querySelector('.stop-lat').value.trim();
-          const lngRaw = r.querySelector('.stop-lng').value.trim();
-          const anyFilled = name !== '' || latRaw !== '' || lngRaw !== '';
-          const complete = name !== '' && Number.isFinite(parseFloat(latRaw)) && Number.isFinite(parseFloat(lngRaw));
-          if (anyFilled && !complete) n += 1;
         });
-        return n;
+        rows.forEach((r, index) => {
+          const { name, lat, lng, ...routing } = raw(r, index);
+          if (name.trim() && Number.isFinite(parseFloat(lat)) && Number.isFinite(parseFloat(lng))) {
+            stops.push({ name: name.trim(), lat: parseFloat(lat), lng: parseFloat(lng), ...routing });
+          } else if (name || lat || lng || routing.via || routing.profile) incomplete = true;
+        });
+        // The wire has no onward leg on its final complete stop, even if the
+        // author has already selected travel to the next, unfinished row.
+        if (stops.at(-1)?.profile) { incomplete = true; delete stops.at(-1).profile; }
+        if (incomplete && unfinished) unfinished.stops = rows.map(raw);
+        return stops.length ? stops : undefined;
       }
 
       // ---- photo status ----
@@ -2125,20 +2209,20 @@
       // (existing?.status ?? 'draft' — Publish is a separate admin-only route)
       // and nothing consumes scheduled_at, so a control for either would be
       // inert (#121).
-      function buildPayload() {
+      function buildPayload(unfinished, validation) {
         const categoriesRaw = $('fmCategories') ? $('fmCategories').value.trim() : '';
         const tagsRaw = $('fmTags') ? $('fmTags').value.trim() : '';
         const categories = categoriesRaw ? categoriesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const tags = tagsRaw ? tagsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+        const lat = $('fmLat').value, lng = $('fmLng').value;
+        if (unfinished && Boolean(lat) !== Boolean(lng)) unfinished.coordinates = { lat, lng };
 
         const shared = {
           date: $('fmDate').value || undefined,
           countryCode: $('fmCountryCode').value.trim().toUpperCase() || undefined,
           region: $('fmRegion').value || undefined,
-          coordinates: ($('fmLat').value && $('fmLng').value)
-            ? { lat: parseFloat($('fmLat').value), lng: parseFloat($('fmLng').value) }
-            : undefined,
-          stops: collectStops(),
+          coordinates: lat && lng ? { lat: parseFloat(lat), lng: parseFloat(lng) } : undefined,
+          stops: collectStops(unfinished),
           route: $('fmRoute').value.trim() || undefined,
           categories,
           tags,
@@ -2159,6 +2243,14 @@
           const heroH = parseInt($(loc + 'HeroHeight').value, 10);
           const heroFormat = $(loc + 'HeroFormat').value;
           const heroAlt = $(loc + 'HeroAlt').value.trim();
+          if (unfinished && !heroSrc && $(loc + 'HeroAlt').value) {
+            unfinished.heroAlt ||= {};
+            unfinished.heroAlt[loc] = $(loc + 'HeroAlt').value;
+          }
+          if (unfinished && $(loc + 'BodyImgAlt').value) {
+            unfinished.bodyPhotoAlt ||= {};
+            unfinished.bodyPhotoAlt[loc] = $(loc + 'BodyImgAlt').value;
+          }
           // 50/50 is the unset value: omitting `focus` there keeps a post
           // nobody has framed byte-identical to what it was before the field
           // existed, and makes "Reset to centre" a real removal rather than a
@@ -2186,7 +2278,7 @@
             titleImage: titleImages[loc].get(),
             bodyMarkdown: mde.value(),
             images: loc === 'de' ? { ...deImages } : { ...enImages },
-            keyFacts: collectKeyFacts(loc),
+            keyFacts: collectKeyFacts(loc, unfinished, validation),
           };
         }
 
@@ -2208,7 +2300,9 @@
       }
 
       function collectDraft() {
-        const payload = buildPayload();
+        const unfinished = {};
+        const payload = buildPayload(unfinished);
+        if (Object.keys(unfinished).length) payload.unfinished = unfinished;
         for (const locale of ['de', 'en']) {
           const pending = galleryEditors[locale]?.snapshotAlts() || [];
           if (pending.length) {
@@ -2461,10 +2555,8 @@
       }
 
       // ---- save draft ----
-      // Capture each explicit intent before queuing, but bind identity/version
-      // only when it runs. Later typing remains dirty; no save is coalesced.
-      // Gallery alt edits reach the body asynchronously (#354). Settle them
-      // before capturing, so the click's payload includes what was typed.
+      // Capture each intent before queuing, but bind identity/version only at send.
+      // Pending gallery alts must first be committed into the manuscript (#354).
       // `report` receives the failure sentence: the page's error line, or the
       // Publish dialog's own status line while that modal covers the page.
       async function flushGalleryEdits(report = showErr) {
@@ -2632,19 +2724,60 @@
         notice: setStatus, on401: () => guard.redirectToLogin(), isAdmin: () => reviewIsAdmin,
       });
       function snapshotIntent() {
-        return { snap: guard.snapshot(), payload: structuredClone(buildPayload()), skipped: partialStopCount() };
+        const unfinished = {}, validation = {};
+        const payload = structuredClone(buildPayload(unfinished, validation));
+        return { snap: guard.snapshot(), payload, incomplete: Object.keys(unfinished).length > 0, error: validation.error };
       }
       // Synchronous at the click unless a gallery edit is still settling, so
       // typing after the click stays out of this intent (#362).
-      function captureSaveIntent() {
-        if (!Object.values(galleryEditors).some((editor) => editor.snapshotAlts().length)) return snapshotIntent();
-        return flushGalleryEdits().then((ok) => ok ? snapshotIntent() : null);
+      function captureSaveIntent({ direct, routeOnly }, report) {
+        const opening = snapshotIntent();
+        if ((opening.error && !routeOnly) || !Object.values(galleryEditors).some((editor) => editor.snapshotAlts().length)) return opening;
+        const commits = galleryCommitCount, version = formVersion;
+        const recovery = direct ? writeRecovery.exportState() : null;
+        return flushGalleryEdits(report).then((ok) => {
+          // Only the pending alts' own source commits may advance this click.
+          // A later keystroke (including another photo's alt) needs its own Save.
+          if (direct && (guard.snapshot() - opening.snap !== galleryCommitCount - commits || version !== formVersion
+            || !writeRecovery.canAdopt(recovery.expectedOwnerId) || writeRecovery.unresolved()
+            || !WriteRecovery.sameJSON(recovery, writeRecovery.exportState()))) {
+            report(editorCopy.savePreparationChanged);
+            return null;
+          }
+          if (!ok) return null;
+          if (!direct) return snapshotIntent();
+          // The flush changes only gallery source. Keep every other field
+          // from the click, never from a later snapshot of the live form.
+          for (const locale of ['de', 'en']) opening.payload[locale].bodyMarkdown = mdeFor(locale).value();
+          opening.snap = guard.snapshot();
+          return opening;
+        });
       }
-      async function doSaveDraft() {
+      function enqueueSaveIntent(write, options) {
+        const epoch = writeEpoch;
+        let preparationError = '';
+        const prepared = captureSaveIntent(options, message => { preparationError = message; });
+        const onStale = options.direct ? () => showErr(editorCopy.savePreparationChanged) : null;
+        // Reserve FIFO synchronously, even if preparation still needs a read.
+        return enqueueWrite(async () => {
+          const intent = await prepared;
+          if (epoch !== writeEpoch || loadBlocked) { onStale?.(); return false; }
+          if (preparationError) showErr(preparationError);
+          return intent ? write(intent) : false;
+        }, onStale);
+      }
+      async function doSaveDraft(direct = false) {
+        if (checkingRestoredDraft) {
+          setStatus(editorCopy.saveAfterCheck);
+          return false;
+        }
         if (loadBlocked) {
           showErr(editorCopy.reloadFailed);
           return false;
         }
+        // An unknown save, changed owner or conflict has its own recovery
+        // controls. A later Check again must not release a write from this click.
+        if (direct && writeRecovery.unresolved()) return false;
         if (!gpxEditor.guardAction()) return false;
         // The server would refuse a draft without a primary-language title; say
         // so at the field instead of sending (DESIGN.md "Errors").
@@ -2656,17 +2789,33 @@
           AdminField.invalid(titleField, editorCopy.titleRequired.replace('{language}', SiteLanguage.names[language.primary]));
           return false;
         }
-        const intent = await captureSaveIntent();
-        if (!intent) return false;
-        return enqueueWrite(() => saveDraftNow(intent));
+        const cleanDraft = direct && !guard.isDirty() && currentTk && !pendingSaves && writeRecovery.settled() && collectDraft();
+        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts
+          && (acknowledgedGeneration === guard.snapshot() || redundantCopy(cleanDraft, writeRecovery.exportState()))) {
+          showErr('');
+          setStatus('');
+          saveFeedback = editorCopy.saveNoChanges;
+          renderDraftState();
+          return false; // A no-op is not a write acknowledgement for any caller.
+        }
+        return enqueueSaveIntent(intent => saveDraftNow(intent, direct), { direct });
+      }
+      function refuseInvalidIntent(intent) {
+        if (!intent.error) return false;
+        if (guard.isDirty() && guard.snapshot() === intent.snap) guard.stashNow();
+        setStatus('');
+        showErr(intent.error);
+        return true;
       }
       // Called only while holding the editor write queue (also by Publish/GPX).
       // Identity, version and the save receipt are bound by WriteRecovery when it runs (#305).
-      async function saveDraftNow({ snap, payload, skipped }) {
+      async function saveDraftNow(intent, direct = false) {
         if (loadBlocked) {
           showErr(editorCopy.reloadFailed);
           return false;
         }
+        if (refuseInvalidIntent(intent)) return false;
+        const { snap, payload, incomplete } = intent;
         showErr('');
         setStatus('');
         // translationKey/updatedAt are bound by WriteRecovery at send time, not at the click.
@@ -2703,14 +2852,38 @@
           publicationRefresh.endAction();
         }
         if (saved) {
-          const savedMsg = guard.isDirty() ? editorCopy.saveNewer : isPublished ? editorCopy.saveLiveUnchanged : '';
-          if (skipped || savedMsg) setStatus(skipped
-            ? savedMsg + ' Note: ' + AdminFormat.count(skipped, 'incomplete stop was', 'incomplete stops were') + ' skipped: each needs a name, latitude and longitude.'
-            : savedMsg);
+          if (direct) showSaveReceipt();
+          if (incomplete) {
+            saveFeedback = editorCopy.saveIncomplete;
+            return false; // Never authorize leave/preview/publish/attach with an incomplete intent.
+          }
+          if (!direct && guard.isDirty()) setStatus(editorCopy.saveNewer);
+        } else if (direct && $('actionError').textContent) {
+          showErr(editorCopy.saveRetry.replace('{reason}', () => $('actionError').textContent));
         }
         return saved;
       }
-      $('saveDraft').addEventListener('click', () => { doSaveDraft(); });
+      async function manualSave() {
+        const button = $('saveDraft');
+        if (checkingRestoredDraft) {
+          // A shortcut still reaches us when the native button is disabled.
+          // Decline explicitly; a later read must never release this intent.
+          setStatus(editorCopy.saveAfterCheck);
+          return;
+        }
+        if (button.disabled) return;
+        const focused = document.activeElement === button;
+        manualSaving = true;
+        renderSaveButton();
+        try {
+          await doSaveDraft(true);
+        } finally {
+          manualSaving = false;
+          renderSaveButton();
+          if (focused && document.activeElement === document.body) button.focus({ preventScroll: true });
+        }
+      }
+      $('saveDraft').addEventListener('click', manualSave);
 
       // @ai-note Open the preview tab inside the tap and navigate it after the
       // save: a window.open() that only runs after an await has lost the user
@@ -2911,6 +3084,12 @@
         const opening = publishOpening;
         // Consent is the current opening's Publish click, once.
         if (!opening || opening.busy || !publishDialog.open) return;
+        const clicked = snapshotIntent();
+        if (clicked.error) {
+          cancelPublishDialog();
+          refuseInvalidIntent(clicked);
+          return;
+        }
         setPublishBusy(opening, true);
         let flushError = '';
         const flushed = await flushGalleryEdits((message) => { flushError = message; });
@@ -2950,7 +3129,7 @@
         }
         if (changed) guard.markDirty();
         updateLocaleChip();
-        const intent = snapshotIntent();
+        const intent = guard.snapshot() === clicked.snap ? clicked : snapshotIntent();
         for (const locale of language.locales) intent.payload[locale].omitted = !selection.includes(locale);
         // This close keeps the flow: it ends when the queued write settles.
         retirePublishOpening();
@@ -2999,7 +3178,7 @@
             showErr(BuildReporting.text('unknown')); setStatus(''); return;
           }
           publicationRefresh.accept({ publication: body.publication });
-          if (body.updatedAt) loadedUpdatedAt = body.updatedAt;
+          if (body.updatedAt) setPostBase(body.updatedAt);
           for (const locale of selection) {
             publishedLocales[locale] = true;
             slugFieldFor(locale).disabled = true;
@@ -3054,7 +3233,7 @@
           // Unpublish is an emergency brake even from a stale tab. Advancing
           // its save token is safe only if no unseen edit preceded the brake.
           if (body.previousUpdatedAt === loadedUpdatedAt && body.updatedAt) {
-            loadedUpdatedAt = body.updatedAt;
+            setPostBase(body.updatedAt);
           }
           publicationRefresh.accept({ publication: body.publication });
           for (const locale of ['de', 'en']) slugFieldFor(locale).disabled = publishedLocales[locale];
@@ -3077,15 +3256,17 @@
           // is not the dialog's job, and the save would make its request stale.
           e.preventDefault();
           if ($('storyDraftDialog').open) return;
-          doSaveDraft();
+          manualSave();
         }
       });
 
       // ---- load existing post ----
-      function populateKeyFacts(locale, facts) {
+      function populateKeyFacts(locale, facts, rows) {
         releaseFit($(locale + 'KeyFactsList'));
         $(locale + 'KeyFactsList').innerHTML = '';
-        if (facts && typeof facts === 'object') {
+        if (rows) {
+          for (const [label, value] of rows) addKeyFactRow(locale, label, value);
+        } else if (facts && typeof facts === 'object') {
           Object.entries(facts).forEach(([l, v]) => addKeyFactRow(locale, l, v));
         }
         updateKeyFactsSummary(locale);
@@ -3102,14 +3283,14 @@
         stopRouteEditor.update();
       }
 
-      function populateLocale(loc, data) {
+      function populateLocale(loc, data, unfinished) {
         data = data || {};
         $(loc + 'Title').value = singleLineTitle(data.title || '');
         fitTextarea($(loc + 'Title'));
         $(loc + 'Country').value = data.country || '';
         $(loc + 'Excerpt').value = data.excerpt || '';
         fitTextarea($(loc + 'Excerpt'));
-        populateKeyFacts(loc, data.keyFacts);
+        populateKeyFacts(loc, data.keyFacts, unfinished?.keyFacts?.[loc]);
         // Written unconditionally: buildPayload() omits heroImage when unset, so
         // a restore payload without it must CLEAR the hero fields rather than
         // leave a previously loaded value on screen (no field resurrection).
@@ -3118,7 +3299,8 @@
         $(loc + 'HeroWidth').value = hero.width || '';
         $(loc + 'HeroHeight').value = hero.height || '';
         $(loc + 'HeroFormat').value = hero.format || '';
-        $(loc + 'HeroAlt').value = hero.alt || '';
+        $(loc + 'HeroAlt').value = unfinished?.heroAlt?.[loc] ?? hero.alt ?? '';
+        $(loc + 'BodyImgAlt').value = unfinished?.bodyPhotoAlt?.[loc] ?? '';
         $(loc + 'HeroStatus').textContent = '';
         // Same no-field-resurrection rule as the fields above: a payload with
         // no `focus` must recentre, not keep whatever was last on screen.
@@ -3170,7 +3352,7 @@
         $('fmDate').value = shared.date || '';
         $('fmCountryCode').value = shared.countryCode || '';
         $('fmRegion').value = shared.region || '';
-        const coords = shared.coordinates || {};
+        const coords = post.unfinished?.coordinates ?? shared.coordinates ?? {};
         $('fmLat').value = coords.lat ?? '';
         $('fmLng').value = coords.lng ?? '';
         $('fmRoute').value = shared.route || '';
@@ -3179,10 +3361,10 @@
         $('fmFeatured').checked = shared.featured === true;
         // Absent = enabled per post (matches the server's draftWithDefaults).
         $('fmCommentsEnabled').checked = shared.commentsEnabled !== false;
-        populateStops(shared.stops);
+        populateStops(post.unfinished?.stops ?? shared.stops);
 
-        populateLocale('de', post.de);
-        populateLocale('en', post.en);
+        populateLocale('de', post.de, post.unfinished);
+        populateLocale('en', post.en, post.unfinished);
         // EN tab is hidden on load; refresh its CodeMirror so it renders at full width when shown
         enMDE.codemirror.refresh();
 
@@ -3226,7 +3408,11 @@
         // Reload explicitly replaces the editing base; older queued intents
         // must never be replayed against that newly accepted foreign version.
         const reloadEpoch = ++writeEpoch;
+        invalidateBaseline();
+        const initialLoad = !snapshot && deferRouteRefresh && tk === initialTk && !currentTk;
+        const openingGeneration = guard.snapshot();
         loadBlocked = true;
+        needsPostReload = true;
         installPublication({ publication: { availability: 'unavailable' } });
         setStatus('Loading…');
         let post;
@@ -3245,6 +3431,12 @@
           if (!writeRecovery.canAdopt(post.ownerUserId)) {
             writeRecovery.observeOwner(post.ownerUserId);
             showErr(editorCopy.writeOwnerChanged);
+            return true;
+          }
+          if (!WriteRecovery.storedPost(post, tk)
+            || initialLoad && (guard.isDirty() || guard.snapshot() !== openingGeneration)) {
+            showErr(editorCopy.reloadFailed);
+            setStatus('');
             return true;
           }
           for (const locale of ['de', 'en']) publishedLocales[locale] = Boolean(post[locale]?.publishedAt);
@@ -3276,12 +3468,18 @@
           setStatus('');
           return true;
         }
-        currentTk = post.translationKey || tk;
+        currentTk = tk;
         void JourneysUI.claim(currentTk, $('journeyClaim'));
-        loadedUpdatedAt = post.updatedAt || null;
+        setPostBase(post.updatedAt || null);
         loadedSlugs.de = post.de?.slug || '';
         loadedSlugs.en = post.en?.slug || '';
         recoveryDraft = null;
+        if (initialLoad && !guard.isDirty() && guard.snapshot() === openingGeneration && writeRecovery.settled()
+          && WriteRecovery.completePost(post, tk)) {
+          // No await between population and snapshot. Never use a save intent
+          // or the post-click DOM as a stand-in for what the server stored.
+          serverDraft = { owner: post.ownerUserId, payload: structuredClone(collectDraft()) };
+        }
         updateLocaleChip();
         $('pageTitle').textContent = 'Edit post';
         showErr('');
@@ -3302,7 +3500,7 @@
         // Explicit Reload holds the write queue closed across both reads.
         const routeReady = deferRouteRefresh || await gpxEditor.refresh();
         stopRouteEditor.refresh();
-        if (reloadEpoch === writeEpoch) loadBlocked = !routeReady;
+        if (reloadEpoch === writeEpoch) loadBlocked = needsPostReload = !routeReady;
         // Publish availability follows the barrier (#284 disables it while blocked).
         updateLocaleChip();
         return true;
@@ -3383,21 +3581,14 @@
         getPost: () => ({ tk: currentTk, baseUpdatedAt: loadedUpdatedAt }),
         beginAction: () => publicationRefresh.beginAction(),
         endAction: () => publicationRefresh.endAction(),
-        runWrite: async (write) => {
-          const intent = await captureSaveIntent();
-          if (!intent) return false;
-          // Save-and-attach owns one queue slot; its requested draft save must
-          // use the click's form snapshot without trying to reacquire the slot.
-          return enqueueWrite(() => {
-            // @ai-warning #305: a route write carries this post's version token. While a
-            // save's outcome is unknown, under comparison or paused for another account,
-            // that token is unconfirmed — refuse here instead of relying on the server's 409.
-            if (writeRecovery.unresolved()) throw Object.assign(new Error('gpx_save_unresolved'), { code: 'gpx_save_unresolved' });
-            return write(() => saveDraftNow(intent));
-          });
-        },
+        // Save-and-attach owns one queue slot, including gallery preparation.
+        runWrite: (write) => enqueueSaveIntent(intent => {
+          // A route write cannot use an unconfirmed version token (#305).
+          if (writeRecovery.unresolved()) throw Object.assign(new Error('gpx_save_unresolved'), { code: 'gpx_save_unresolved' });
+          return write(() => saveDraftNow(intent));
+        }, { routeOnly: Boolean(currentTk) }),
         saveError: () => $('actionError').textContent,
-        setBaseUpdatedAt: (value) => { loadedUpdatedAt = value; },
+        setBaseUpdatedAt: setPostBase,
         adoptStops: (stops) => {
           if (!Array.isArray(stops) || stops.some((stop) => !stop.name || !Number.isFinite(stop.lat) || !Number.isFinite(stop.lng))) throw new Error('invalid stops');
           stops.forEach((stop) => addStopRow(stop.name, stop.lat, stop.lng));
@@ -3425,6 +3616,33 @@
           noGeometry: GpxCopy.en.mapNoGeometry,
         },
       });
+      function localCopyDecision(stash) {
+        const dialog = $('localDraftDialog');
+        const generation = guard.snapshot(), version = formVersion, epoch = writeEpoch;
+        const owner = stash.ownerUserId, resource = currentTk, base = loadedUpdatedAt;
+        const eligible = () => writeRecovery.canAdopt(owner) && !guard.isDirty() && !pendingSaves
+          && resource === currentTk && base === loadedUpdatedAt && generation === guard.snapshot() && version === formVersion && epoch === writeEpoch;
+        if (!eligible() || typeof dialog.showModal !== 'function') return null;
+        const before = structuredClone(collectDraft());
+        $('localDraftTitle').textContent = editorCopy.restoreTitle;
+        $('localDraftBody').textContent = editorCopy.restoreBody.replace('{time}', AdminFormat.dateTime(stash.savedAt));
+        $('localDraftKeep').textContent = editorCopy.restoreKeep;
+        $('localDraftRestore').textContent = editorCopy.restoreConfirm;
+        const discard = $('localDraftDiscard');
+        discard.textContent = editorCopy.restoreDiscard;
+        discard.hidden = !stash.knownEnvelope || !comparableCopy(stash.payload, stash.recovery);
+        dialog.returnValue = '';
+        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+        dialog.showModal();
+        return { closed, apply() {
+          const choice = dialog.returnValue;
+          // Escape gives no consent, not even to deferring a record.
+          if (!choice) return 'cancel';
+          if (!eligible() || !WriteRecovery.sameJSON(before, collectDraft())
+            || choice === 'discard' && (discard.hidden || !comparableCopy(stash.payload, stash.recovery))) return false;
+          return guard.decideRestore(stash, choice, generation) && choice;
+        } };
+      }
       // ---- init ----
       (async () => {
         const s = await Auth.ensureAuthed();
@@ -3436,6 +3654,7 @@
         try {
           language = await SiteLanguage.get();
           loadBlocked = false;
+          renderSaveButton();
           for (const locale of ['de', 'en']) omitted[locale] = !language.locales.includes(locale);
           SiteLanguage.tabs(document.querySelector('[role="tablist"]'), language, tabsApi);
           activateLocale(language.primary);
@@ -3462,18 +3681,19 @@
           setStatus('New post. Fill in the fields and Save draft.');
         }
 
-        // Offer to restore a locally stashed draft (tab close, network loss, or a
-        // 401 mid-edit). Populating above fired CodeMirror change events, so settle
-        // the guard's dirty state here either way.
-        const stash = guard.tryRestore();
-        if (stash && !guard.wasDismissed(stash)) {
-          const restore = await AdminConfirm.ask({
-            title: editorCopy.restoreTitle,
-            body: editorCopy.restoreBody.replace('{time}', AdminFormat.dateTime(stash.savedAt)),
-            confirmLabel: editorCopy.restoreConfirm,
-          });
-          if (restore) {
-            if (!guard.adopt(stash)) return;
+        let routeChecked = false;
+        const stash = guard.tryRestore(s => guard.wasDismissed(s) || s.knownEnvelope && redundantCopy(s.payload, s.recovery));
+        if (stash) {
+          let choice;
+          try {
+            const decision = localCopyDecision(stash);
+            if (decision) { await decision.closed; choice = decision.apply(); }
+          } catch (_) { /* no consent on a dialog, form or storage failure */ }
+          if (!choice) showErr(editorCopy.restoreNotApplied);
+          if (choice === 'restore') {
+            // Install its actual base (or the unsafe-base block) before any
+            // partial population failure can re-stash stale content.
+            const validRecovery = writeRecovery.restore(stash.recovery);
             storyReview?.invalidate();
             let populated = true;
             try {
@@ -3504,31 +3724,42 @@
               guard.restoreGeneration(stash.generation);
               // The stash's version and unresolved attempts come back with it (#305,
               // #345): a base that cannot be judged blocks saving instead of guessing.
-              if (!writeRecovery.restore(stash.recovery)) {
+              if (!validRecovery) {
                 // @ai-warning #345: drop the freshly loaded token too. Otherwise a later
                 // re-stash records it as this draft's base, and the next restore would
                 // save stale content over the newer version without a conflict.
-                loadedUpdatedAt = null;
+                setPostBase(null);
                 loadBlocked = true;
                 showErr(editorCopy.writeUnsafeBase);
+                renderDraftState();
               } else {
-                await writeRecovery.probe();
+                checkingRestoredDraft = true;
+                renderSaveButton();
+                renderDraftState();
+                try {
+                  await writeRecovery.probe();
+                  // Keep Save unavailable through the route-read barrier
+                  // used at the end of initialization, not just the receipt GET.
+                  if (!loadBlocked && !await gpxEditor.refresh()) {
+                    loadBlocked = needsPostReload = true;
+                    showErr(editorCopy.reloadFailed);
+                  }
+                  routeChecked = true;
+                } finally {
+                  checkingRestoredDraft = false;
+                  renderSaveButton();
+                  renderDraftState();
+                }
               }
-              renderDraftState();
-              setStatus(editorCopy.writeRestored + (keptLiveSlugs ? ' ' + editorCopy.restoreSlugsKept : ''));
+              const restored = !loadBlocked && !writeRecovery.unresolved() && guard.isDirty() ? editorCopy.writeRestored : '';
+              setStatus([restored, keptLiveSlugs && editorCopy.restoreSlugsKept].filter(Boolean).join(' '));
             }
-          } else {
-            guard.dismissRestore(stash);
           }
-        } else if (stash) {
-          guard.dismissRestore(stash);
-        } else {
-          guard.markClean();
         }
         publicationRefresh.start();
         // A failed post load is not a reconciled baseline, even if a stash was
         // recovered. Do not promote a route-only read to a reviewed token.
-        if (!loadBlocked && !await gpxEditor.refresh()) loadBlocked = true;
+        if (!routeChecked && !loadBlocked && !await gpxEditor.refresh()) loadBlocked = needsPostReload = true;
         document.querySelector('main').addEventListener('input', updateLocaleChip);
         articleTranslation.refresh();
         storyDraft.refresh();

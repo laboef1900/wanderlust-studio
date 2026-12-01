@@ -73,6 +73,9 @@ interface UpdateRequest {
   apiKey: string | null; timeoutMs: number; signal: AbortSignal;
 }
 type Update = (request: UpdateRequest) => Promise<{ markdown: string }>;
+type AskRequest = Pick<UpdateRequest, 'baseUrl' | 'model' | 'story' | 'timeoutMs' | 'apiKey' | 'signal'> & {
+  findings: EditorialReviewResult; question: string; history: { question: string; reply: string }[];
+};
 type Fetch = (url: string, options?: RequestInit) => Promise<Response>;
 interface TranslationRequest {
   baseUrl: string; model: string; apiKey: string | null; timeoutMs: number;
@@ -100,10 +103,13 @@ interface EditorOptions {
   auth?: () => Promise<Response>;
   rawPostResponses?: boolean;
   storage?: Map<string, string>;
+  session?: Map<string, string>;
+  holdRecovery?: boolean;
   galleryFetch?: Fetch;
   review?: Review;
   /** LLM.updateArticlePracticalDetails; default: the real browser transport against `fetch`. */
   update?: Update;
+  ask?: (request: AskRequest) => Promise<string>;
   translate?: (request: TranslationRequest) => Promise<TranslationOutput>;
   /** LLM.draftArticle; default: the real browser transport against `fetch`. */
   draft?: (request: DraftRequest) => Promise<DraftOutput>;
@@ -441,7 +447,7 @@ async function loadEditor(options: EditorOptions = {}) {
     SiteIdentity: { canonicalOrigin: options.canonicalOrigin ?? null },
     location: { search: options.search ?? '', pathname: '/admin/editor.html', href: 'http://localhost/admin/editor.html' + (options.search ?? ''), origin: 'http://localhost', host: 'localhost' },
     history: { replaceState() {} },
-    sessionStorage: storage(),
+    sessionStorage: storage(options.session),
     localStorage: local,
     fetch: async (url: string, init: RequestInit = {}) => {
       if (String(url) === '/gallery/analyze') {
@@ -501,6 +507,7 @@ async function loadEditor(options: EditorOptions = {}) {
     addEventListener: dom.document.addEventListener,
     removeEventListener: dom.document.removeEventListener,
     Date,
+    performance,
     URLSearchParams,
     URL,
     AbortController,
@@ -610,10 +617,25 @@ async function loadEditor(options: EditorOptions = {}) {
   }
   if (options.review) (ctx.LLM as { reviewStory: Review }).reviewStory = options.review;
   if (options.update && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'updateArticlePracticalDetails', options.update);
+  if (options.ask && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'askReviewFollowUp', options.ask);
   if (options.translate && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'translateArticle', options.translate);
   if (options.draft && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'draftArticle', options.draft);
   options.beforeModule?.(ctx);
-  await editorScript.runInContext(ctx);
+  const opening = Promise.withResolvers<void>();
+  const recover = el('localDraftDialog');
+  const show = recover.showModal.bind(recover);
+  recover.showModal = () => {
+    show();
+    const prompt = { title: el('localDraftTitle').textContent, body: el('localDraftBody').textContent };
+    prompts.push(prompt);
+    opening.resolve();
+    if (options.holdRecovery) return;
+    recover.returnValue = (typeof options.confirm === 'function' ? options.confirm(prompt) : options.confirm) ? 'restore' : 'keep';
+    recover.close();
+    dom.flushDialogEvents();
+  };
+  const initialized = editorScript.runInContext(ctx);
+  await (options.holdRecovery ? Promise.race([initialized, opening.promise]) : initialized);
   const api = vm.runInContext('({ populateForm, buildPayload, loadPost, doSaveDraft, renderAltAudit })', ctx) as EditorApi;
   return {
     api, el, editors, richEditors, created: dom.created, document: dom.document, requests, galleryRequests, stopRouteRequests, linkRequests, prompts, local, galleryPickers,
@@ -717,7 +739,7 @@ describe('story journey membership', () => {
 
 function fullPair(): PostPair {
   const loc = (locale: 'de' | 'en', slug: string, title: string, country: string) => ({
-    locale, slug, title, excerpt: 'x', country,
+    locale, omitted: false, publishedAt: null, slug, title, excerpt: 'x', country,
     heroImage: { src: 'https://img/h', width: 768, height: 512, alt: 'a' },
     bodyMarkdown: '## Hi', images: {}, keyFacts: { Dauer: '4 Tage' },
   });
@@ -727,10 +749,20 @@ function fullPair(): PostPair {
       date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 44.4, lng: 26.1 },
       stops: [{ name: 'Bukarest', lat: 44.4, lng: 26.1 }], route: 'Bukarest – Brașov',
       categories: ['City', 'Culture'], tags: ['balkan', 'autumn'],
+      featured: false, commentsEnabled: true,
     },
     de: loc('de', 'bukarest', 'Bukarest', 'Rumänien'),
     en: loc('en', 'bucharest', 'Bucharest', 'Romania'),
   };
+}
+// These fixtures return a read of an existing row after accepting a wire
+// payload. Publication history and status are store-owned, not sent by Save.
+function persistedWrite(sent: Pick<PostPair, 'de' | 'en'>) {
+  return { ...sent, status: 'draft' as const, de: { ...sent.de, publishedAt: null }, en: { ...sent.en, publishedAt: null } };
+}
+
+function wireLocale({ publishedAt: _history, ...fields }: PostPair['de']) {
+  return fields;
 }
 
 describe('editor language modes and translation coverage', () => {
@@ -1790,6 +1822,119 @@ describe('publish dialog: languages are chosen where the story is published (#56
 describe('serialized writes in the real editor', () => {
   const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+  it.each(['save', 'preview', 'publish'] as const)('refuses %s if the clicked facts collide, even if the label is corrected before the write runs', async command => {
+    const tab = { location: { href: '' }, close: vi.fn() };
+    const h = await loadEditor({ isAdmin: true, open: () => tab });
+    h.api.populateForm(fullPair());
+    h.el('enAddKeyFact').click();
+    const label = h.el('enKeyFactsList').querySelectorAll('.keyfact-label')[1]!;
+    label.value = ' Dauer '; label.fire('input');
+    if (command === 'save') saveShortcut(label);
+    if (command === 'preview') h.el('previewBtn').click();
+    if (command === 'publish') publishThroughDialog(h.el);
+    label.value = 'Distance'; label.fire('input');
+    await settle();
+    expect(h.requests.filter(r => r.options.method === 'POST' || r.options.method === 'PUT')).toEqual([]);
+    expect(tab.close).toHaveBeenCalledTimes(command === 'preview' ? 1 : 0);
+    expect(tab.location.href).toBe('');
+    expect(h.el('actionStatus').querySelector('a')).toBeNull();
+    expect(h.el('actionError').textContent).toBe(ui.en['editor.chrome.saveDuplicateFact'].replace('{locale}', 'EN').replace('{label}', 'Dauer'));
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+  });
+
+  it('saves the unambiguous click, not a duplicate typed before the queue runs', async () => {
+    const posts = memoryPostStore();
+    await posts.upsertDraft(fullPair());
+    const h = await loadEditor({ search: '?tk=tk1', fetch: storeFetch(posts) });
+    h.el('deAddKeyFact').click();
+    const label = h.el('deKeyFactsList').querySelectorAll('.keyfact-label')[1]!;
+    const value = h.el('deKeyFactsList').querySelectorAll('.keyfact-value')[1]!;
+    label.value = 'Distanz'; label.fire('input');
+    value.value = '30 km'; value.fire('input');
+    const saving = h.api.doSaveDraft();
+    label.value = 'Dauer'; label.fire('input');
+    expect(await saving).toBe(true);
+    expect((await posts.get('tk1'))!.de.keyFacts).toEqual({ Dauer: '4 Tage', Distanz: '30 km' });
+    expect(h.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+  });
+
+  it('holds one direct save from click through acknowledgement and keeps later typing focused and unsaved', async () => {
+    const posts = memoryPostStore();
+    await posts.upsertDraft(fullPair());
+    const send = storeFetch(posts), held = Promise.withResolvers<void>();
+    const h = await loadEditor({ search: '?tk=tk1', fetch: async (url, options) => {
+      if (options?.method === 'PUT') await held.promise;
+      return send(url, options);
+    } });
+    const button = h.el('saveDraft'), title = h.el('deTitle'), status = h.el('draftSaveState');
+    title.value = 'Click snapshot'; title.fire('input');
+    button.focus(); button.click();
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toBe(ui.en['editor.chrome.saveSaving']);
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    title.focus(); title.value = 'Typed later'; title.fire('input');
+    expect(saveShortcut(title).defaultPrevented).toBe(true);
+    held.resolve(); await settle();
+    expect(h.requests.filter(r => r.options.method === 'PUT')).toHaveLength(1);
+    expect((await posts.get('tk1'))?.de.title).toBe('Click snapshot');
+    expect(status.textContent).toBe(ui.en['editor.chrome.saveNewer']);
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-busy')).toBe('false');
+    expect(button.textContent).toBe(ui.en['editor.chrome.saveAction']);
+    expect(h.document.activeElement).toBe(title);
+  });
+
+  it.each([false, true])('announces the checked receipt without replay (later typing: %s)', async newer => {
+    let receipt: Record<string, unknown> | undefined, visible = false;
+    const h = await loadEditor({ search: '?tk=tk1', rawPostResponses: true, fetch: async (url, init) => {
+      if (init?.method === 'PUT') {
+        const sent = JSON.parse(String(init.body));
+        receipt = { ...persistedWrite(sent), ownerUserId: EDITOR_OWNER, lastSaveId: sent.saveId, updatedAt: '2026-11-28T09:00:00Z' };
+        throw new Error('response lost');
+      }
+      if (url !== '/posts/tk1') return response([]);
+      if (receipt && !visible) return response({}, 503);
+      return response(receipt || { ...fullPair(), ownerUserId: EDITOR_OWNER, lastSaveId: null, updatedAt: '2026-11-27T09:00:00Z' });
+    } });
+    const title = h.el('deTitle'), status = h.el('draftSaveState'), panel = h.document.querySelector('.write-recovery')!;
+    title.value = 'One save'; title.fire('input'); saveShortcut(title, true);
+    await settle();
+    expect(panel.querySelector('p')!.textContent).toBe(ui.en['editor.chrome.writeUnknown']);
+    expect(status.textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    if (newer) { title.value = 'Unsent'; title.fire('input'); }
+    visible = true; panel.querySelector('button')!.click(); await settle();
+    expect(h.requests.filter(r => r.options.method === 'PUT')).toHaveLength(1);
+    expect(status.textContent).toMatch(newer ? ui.en['editor.chrome.saveNewer'] : /^Draft saved at \d\d:\d\d\.$/);
+    expect(panel.hidden).toBe(true);
+    if (!newer) {
+      h.el('saveDraft').click(); await settle();
+      expect(status.textContent).toBe(ui.en['editor.chrome.saveNoChanges']);
+      expect(h.requests.filter(r => r.options.method === 'PUT')).toHaveLength(1);
+    }
+  });
+
+  it('preserves a definite refusal and its retry until a corrected direct save succeeds', async () => {
+    const h = await loadEditor({ fetch: async (url, init) => {
+      if (url !== '/posts' || init?.method !== 'POST') return response([]);
+      const sent = JSON.parse(String(init.body));
+      return sent.de.title === 'Corrected' ? response({ ...fullPair(), ...sent }) : response({ error: 'Invalid coordinates' }, 422);
+    } });
+    h.api.populateForm(fullPair());
+    const title = h.el('deTitle'), error = h.el('actionError');
+    title.fire('input'); saveShortcut(title); await settle();
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toContain('Invalid coordinates');
+    expect(error.textContent).toContain('Save draft again');
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    title.value = 'Corrected'; title.fire('input');
+    expect(error.hidden).toBe(false);
+    h.el('saveDraft').click(); await settle();
+    expect(error.hidden).toBe(true);
+    expect(h.requests.filter(r => r.options.method === 'POST').map(r => JSON.parse(String(r.options.body)).de.title))
+      .toEqual([fullPair().de.title, 'Corrected']);
+  });
+
   it.each([false, true])('persists both rapid save intents without saving later typing (new post: %s)', async (newPost) => {
     const posts = memoryPostStore();
     if (!newPost) await posts.upsertDraft(fullPair());
@@ -2189,7 +2334,7 @@ describe('authenticated editor write recovery', () => {
       if (init?.method === 'PUT') {
         const sent = JSON.parse(String(init.body));
         if (sent.updatedAt !== stored.updatedAt) return response({ code: 'conflict' }, 409);
-        stored = { ...stored, ...sent, updatedAt: '2026-10-25T12:00:00.000Z', lastSaveId: sent.saveId };
+        stored = { ...stored, ...persistedWrite(sent), updatedAt: '2026-10-25T12:00:00.000Z', lastSaveId: sent.saveId };
         return response({ ...stored, saveId: sent.saveId });
       }
       return response(url === '/posts/tk1' ? stored : []);
@@ -2253,7 +2398,7 @@ describe('authenticated editor write recovery', () => {
   });
   it('restores an own landed create receipt but retains newer recovered text and its generation', async () => {
     const storage = new Map<string, string>();
-    let saved: Record<string, unknown> | null = null;
+    let saved: (PostPair & { saveId: string }) | null = null;
     const a = await loadEditor({ storage, rawPostResponses: true, fetch: async (_url, init) => {
       if (init?.method === 'POST') saved = JSON.parse(String(init.body));
       throw new TypeError('lost write and read responses');
@@ -2268,7 +2413,7 @@ describe('authenticated editor write recovery', () => {
     storage.set(key, JSON.stringify(record));
     const b = await loadEditor({ storage, confirm: true, rawPostResponses: true, fetch: async (url) =>
       response(url === '/posts/' + saved!.translationKey
-        ? { ...saved, ownerUserId: EDITOR_OWNER, lastSaveId: saved!.saveId, updatedAt: token } : []) });
+        ? { ...persistedWrite(saved!), ownerUserId: EDITOR_OWNER, lastSaveId: saved!.saveId, updatedAt: token } : []) });
     await settle();
     expect(b.api.buildPayload().de.title).toBe('Recovered newer');
     expect(b.api.buildPayload().updatedAt).toBe(token);
@@ -2283,7 +2428,7 @@ describe('authenticated editor write recovery', () => {
     const h = await loadEditor({ rawPostResponses: true, fetch: async (url, options) => {
       if (options?.method === 'PUT') {
         const sent = JSON.parse(String(options.body));
-        stored = { ...stored, ...sent, updatedAt: '2026-10-25T11:00:00.000Z', lastSaveId: sent.saveId };
+        stored = { ...stored, ...persistedWrite(sent), updatedAt: '2026-10-25T11:00:00.000Z', lastSaveId: sent.saveId };
         committed.resolve();
         return lost.promise;
       }
@@ -3160,6 +3305,11 @@ const reviewConfig = {
 const providerUrl = reviewConfig.aiBaseUrl + '/chat/completions';
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+function saveShortcut(target: Element, mac = false) {
+  const event = new EditorEvent('keydown', { key: 's', bubbles: true, cancelable: true, metaKey: mac, ctrlKey: !mac });
+  target.dispatchEvent(event);
+  return event;
+}
 
 function reviewResult(title = 'Four days exploring Bucharest'): EditorialReviewResult {
   return {
@@ -3844,6 +3994,7 @@ describe('Story review in the real editor', () => {
     await startAiReview(h);
     expect(h.el('reviewSemantic').querySelectorAll('.review-answer__input')).toEqual([]);
     expect(h.el('reviewSemantic').querySelector('[data-review-action="updateArticle"]')).toBeNull();
+    expect(h.el('reviewFollowUp').hidden).toBe(false);
     h.el('closeReview').click();
     h.flushDialogEvents();
   });
@@ -4147,6 +4298,284 @@ describe('Story review in the real editor', () => {
     h.el('closeReview').click();
     h.flushDialogEvents();
   });
+});
+
+describe('Story review Follow-up', () => {
+  function type(h: ReviewControls, id: string, value: string) {
+    h.el(id).value = value;
+    h.el(id).fire('input');
+  }
+  function send(h: ReviewControls, question: string) {
+    type(h, 'reviewQuestion', question);
+    h.el('reviewAsk').click();
+  }
+  const text = (reply: string) => response({ choices: [{ finish_reason: 'stop', message: { content: reply } }] });
+
+  it('keeps questions and literal replies out of facts, editor data and storage; stops after six turns', async () => {
+    const storage = new Map<string, string>();
+    const wires: { story: unknown; findings: EditorialReviewResult; history: {question: string; reply: string}[]; question: string }[] = [];
+    const reply = '<img src=x> https://example.invalid/' + 'x'.repeat(512);
+    const h = await loadEditor({ storage, review: async () => reviewResult(), fetch: async (url, init) => {
+      if (url === '/ai-config') return response(reviewConfig);
+      if (url !== providerUrl) throw new Error('Unexpected request');
+      const body = JSON.parse(String(init?.body));
+      wires.push(JSON.parse(body.messages[1].content));
+      return text(reply);
+    } });
+    h.api.populateForm(fullPair());
+    const before = h.api.buildPayload(), stored = [...storage], dirty = h.dirtyCalls();
+    await startAiReview(h);
+    notesInput(h).value = 'Private verified fact';
+    notesInput(h).fire('input');
+    const log = h.el('reviewConversation');
+    expect(log.getAttribute('role')).toBe('log');
+    const turns: AskRequest['history'] = [];
+    for (let i = 0; i < 6; i++) {
+      const question = `Question <b>${i}</b>?`;
+      send(h, question);
+      await settle();
+      expect(wires[i]).toEqual({ story: { locale: 'de', title: before.de.title, excerpt: before.de.excerpt, markdown: before.de.bodyMarkdown },
+        findings: reviewResult(), history: turns, question });
+      turns.push({ question, reply });
+      expect(log.children[i]!.textContent).toContain(question);
+      expect(log.children[i]!.textContent).toContain(reply);
+      expect(log.querySelector('img, a, b')).toBeNull();
+      expect(h.el('reviewQuestion').value).toBe('');
+      expect(h.document.activeElement).toBe(i === 5 ? h.el('runReview') : h.el('reviewQuestion'));
+    }
+    expect(h.el('reviewAskStatus').textContent).toMatch(/fresh review/i);
+    h.el('reviewAsk').fire('click');
+    await settle();
+    expect(wires).toHaveLength(6);
+    expect(h.requests.filter(x => x.url === '/ai-config')).toHaveLength(8);
+    expect(answerInputs(h)[0]!.value).toBe('');
+    expect(notesInput(h).value).toBe('Private verified fact');
+    expect(h.api.buildPayload()).toEqual(before);
+    expect([...storage]).toEqual(stored);
+    expect(h.dirtyCalls()).toBe(dirty);
+    h.el('closeReview').fire('keydown', { key: 'Escape' });
+    expect(log.children).toHaveLength(0);
+    expect(h.el('reviewFollowUp').hidden).toBe(true);
+  });
+
+  it.each(['resolve', 'reject'])('a cancelled Update cannot %s over a newer cancellable Ask', async (late) => {
+    const updates = deferredUpdates(), pending = Promise.withResolvers<string>();
+    const ask = vi.fn((_req: AskRequest) => pending.promise);
+    const h = await loadEditor({ review: async () => reviewResult(), fetch: async () => response(reviewConfig), update: updates.update, ask });
+    h.api.populateForm(fullPair());
+    await startAiReview(h);
+    notesInput(h).value = 'Retain verified facts'; notesInput(h).fire('input');
+    updateButton(h).click(); await settle();
+    const cancelUpdate = required(updateCard(h), '[data-review-action="cancelUpdate"]');
+    cancelUpdate.click();
+    send(h, 'Retain this question?'); await settle();
+    const cancelAsk = h.el('reviewCancelAsk');
+    expect(h.document.activeElement).toBe(cancelAsk);
+    if (late === 'resolve') updates.calls[0]!.result.resolve({ markdown: 'Obsolete preview' });
+    else updates.calls[0]!.result.reject(new Error('Article update HTTP 401'));
+    await settle();
+    expect(updateStatus(h).textContent).toMatch(/cancelled/i);
+    expect(updateCard(h).querySelector('.review-update-preview__body')).toBeNull();
+    expect(updateButton(h).disabled).toBe(true);
+    expect(h.el('runReview').disabled).toBe(true);
+    expect(h.redirects()).toBe(0);
+    // Actual handler guards, not just disabled button rendering.
+    updateButton(h).fire('click'); required(h.el('reviewSemantic'), '[data-review-action="title"]').fire('click');
+    h.el('reviewAsk').fire('click'); h.el('runReview').fire('click');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(updates.calls).toHaveLength(1);
+    cancelAsk.click();
+    expect(ask.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(h.el('reviewAskStatus').textContent).toMatch(/cancelled/i);
+    expect(h.el('reviewQuestion').value).toBe('Retain this question?');
+    expect(notesInput(h).value).toBe('Retain verified facts');
+    expect(h.document.activeElement).toBe(h.el('reviewQuestion'));
+    // Converse: stale Ask cannot complete, fail or unlock a newer Update.
+    updateButton(h).click(); await settle();
+    if (late === 'resolve') pending.resolve('Obsolete reply'); else pending.reject(new Error('secret'));
+    await settle();
+    expect(h.el('reviewConversation').children).toHaveLength(0);
+    expect(h.el('reviewAskStatus').textContent).toMatch(/cancelled/i);
+    expect(h.el('reviewAsk').disabled).toBe(true);
+    expect(cancelUpdate.hidden).toBe(false);
+    cancelUpdate.click();
+    expect(updates.calls[1]!.request.signal.aborted).toBe(true);
+    expect(h.el('reviewAsk').disabled).toBe(false);
+  });
+
+  it.each(['aiProvider', 'aiBaseUrl', 'aiModel', 'reviewPrompt', 'reviewUpdatePrompt', 'reviewTimeoutMs'] as const)(
+    'requires separate consent for each visible action after %s changes', async field => {
+      let config = { ...reviewConfig };
+      const review = vi.fn(async () => reviewResult());
+      const ask = vi.fn(async () => 'Earlier reply');
+      const updates = deferredUpdates();
+      const h = await loadEditor({ review, ask, update: updates.update, fetch: async () => response(config) });
+      h.api.populateForm(fullPair()); await startAiReview(h);
+      send(h, 'First?'); await settle();
+      config = { ...config, [field]: field === 'aiProvider' ? 'lm-studio' : field === 'aiBaseUrl' ? 'https://changed.invalid/v1' :
+        field === 'reviewTimeoutMs' ? 30000 : 'Changed' };
+      notesInput(h).value = 'A fact'; notesInput(h).fire('input'); updateButton(h).click(); await settle();
+      expect(updates.calls).toHaveLength(0);
+      send(h, 'Second?'); await settle();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(h.el('reviewAskStatus').textContent).toMatch(/earlier conversation/i);
+      expect(h.el('reviewQuestion').value).toBe('Second?');
+      expect(h.el('reviewConversation').textContent).toContain('Earlier reply');
+      expect(h.el('reviewAskDisclosure').textContent).toContain(config.aiBaseUrl);
+      h.el('reviewAsk').click(); await settle();
+      expect(ask).toHaveBeenCalledTimes(2);
+      h.el('runReview').click(); await settle();
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(h.el('reviewFollowUp').hidden).toBe(true);
+      expect(h.el('reviewConversation').textContent).toBe('');
+      h.el('runReview').click(); await settle();
+      expect(review).toHaveBeenCalledTimes(2);
+    });
+
+  it.each(['title', 'excerpt', 'markdown'])('erases the conversation on %s Apply without resurrecting applied controls', async field => {
+    const updates = deferredUpdates();
+    const ask = vi.fn(async () => 'Private reply');
+    const h = await loadEditor({ review: async () => reviewResult(), ask, update: updates.update, fetch: async () => response(reviewConfig) });
+    h.api.populateForm(fullPair()); await startAiReview(h);
+    send(h, 'Private question?'); await settle();
+    type(h, 'reviewQuestion', 'Unsent question');
+    notesInput(h).value = 'A verified fact'; notesInput(h).fire('input');
+    if (field !== 'markdown') required(h.el('reviewSemantic'), `[data-review-action="${field}"]`).click();
+    updateButton(h).click(); await settle();
+    expect(updates.calls[0]!.request.additionalNotes).toBe('A verified fact');
+    expect(JSON.stringify(updates.calls[0]!.request)).not.toMatch(/Private|Unsent question/);
+    updates.calls[0]!.result.resolve({ markdown: '## Hi\n\nAdded fact.' }); await settle();
+    if (field !== 'markdown') expect(required(h.el('reviewSemantic'), `[data-review-action="${field}"]`).disabled).toBe(true);
+    required(updateCard(h), '[data-review-action="applyMarkdown"]').click();
+    expect(h.el('reviewConversation').textContent).toBe('');
+    expect(h.el('reviewFollowUp').hidden).toBe(true);
+    expect(h.el('reviewQuestion').value).toBe('');
+    required(updateCard(h), '[data-review-action="undoMarkdown"]').click();
+    expect(h.el('reviewFollowUp').hidden).toBe(true);
+    expect(h.editors[0]!.value()).toBe('## Hi');
+    send(h, 'Stale handler?'); await settle();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['before send', 'during refresh', 'during inference'])('rejects a silently changed reviewed field %s', async when => {
+    const body = Promise.withResolvers<unknown>(), reply = Promise.withResolvers<string>();
+    const ask = vi.fn(() => reply.promise);
+    let reads = 0;
+    const h = await loadEditor({ review: async () => reviewResult(), ask, fetch: async () => {
+      const r = response(reviewConfig);
+      if (++reads > 2 && when === 'during refresh') r.json = () => body.promise;
+      return r;
+    } });
+    await startAiReview(h);
+    if (when === 'before send') h.el('deExcerpt').value = 'New draft';
+    send(h, 'Question?'); await settle();
+    h.el('deExcerpt').value = 'New draft';
+    body.resolve({ ...reviewConfig }); reply.resolve('Stale reply'); await settle();
+    expect(ask).toHaveBeenCalledTimes(when === 'during inference' ? 1 : 0);
+    expect(h.el('storyReviewDialog').open).toBe(false);
+    expect(h.el('reviewConversation').textContent).toBe('');
+    expect(h.el('reviewQuestion').value).toBe('');
+  });
+
+  it('cancels a delayed config body, scrubs its credentials and never submits it over a new question', async () => {
+    const body = Promise.withResolvers<unknown>();
+    const keyPair = { ...reviewConfig, aiApiKey: 'test-review-key', captionApiKey: 'test-caption-key' };
+    let reads = 0;
+    const ask = vi.fn(async () => 'Current reply');
+    const h = await loadEditor({ review: async () => reviewResult(), ask, fetch: async () => {
+      const r = response(reviewConfig);
+      if (++reads === 3) r.json = () => body.promise;
+      return r;
+    } });
+    await startAiReview(h); send(h, 'Old?'); await settle();
+    expect(h.el('runReview').disabled).toBe(true);
+    h.el('reviewCancelAsk').click(); send(h, 'Current?'); await settle();
+    body.resolve(keyPair); await settle();
+    expect(keyPair.aiApiKey).toBeNull(); expect(keyPair.captionApiKey).toBeNull();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(h.el('reviewConversation').textContent).toContain('Current reply');
+    expect(h.el('reviewConversation').textContent).not.toContain('Old?');
+  });
+
+  it.each(['headers', 'body', 'provider'])('spends one deadline across refresh and inference: delayed %s', async stage => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const headers = Promise.withResolvers<Response>(), body = Promise.withResolvers<unknown>(), reply = Promise.withResolvers<string>();
+      const config = { ...reviewConfig, reviewTimeoutMs: 1000 };
+      let reads = 0;
+      const ask = vi.fn((_req: AskRequest) => reply.promise);
+      const h = await loadEditor({ clock: true, review: async () => reviewResult(), ask, fetch: async () => {
+        if (++reads !== 3) return response(config);
+        if (stage === 'headers') return headers.promise;
+        const r = response({}); r.json = () => body.promise; return r;
+      } });
+      await startAiReview(h); send(h, 'Still here?'); await settle();
+      await vi.advanceTimersByTimeAsync(720);
+      if (stage === 'provider') {
+        body.resolve({ ...config }); await settle();
+        expect(ask.mock.calls[0]![0].timeoutMs).toBe(280);
+      }
+      await vi.advanceTimersByTimeAsync(280);
+      expect(h.el('reviewAskStatus').textContent).toMatch(/timed out/i);
+      expect(h.el('reviewQuestion').value).toBe('Still here?');
+      expect(h.el('reviewAsk').disabled).toBe(false);
+      headers.resolve(response(config)); body.resolve({ ...config }); reply.resolve('Too late'); await settle();
+      expect(h.el('reviewConversation').textContent).toBe('');
+      expect(ask).toHaveBeenCalledTimes(stage === 'provider' ? 1 : 0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['Escape', 'close', 'edit title', 'edit body', 'switch locale', 'restore draft', 'switch post'])(
+    'discards an in-flight question and earlier history on %s', async transition => {
+      const pending = Promise.withResolvers<string>();
+      const ask = vi.fn((_req: AskRequest) => pending.promise).mockResolvedValueOnce('Earlier answer');
+      const next = fullPair(); next.translationKey = 'other';
+      const h = await loadEditor({ review: async () => reviewResult(), ask, fetch: async url =>
+        url === '/ai-config' ? response(reviewConfig) : url === '/posts/other' ? response(next) : response({}, 404) });
+      h.api.populateForm(fullPair()); await startAiReview(h);
+      send(h, 'Earlier?'); await settle(); send(h, 'In flight?'); await settle();
+      if (transition === 'Escape') h.el('reviewCancelAsk').fire('keydown', { key: 'Escape' });
+      if (transition === 'close') h.el('closeReview').click();
+      if (transition === 'edit title') type(h, 'deTitle', 'Edited draft');
+      if (transition === 'edit body') h.editors[0]!.value('Edited body');
+      if (transition === 'switch locale') h.el('tabbtn-en').click();
+      if (transition === 'restore draft') h.api.populateForm(fullPair());
+      if (transition === 'switch post') await h.api.loadPost('other');
+      expect(ask.mock.calls[1]![0].signal.aborted).toBe(true);
+      await startAiReview(h);
+      pending.resolve('Old reply'); await settle();
+      expect(h.el('reviewQuestion').value).toBe('');
+      expect(h.el('reviewConversation').textContent).toBe('');
+      expect(h.el('reviewFollowUp').hidden).toBe(false);
+    });
+
+  it.each(['provider auth', 'session expiry', 'bad reply', 'refusal', 'search model', 'missing key'] as const)(
+    'uses local feedback for %s and never adds a partial turn', async failure => {
+      let reads = 0, providerCalls = 0;
+      const remote = { ...reviewConfig, aiProvider: 'openai', aiApiKey: 'fixture-key', aiModel: failure === 'search model' ? 'gpt-4o-mini-search-preview' : 'ordinary' };
+      const h = await loadEditor({ review: async () => reviewResult(), fetch: async url => {
+        if (url === '/ai-config') {
+          if (++reads > 2 && failure === 'session expiry') return response({}, 401);
+          return response({ ...remote, aiApiKey: reads > 2 && failure === 'missing key' ? null : remote.aiApiKey });
+        }
+        providerCalls++;
+        if (failure === 'provider auth') return response({ error: 'sensitive provider detail' }, 401);
+        if (failure === 'refusal') return response({ choices: [{ finish_reason: 'stop', message: { refusal: 'sensitive provider detail' } }] });
+        return text('');
+      } });
+      await startAiReview(h); send(h, 'Question?'); await settle();
+      expect(h.el('reviewConversation').children).toHaveLength(0);
+      expect(h.redirects()).toBe(failure === 'session expiry' ? 1 : 0);
+      expect(providerCalls).toBe(['provider auth', 'bad reply', 'refusal'].includes(failure) ? 1 : 0);
+      if (failure === 'session expiry') expect(h.el('reviewQuestion').value).toBe('');
+      else {
+        const marker = { 'provider auth': /refused access/i, 'bad reply': /complete text/i, refusal: /declined/i,
+          'search model': /non-search/i, 'missing key': /api key/i }[failure];
+        expect(h.el('reviewAskStatus').textContent).toMatch(marker);
+        expect(h.el('reviewAskStatus').textContent).not.toMatch(/sensitive provider detail|fixture-key/);
+        expect(h.el('reviewQuestion').value).toBe('Question?');
+      }
+    });
 });
 
 describe('waypoint location lookup', () => {
@@ -4486,7 +4915,7 @@ describe('inline gallery editing', () => {
     expect(edited).toContain('https://img/replacement');
     expect(edited).not.toContain('https://img/photo');
     expect(h.api.buildPayload().de.images).toEqual(pair.de.images);
-    expect(h.api.buildPayload().en).toEqual({ ...pair.en, omitted: false });
+    expect(h.api.buildPayload().en).toEqual(wireLocale(pair.en));
     const logical = (await analyzeGallerySource(edited)).blocks.find((entry) => entry.isGallery)!.content;
     expect(logical).toContain('alt="A &amp; &lt;view&gt;"');
     expect(editor.undoHistory).toEqual([body]);
@@ -4539,7 +4968,7 @@ describe('inline gallery editing', () => {
     fields[0]!.dispatchEvent(new EditorEvent('input', { bubbles: true }));
     await settleAll();
     expect(fields[1]!.value).toBe(fields[0]!.value);
-    expect(h.api.buildPayload().en).toEqual({ ...pair.en, omitted: false });
+    expect(h.api.buildPayload().en).toEqual(wireLocale(pair.en));
     expect((await normalizeGalleryFences(h.api.buildPayload().de.bodyMarkdown, pair.de.images)).images['https://img/photo']?.alt)
       .toBe('A \"quote\" | and\nnewline');
     fields[0]!.value = '';
@@ -4553,6 +4982,42 @@ describe('inline gallery editing', () => {
     await settleAll();
     expect(h.document.querySelectorAll('.editor-gallery__alt').map((field) => field.value))
       .toEqual(['', '', 'English', 'English']);
+  });
+
+  it.each([false, true])('reserves manual gallery preparation ahead of preview without capturing later typing (edited: %s)', async edited => {
+    const pair = pairWithGallery(), network = mediaNetwork([]);
+    const held = Promise.withResolvers<void>();
+    let holding = false;
+    const h = await loadEditor({ fetch: async (url, init) => {
+      if (url.startsWith('/media')) return network(url, init);
+      if (init?.method) return response({ ...pair, ...JSON.parse(String(init.body)) });
+      return response([]);
+    }, galleryFetch: async (url, init) => {
+      if (holding) await held.promise;
+      return analyzeRequest(url, init);
+    } });
+    h.api.populateForm(pair); await settleAll();
+    holding = true;
+    const field = h.document.querySelector('.editor-gallery__alt')!;
+    field.value = 'Click-time alt'; field.fire('input');
+    h.el('saveDraft').click();
+    expect(h.el('saveDraft').getAttribute('aria-busy')).toBe('true');
+    const title = h.el('deTitle');
+    if (edited) { title.value = 'Changed during preparation'; title.fire('input'); }
+    saveShortcut(title);
+    if (!edited) h.el('previewBtn').click();
+    held.resolve(); await settleAll();
+    const writes = h.requests.filter(r => r.options.method === 'POST' || r.options.method === 'PUT');
+    expect(writes.map(r => r.options.method)).toEqual(edited ? [] : ['POST', 'PUT']);
+    expect(h.el('saveDraft').disabled).toBe(false);
+    if (edited) {
+      expect(h.el('actionError').textContent).toBe(ui.en['editor.chrome.savePreparationChanged']);
+      expect(title.value).toBe('Changed during preparation');
+      expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    } else {
+      expect(JSON.parse(String(writes[0]!.options.body)).de.bodyMarkdown).toContain('Click-time alt');
+      expect(h.el('actionStatus').querySelector('a')!.href).toContain('/preview?locale=de');
+    }
   });
 
   it('flushes every pending manual photo description before saving, across locale switches', async () => {
@@ -4703,7 +5168,7 @@ describe('inline gallery editing', () => {
     expect(current.de.bodyMarkdown.startsWith('New introduction\n\nIntro')).toBe(true);
     expect((await normalizeGalleryFences(current.de.bodyMarkdown, current.de.images)).images['https://img/photo']?.alt)
       .toBe('Retained description');
-    expect(current.en).toEqual({ ...pair.en, omitted: false });
+    expect(current.en).toEqual(wireLocale(pair.en));
   });
 
   it('does not carry pending descriptions or an awaiting Save into a deliberately loaded post', async () => {
@@ -4735,7 +5200,7 @@ describe('inline gallery editing', () => {
     await settleAll();
     expect(await saving).toBe(false);
     expect(h.requests.some((request) => request.options.method === 'POST')).toBe(false);
-    expect(h.api.buildPayload().de).toEqual({ ...next.de, omitted: false });
+    expect(h.api.buildPayload().de).toEqual(wireLocale(next.de));
     expect(h.editors[0]!.undoHistory).toEqual([]);
   });
 
@@ -6016,7 +6481,7 @@ describe('revision restore protects unsaved bilingual work (#390)', () => {
       await settle();
       expect(h.prompts).toHaveLength(1);
       expect(h.api.buildPayload()).toMatchObject({
-        de: revision.snapshot.de, en: revision.snapshot.en, shared: revision.snapshot.shared,
+        de: wireLocale(revision.snapshot.de), en: wireLocale(revision.snapshot.en), shared: revision.snapshot.shared,
         updatedAt: loadedAt,
       });
       expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
@@ -6046,7 +6511,7 @@ describe('revision restore protects unsaved bilingual work (#390)', () => {
     await settle();
     expect(h.prompts).toEqual([]);
     expect(h.api.buildPayload()).toMatchObject({
-      de: revision.snapshot.de, en: revision.snapshot.en, shared: revision.snapshot.shared,
+      de: wireLocale(revision.snapshot.de), en: wireLocale(revision.snapshot.en), shared: revision.snapshot.shared,
       updatedAt: loadedAt,
     });
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
@@ -6086,6 +6551,316 @@ describe('revision restore with both locales dirty', () => {
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
     expect(h.requests.every(({ options }) => !options.method || options.method === 'GET')).toBe(true);
   });
+});
+
+describe('reopening a saved story (#657)', () => {
+  const token = '2026-11-27T12:00:00.000Z';
+  const pair = () => ({ ...fullPair(), updatedAt: token });
+  const open = (storage: Map<string, string>, options: EditorOptions = {}) => loadEditor({
+    search: '?tk=tk1', storage, fetch: async url => response(url === '/posts/tk1' ? pair() : []), ...options,
+  });
+  interface Harness { document: { body: Element | null }; el(id: string): Element; flushDialogEvents(): void }
+  const isPut = (request: { options: RequestInit }) => request.options.method === 'PUT';
+  const hide = (h: Harness) => h.document.body!.fire('pagehide');
+  const title = (h: Harness, value: string) => { h.el('deTitle').value = value; h.el('deTitle').fire('input'); };
+  const close = (h: Harness, choice: string) => {
+    const dialog = h.el('localDraftDialog');
+    expect(dialog.open).toBe(true);
+    dialog.returnValue = choice; dialog.close(); h.flushDialogEvents();
+  };
+
+  it.each(['ready', 'conflict', 'owner'] as const)('does not replay a shortcut made during restore reconciliation (%s)', async outcome => {
+    const storage = new Map<string, string>();
+    const writer = await open(storage);
+    title(writer, 'Recover this'); hide(writer);
+    const original = [...storage.entries()][0]!;
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const route = Promise.withResolvers<boolean>();
+    let hold = false, reads = 0;
+    const h = await open(storage, { holdRecovery: true, routeRefresh: () => route.promise, fetch: async (url, init) => {
+      if (url !== '/posts/tk1') return response([]);
+      if (hold && !init?.method) {
+        reads++; started.resolve(); await release.promise;
+        return response({ ...pair(), updatedAt: outcome === 'conflict' ? '2026-11-28T13:00:00Z' : token,
+          ownerUserId: outcome === 'owner' ? '22222222-2222-4222-8222-222222222222' : EDITOR_OWNER });
+      }
+      return response(pair());
+    } });
+    hold = true; close(h, 'restore'); await started.promise;
+    const button = h.el('saveDraft'), field = h.el('deTitle'), state = h.el('draftSaveState');
+    expect(field.value).toBe('Recover this');
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe(ui.en['editor.chrome.saveChecking']);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(state.textContent).toBe(ui.en['editor.chrome.saveCheckingRestore']);
+    button.click(); field.focus();
+    expect(saveShortcut(field).defaultPrevented).toBe(true);
+    expect(h.el('actionStatus').textContent).toBe(ui.en['editor.chrome.saveAfterCheck']);
+    const check = required(h.document.querySelector('.write-recovery')!, 'button');
+    expect(check.disabled).toBe(true); check.click();
+    expect(reads).toBe(1);
+    expect(h.requests.filter(isPut)).toHaveLength(0);
+    title(h, 'Newer typing'); hide(h);
+    expect(stashRecords(h.local).some(record => record.payload.de.title === 'Newer typing')).toBe(true);
+    expect(storage.get(original[0])).toBe(original[1]);
+    release.resolve(); await settle();
+    expect(button.disabled).toBe(true);
+    route.resolve(true); await settle();
+    expect(h.requests.filter(isPut)).toHaveLength(0);
+    expect(h.document.activeElement).toBe(field);
+    expect(state.textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    expect(button.getAttribute('aria-busy')).toBe('false');
+    expect(button.disabled).toBe(outcome !== 'ready');
+    if (outcome !== 'ready') {
+      expect(storedComparison(h).status.textContent).toBe(ui.en[outcome === 'owner' ? 'editor.chrome.writeOwnerChanged' : 'editor.chrome.writeChanged']);
+      saveShortcut(field); await settle();
+      expect(h.requests.filter(isPut)).toHaveLength(0);
+      expect(storage.get(original[0])).toBe(original[1]);
+    } else {
+      saveShortcut(field); await settle();
+      const writes = h.requests.filter(isPut);
+      expect(writes).toHaveLength(1);
+      expect(JSON.parse(String(writes[0]!.options.body))).toMatchObject({ de: { title: 'Newer typing' }, updatedAt: token, expectedOwnerId: EDITOR_OWNER });
+      expect(storage.size).toBe(0);
+    }
+  });
+
+  it('skips only a confirmed clean existing draft, never a required preview write', async () => {
+    const h = await open(new Map());
+    h.el('saveDraft').click(); await settle();
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveNoChanges']);
+    expect(h.requests.filter(isPut)).toHaveLength(0);
+    h.el('previewBtn').click(); await settle();
+    expect(h.requests.filter(isPut)).toHaveLength(1);
+    expect(h.el('actionStatus').querySelector('a')!.href).toContain('/preview?locale=de');
+  });
+
+  it.each(['bodyMarkdown', 'images', 'omitted', 'publishedAt', 'heroImage'] as const)(
+    'refuses an incomplete persisted EN row (%s) until a complete reload, keeping local evidence', async field => {
+      const storage = new Map<string, string>();
+      const writer = await open(storage);
+      title(writer, 'Keep this copy'); hide(writer);
+      const [source] = [...storage.entries()];
+      const partial = pair();
+      Reflect.deleteProperty(partial.en, field);
+      const tab = { location: { href: '' }, close: vi.fn() };
+      const bad = await open(storage, { isAdmin: true, confirm: true, open: () => tab,
+        fetch: async url => response(url === '/posts/tk1' ? partial : []) });
+      expect(bad.el('deTitle').value).toBe('Keep this copy');
+      expect(bad.el('actionError').textContent).toBe(ui.en['editor.chrome.reloadFailed']);
+      bad.el('saveDraft').click(); saveShortcut(bad.el('deTitle'));
+      expect(await bad.api.doSaveDraft()).toBe(false);
+      bad.el('previewBtn').click(); bad.el('publishBtn').click();
+      await settle();
+      expect(tab.close).toHaveBeenCalledOnce();
+      expect(tab.location.href).toBe('');
+      expect(bad.el('publishDialog').open).toBe(false);
+      expect(bad.requests.filter(r => r.options.method === 'PUT' || r.url.endsWith('/publish'))).toEqual([]);
+      expect(storage.get(source![0])).toBe(source![1]);
+
+      const ready = await open(storage, { confirm: true });
+      expect(ready.el('deTitle').value).toBe('Keep this copy');
+      expect(await ready.api.doSaveDraft()).toBe(true);
+      const [put] = ready.requests.filter(isPut);
+      expect(JSON.parse(String(put!.options.body))).toMatchObject({
+        updatedAt: token, de: { title: 'Keep this copy' }, en: { bodyMarkdown: pair().en.bodyMarkdown },
+      });
+      expect(storage.size).toBe(0);
+    });
+
+  it('saves complete content without publication enrichment or optional metadata', async () => {
+    const stored = pair();
+    Object.assign(stored.en, { title: '', excerpt: '', country: '', bodyMarkdown: '', omitted: true, titleImage: null, keyFacts: null });
+    Object.assign(stored.shared, { stops: null, route: null, scheduledAt: null });
+    const h = await open(new Map(), { fetch: async url => response(url === '/posts/tk1'
+      ? { ...stored, publication: { availability: 'unavailable' } } : []) });
+    title(h, 'Still editable');
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(JSON.parse(String(h.requests.find(isPut)!.options.body))).toMatchObject({
+      de: { title: 'Still editable' }, en: { bodyMarkdown: '', omitted: true }, updatedAt: token,
+    });
+  });
+
+  it.each(['publish', 'preview', 'leave'] as const)('does not let A’s receipt authorize B’s %s with the same locales', async command => {
+    const writes: (PostPair & { saveId: string })[] = [];
+    const tab = { location: { href: '' }, close: vi.fn() };
+    const h = await open(new Map(), { isAdmin: true, open: () => tab, fetch: async (url, init) => {
+      if (url !== '/posts/tk1') return response([]);
+      if (init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)));
+        if (writes.length === 1) throw new TypeError('response lost');
+        return response({ code: 'conflict' }, 409);
+      }
+      return response(writes.length < 2 ? pair() : { ...persistedWrite(writes[0]!), updatedAt: '2026-11-28T10:00:00Z', lastSaveId: writes[0]!.saveId });
+    } });
+    title(h, 'First'); expect(await h.api.doSaveDraft()).toBe(false);
+    title(h, 'Second');
+    const location = h.ctx.location;
+    if (!location || typeof location !== 'object' || !('href' in location)) throw new Error('Missing editor URL');
+    const original = location.href;
+    if (command === 'publish') publishThroughDialog(h.el);
+    if (command === 'preview') h.el('previewBtn').click();
+    if (command === 'leave') {
+      const link = h.el('backToPosts');
+      Object.assign(link, { protocol: 'http:' });
+      const click = Object.assign(new EditorEvent('click', { bubbles: true, cancelable: true }), { button: 0 });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      const dialog = h.el('draftLeaveDialog');
+      expect(dialog.open).toBe(true);
+      dialog.returnValue = 'save'; dialog.close(); h.flushDialogEvents();
+    }
+    await settle();
+    expect(writes.map(w => [w.de.title, w.de.omitted, w.en.omitted])).toEqual([['First', false, false], ['Second', false, false]]);
+    expect(writes[1]!.saveId).not.toBe(writes[0]!.saveId);
+    expect(h.requests.some(r => r.url.endsWith('/publish'))).toBe(false);
+    expect(tab.close).toHaveBeenCalledTimes(command === 'preview' ? 1 : 0);
+    expect(tab.location.href).toBe('');
+    expect(h.el('actionStatus').querySelector('a')).toBeNull();
+    expect(location.href).toBe(original);
+    expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+    const latest = latestStash(h.local, 'post:tk1')!;
+    expect(latest.payload.de.title).toBe('Second');
+    expect(latest.recovery?.baseUpdatedAt).toBe('2026-11-28T10:00:00Z');
+    expect(latest.recovery?.attempts).toEqual([expect.objectContaining({ saveId: writes[1]!.saveId, sentPayload: expect.objectContaining({ de: expect.objectContaining({ title: 'Second' }) }) })]);
+  });
+
+  it('restores ordered unfinished fields before and after a receipt while leaving another tab’s bytes alone', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const storage = new Map<string, string>();
+      const sibling = await open(storage), writer = await open(storage, { clock: true });
+      title(sibling, 'Independent copy'); hide(sibling);
+      const [other] = [...storage.entries()];
+      const facts = (h: Harness, loc: string) => h.el(loc + 'KeyFactsList').querySelectorAll('.keyfact-row')
+        .map(row => [required(row, '.keyfact-label').value, required(row, '.keyfact-value').value]);
+      const type = (field: Element, value: string) => { field.value = value; field.fire('input'); };
+      writer.el('enAddKeyFact').click();
+      type(writer.el('enKeyFactsList').querySelectorAll('.keyfact-value')[1]!, '  unlabelled  ');
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(storage.size).toBe(2);
+      expect(writer.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      const restored = await open(storage, { confirm: true });
+      expect(facts(restored, 'en')).toEqual([['Dauer', '4 Tage'], ['', '  unlabelled  ']]);
+      expect(facts(restored, 'de')).toEqual([['Dauer', '4 Tage']]);
+      restored.el('enAddKeyFact').click();
+      type(restored.el('enKeyFactsList').querySelectorAll('.keyfact-label')[2]!, 'Next');
+      type(restored.el('enKeyFactsList').querySelectorAll('.keyfact-value')[2]!, 'Kept');
+      restored.el('addStop').click();
+      type(restored.el('stopsList').querySelectorAll('.stop-name')[1]!, '  unfinished stop  ');
+      type(restored.el('stopsList').querySelectorAll('.stop-lat')[1]!, '0');
+      type(restored.el('fmLng'), '');
+      restored.el('saveDraft').click(); await settle();
+      const sent = JSON.parse(String(restored.requests.find(isPut)!.options.body));
+      expect(sent).not.toHaveProperty('unfinished');
+      expect(sent.en.keyFacts).toEqual({ Dauer: '4 Tage', Next: 'Kept' });
+      expect(sent.shared.stops).toEqual(pair().shared.stops);
+      expect(sent.shared).not.toHaveProperty('coordinates');
+      expect(restored.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveIncomplete']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(restored.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      expect(storage.get(other![0])).toBe(other![1]);
+      const reopened = await open(storage, { confirm: true });
+      expect(facts(reopened, 'en')).toEqual([['Dauer', '4 Tage'], ['', '  unlabelled  '], ['Next', 'Kept']]);
+      expect(reopened.el('stopsList').querySelectorAll('.stop-name').map(i => i.value)).toEqual(['Bukarest', '  unfinished stop  ']);
+      expect(reopened.el('stopsList').querySelectorAll('.stop-lat')[1]!.value).toBe('0');
+      expect([reopened.el('fmLat').value, reopened.el('fmLng').value]).toEqual(['44.4', '']);
+      expect(storage.get(other![0])).toBe(other![1]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('drops only its own stashed B on reverting to A, then finds the older divergent C under a redundant copy', async () => {
+    const storage = new Map<string, string>();
+    const a = await open(storage), c = await open(storage);
+    hide(a); expect(storage.size).toBe(0);
+    title(c, 'C'); hide(c);
+    const sibling = [...storage.entries()];
+    title(a, 'B'); hide(a);
+    expect(stashRecords(a.local).map(r => r.payload.de.title).sort()).toEqual(['B', 'C']);
+    title(a, pair().de.title); hide(a);
+    expect([...storage.entries()]).toEqual(sibling);
+    // Another tab explicitly preserved an identical copy, with a valid older
+    // base. Neither it nor the earlier differing copy belongs to this opener.
+    vm.runInContext('guard.stashNow()', a.ctx);
+    const same = stashRecords(a.local).find(r => r.payload.de.title === pair().de.title)!;
+    const raw = JSON.parse(storage.get(same.key)!);
+    raw.savedAt = '2099-01-01T00:00:00Z';
+    raw.recovery.baseUpdatedAt = raw.payload.updatedAt = '2026-10-01T00:00:00Z';
+    raw.payload.shared = Object.fromEntries(Object.entries(raw.payload.shared).reverse());
+    storage.set(same.key, JSON.stringify(raw));
+    const duplicateOnly = new Map([[same.key, JSON.stringify(raw)]]);
+    expect((await open(duplicateOnly)).prompts).toEqual([]);
+    expect(duplicateOnly.get(same.key)).toBe(JSON.stringify(raw));
+    const h = await open(storage, { confirm: true });
+    expect(h.el('deTitle').value).toBe('C');
+    expect(h.requests.filter(isPut)).toEqual([]);
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(h.requests.filter(isPut)).toHaveLength(1);
+    expect(JSON.parse(String(h.requests.find(isPut)!.options.body)).de.title).toBe('C');
+    expect([...storage.keys()]).toEqual([same.key]);
+    expect(storage.get(same.key)).toBe(JSON.stringify(raw));
+  });
+
+  it('defers one copy per session; explicit discard removes exactly the selected copy across restarts', async () => {
+    const storage = new Map<string, string>(), session = new Map<string, string>();
+    const b = await open(storage), c = await open(storage);
+    title(b, 'B'); hide(b); title(c, 'C'); hide(c);
+    const copies = [...storage.entries()];
+    const h = await open(storage, { holdRecovery: true, session });
+    expect(h.document.activeElement?.id).toBe('localDraftKeep');
+    expect(h.el('localDraftDiscard').hidden).toBe(false);
+    close(h, 'keep'); await settle();
+    expect([...storage.entries()]).toEqual(copies);
+    const next = await open(storage, { holdRecovery: true, session });
+    close(next, 'discard'); await settle();
+    expect(storage.size).toBe(1);
+    const restart = await open(storage, { holdRecovery: true });
+    close(restart, 'discard'); await settle();
+    expect(storage.size).toBe(0);
+    expect((await open(storage)).prompts).toEqual([]);
+  });
+
+  it.each(['owner', 'record', 'generation', 'silent field'] as const)('refuses a stale restore when %s changes while deciding', async change => {
+    const storage = new Map<string, string>();
+    const source = await open(storage);
+    title(source, 'Recover me'); hide(source);
+    const key = [...storage.keys()][0]!;
+    const h = await open(storage, { holdRecovery: true });
+    if (change === 'owner') vm.runInContext('writeRecovery.observeOwner(null)', h.ctx);
+    if (change === 'record') storage.set(key, storage.get(key)! + ' ');
+    if (change === 'generation') title(h, 'Typing');
+    if (change === 'silent field') h.el('deTitle').value = 'Typing';
+    const bytes = storage.get(key);
+    close(h, 'restore'); await settle();
+    expect(h.el('deTitle').value).toBe(['generation', 'silent field'].includes(change) ? 'Typing' : pair().de.title);
+    expect(h.el('actionError').textContent).toBe(ui.en['editor.chrome.restoreNotApplied']);
+    expect(storage.get(key)).toBe(bytes);
+    expect(h.requests.filter(isPut)).toEqual([]);
+  });
+
+  it.each(['incomplete locale', 'wrong key', 'unknown base', 'unresolved attempt', 'unexpected metadata', 'gallery edit', 'unknown field', 'body whitespace'] as const)(
+    'never suppresses a copy on %s', async reason => {
+      const storage = new Map<string, string>();
+      const source = await open(storage);
+      vm.runInContext('guard.stashNow()', source.ctx);
+      const key = [...storage.keys()][0]!;
+      const record = JSON.parse(storage.get(key)!);
+      const post = pair();
+      if (reason === 'incomplete locale') Reflect.deleteProperty(post.en, 'bodyMarkdown');
+      if (reason === 'wrong key') post.translationKey = 'elsewhere';
+      if (reason === 'unknown base') delete record.recovery.baseUpdatedAt;
+      if (reason === 'unresolved attempt') record.recovery.attempts.push({ saveId: webcrypto.randomUUID() });
+      if (reason === 'unexpected metadata') record.recovery.future = true;
+      if (reason === 'gallery edit') record.payload.galleryAlts = { de: [{ src: 'photo', value: 'work' }] };
+      if (reason === 'unknown field') record.payload.en.future = 'work';
+      if (reason === 'body whitespace') record.payload.de.bodyMarkdown += '\n';
+      const raw = JSON.stringify(record); storage.set(key, raw);
+      const h = await open(storage, { holdRecovery: true, fetch: async url => response(url === '/posts/tk1' ? post : []) });
+      if (!['gallery edit', 'unknown field', 'body whitespace'].includes(reason)) expect(h.el('localDraftDiscard').hidden).toBe(true);
+      close(h, ''); await settle();
+      expect(storage.get(key)).toBe(raw);
+      expect(h.requests.filter(isPut)).toEqual([]);
+    });
 });
 
 describe('restoring a local draft keeps the version it was edited against (#345)', () => {
@@ -6154,7 +6929,6 @@ describe('restoring a local draft keeps the version it was edited against (#345)
     await settle();
     expect(h.prompts.map((prompt) => prompt.title)).toEqual([copy['editor.chrome.restoreTitle']]);
     expect(h.prompts[0]!.body).toBe(restorePrompt);
-    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.writeRestored']);
     expect(h.el('deTitle').value).toBe('Stashed DE edit');
     // The restore's probe judged the base against v2 before any write.
     const comparison = storedComparison(h);
@@ -6330,7 +7104,6 @@ describe('restoring a local draft keeps the version it was edited against (#345)
     await settle();
     expect(h.prompts[0]!.body).toBe(restorePrompt);
     expect(h.el('actionError').textContent).toBe(copy['editor.chrome.writeUnsafeBase']);
-    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.writeRestored']);
     // The text is on screen to copy out.
     expect(h.el('deTitle').value).toBe('Stashed DE edit');
     expect(await h.api.doSaveDraft()).toBe(false);
@@ -6375,7 +7148,7 @@ describe('restoring a local draft keeps the version it was edited against (#345)
     await settle();
     expect([h.el('slugFieldDe').value, h.el('slugFieldEn').value]).toEqual(['bukarest', 'bucharest']);
     expect(h.el('slugFieldDe').disabled).toBe(true);
-    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.writeRestored'] + ' ' + copy['editor.chrome.restoreSlugsKept']);
+    expect(h.el('actionStatus').textContent).toBe(copy['editor.chrome.restoreSlugsKept']);
     expect(h.el('deTitle').value).toBe('Stashed DE edit');
     // Published since the stash: the comparison holds the save, and what it would
     // send — and what a re-stash keeps — carries the live slugs.
@@ -6867,6 +7640,61 @@ describe('explicit article translation of the current unsaved pair', () => {
     return pair;
   }
 
+  function expectProgress(h: TranslationHarness, busy: boolean) {
+    const trigger = h.el('translateArticle');
+    expect(trigger.querySelector('.review-spinner') !== null).toBe(busy);
+    expect(trigger.querySelector('svg') !== null).toBe(!busy);
+    expect(trigger.getAttribute('aria-label')).toBe(ui.en[busy ? 'editor.chrome.translationBusyName' : 'editor.chrome.translationActionName']);
+    expect(h.el('translationRunSpinner').hidden).toBe(!busy);
+    expect(h.el('translationContent').getAttribute('aria-busy')).toBe(String(busy));
+    if (busy) expect(h.el('translationRun').disabled).toBe(true);
+  }
+
+  it('shows approved preparation synchronously, names the inference target, and remains busy until validation finishes', async () => {
+    const inference = Promise.withResolvers<TranslationOutput>();
+    const validation = Promise.withResolvers<Response>();
+    const translate = vi.fn(() => inference.promise);
+    const h = await loadEditor({ fetch: network({ validate: () => validation.promise }), translate });
+    h.api.populateForm(fullPair());
+    h.el('translateArticle').click();
+    expectProgress(h, false);
+    await flush();
+    h.el('translationRun').click();
+    expectProgress(h, true);
+    expect(h.el('translationStatus').closest('[aria-busy="true"]')).toBeNull();
+    expect(h.el('translationStatus').textContent).toContain('No model has been contacted');
+    expect(translate).not.toHaveBeenCalled();
+    h.el('translationRun').click();
+    await flush();
+    expect(translate).toHaveBeenCalledTimes(1);
+    expect(h.el('translationStatus').textContent).toContain('Translating to English');
+    inference.resolve({ translations: [] }); await flush();
+    expectProgress(h, true);
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationValidating']);
+    validation.resolve(response({ title: 'Reviewed', excerpt: '', bodyMarkdown: '', images: {} })); await flush();
+    expectProgress(h, false);
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationReview']);
+  });
+
+  it('keeps the next translation busy when an earlier cancelled call rejects late', async () => {
+    const first = Promise.withResolvers<TranslationOutput>(), next = Promise.withResolvers<TranslationOutput>();
+    const translate = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    const h = await loadEditor({ fetch: network(), translate });
+    h.api.populateForm(fullPair());
+    await start(h);
+    h.el('translationClose').click();
+    expectProgress(h, false);
+    expect(h.el('actionStatus').textContent).toBe(ui.en['editor.chrome.translationCancelled']);
+    await start(h);
+    first.reject(new Error('old request')); await flush();
+    expectProgress(h, true);
+    expect(h.el('translationStatus').textContent).toContain('Translating to English');
+    next.reject(new Error('current request')); await flush();
+    expectProgress(h, false);
+    expect(h.el('translationRun').disabled).toBe(false);
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationFailed']);
+  });
+
   it.each(['de', 'en'] as const)('translates latest unsaved %s text, reviews all fields, and applies only the target allowlist', async (locale) => {
     const calls: TranslationRequest[] = [];
     const h = await loadEditor({ fetch: network(), translate: async (request) => { calls.push(request); return translated(request); } });
@@ -6990,6 +7818,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     h.el('translationRun').click(); await flush();
     expect(calls).toHaveLength(0);
     expect(h.el('translationStatus').textContent).toContain('changed');
+    expectProgress(h, false);
     h.el('translationRun').click(); await flush();
     expect(calls).toHaveLength(1);
     expect(h.el('articleTranslationDialog').dataset.state).toBe('review');
@@ -7093,6 +7922,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     else if (change === 'recovery') h.api.populateForm(fullPair());
     else vm.runInContext('loadedUpdatedAt = \"new-save-base\"; articleTranslation.invalidate()', h.ctx);
     expect(request!.signal.aborted).toBe(true);
+    expectProgress(h, false);
     const newer = h.api.buildPayload();
     pending.resolve(translated(request!)); await flush();
     expect(h.api.buildPayload()).toEqual(newer);
@@ -7121,6 +7951,8 @@ describe('explicit article translation of the current unsaved pair', () => {
     if (kind === 'escape') h.el('articleTranslationDialog').fire('keydown', { key: 'Escape' });
     else h.el('translationClose').click();
     expect(request!.signal.aborted).toBe(true);
+    expectProgress(h, false);
+    if (kind !== 'discard') expect(h.el('actionStatus').textContent).toBe(ui.en['editor.chrome.translationCancelled']);
     pending.resolve(translated(request!)); await flush(); h.flushDialogEvents();
     expect(h.api.buildPayload()).toEqual(before);
     expect(h.el('articleTranslationDialog').open).toBe(false);
@@ -7984,6 +8816,7 @@ describe('Draft with AI in the real editor (#579)', () => {
     await flush();
     expect(saves()).toBe(0);
     h.el('draftClose').click();
+    h.el('enTitle').value = 'Unsaved title'; h.el('enTitle').fire('input');
     expect(press(h.el('enTitle')).defaultPrevented).toBe(true);
     await flush();
     expect(saves()).toBe(1);

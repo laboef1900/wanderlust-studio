@@ -83,6 +83,16 @@ window.EditorReview = (function () {
     let active = null;
     let applying = false;
     let queuedCloseEvents = 0;
+    const followUp = byId('reviewFollowUp');
+    const questionInput = byId('reviewQuestion');
+    const askButton = byId('reviewAsk');
+    const cancelAsk = byId('reviewCancelAsk');
+    const askStatus = byId('reviewAskStatus');
+    const log = byId('reviewConversation');
+    for (const id of ['reviewFollowUpHeading', 'reviewFollowUpIntro', 'reviewQuestionLabel', 'reviewAsk', 'reviewCancelAsk']) {
+      byId(id).textContent = copy[id];
+    }
+    questionInput.maxLength = window.LLM.FOLLOW_UP_LIMITS.question;
 
     function owns(request) {
       return active === request && request.epoch === epoch && dialog.open &&
@@ -90,6 +100,13 @@ window.EditorReview = (function () {
     }
 
     function release() {
+      if (active) {
+        if (active.operation) {
+          active.operation.controller.abort();
+          finishOperation(active, active.operation, false);
+        }
+        forgetConversation(active);
+      }
       epoch = (epoch + 1) % Number.MAX_SAFE_INTEGER;
       if (active) active.controller.abort();
       active = null;
@@ -170,7 +187,7 @@ window.EditorReview = (function () {
       if (finding.target === 'hero') button.dataset.target = 'hero';
       else button.dataset.line = String(finding.line);
       button.addEventListener('click', () => {
-        if (!owns(request)) return;
+        if (!owns(request) || request.operation) return;
         const locale = request.snapshot.story.locale;
         close(false);
         options.jump(locale, finding);
@@ -239,10 +256,11 @@ window.EditorReview = (function () {
       button.dataset.reviewAction = field;
       button.setAttribute('aria-describedby', text.id);
       button.addEventListener('click', () => {
-        if (!owns(request)) return;
+        if (!owns(request) || request.operation || button.disabled) return;
         applying = true;
         try {
           options.apply(request.snapshot.story.locale, field, value);
+          forgetConversation(request);
         } finally {
           applying = false;
         }
@@ -262,7 +280,8 @@ window.EditorReview = (function () {
 
     function renderSemantic(request, result) {
       semantic.replaceChildren();
-      request.result = result;
+      const { locale, title, excerpt, markdown } = request.snapshot.story;
+      request.conversation = { story: { locale, title, excerpt, markdown }, findings: result, history: [], prepared: request.prepared };
       request.answers = [];
       request.notesInput = null;
       request.updateButton = null;
@@ -305,7 +324,186 @@ window.EditorReview = (function () {
         if (key === 'excerpt' && check.suggestedExcerpt) suggestion(request, node, key, check.suggestedExcerpt, 0);
         semantic.appendChild(node);
       }
+      discloseAsk(request.conversation);
+      questionInput.lang = locale;
+      followUp.hidden = false;
+      renderAskState(request);
     }
+
+    function forgetConversation(request) {
+      if (!request.conversation) return;
+      request.conversation.history.length = 0;
+      request.conversation = null;
+      followUp.hidden = true;
+      questionInput.value = '';
+      log.replaceChildren();
+      askStatus.textContent = '';
+      byId('reviewAskDisclosure').textContent = '';
+    }
+
+    function renderAskState(request) {
+      if (!request.conversation) return;
+      const full = request.conversation.history.length >= window.LLM.FOLLOW_UP_LIMITS.turns;
+      questionInput.disabled = !!request.operation || full;
+      askButton.disabled = questionInput.disabled || !questionInput.value.trim();
+      if (full) askStatus.textContent = copy.reviewAskLimit;
+    }
+
+    function disclosureText(template, prepared) {
+      const fields = { provider: providerName(prepared.provider), endpoint: prepared.endpoint, model: prepared.model };
+      return template.replace(/\{(provider|endpoint|model)\}/g, (_, key) => fields[key]);
+    }
+
+    function discloseAsk(conversation) {
+      byId('reviewAskDisclosure').textContent = disclosureText(copy.reviewAskDisclosure, conversation.prepared);
+    }
+
+    // A lock belongs to one sub-operation, not to the whole review. Restore only
+    // controls we disabled; an already-applied suggestion must stay disabled.
+    function startOperation(request, cancel, returnTo) {
+      const locked = Array.from(dialog.querySelectorAll('button, textarea')).filter(node =>
+        node !== closeButton && node !== cancel && !node.disabled && !node.closest('[hidden]'));
+      const op = { controller: new AbortController(), cancel, returnTo, locked };
+      request.operation = op;
+      for (const node of locked) node.disabled = true;
+      cancel.hidden = false;
+      cancel.focus({ preventScroll: true });
+      return op;
+    }
+
+    function ownsOperation(request, op) {
+      return request.operation === op && !op.controller.signal.aborted && owns(request);
+    }
+
+    function finishOperation(request, op, restoreFocus = true) {
+      if (request.operation !== op) return;
+      const focused = document.activeElement === op.cancel;
+      request.operation = null;
+      clearTimeout(op.timer);
+      op.cancel.hidden = true;
+      for (const node of op.locked) node.disabled = false;
+      if (!restoreFocus) return;
+      renderUpdateState(request);
+      renderAskState(request);
+      if (focused) (op.returnTo.disabled ? runButton : op.returnTo).focus({ preventScroll: true });
+    }
+
+    function sameDraft(current, reviewed) {
+      return current.identity === reviewed.identity && current.story.locale === reviewed.story.locale &&
+        current.story.title === reviewed.story.title && current.story.excerpt === reviewed.story.excerpt &&
+        current.story.markdown === reviewed.story.markdown;
+    }
+
+    function currentConversation(request) {
+      if (!request.conversation || active !== request || request.epoch !== epoch || !dialog.open) return false;
+      if (sameDraft(options.capture(), request.snapshot)) return true;
+      close(true);
+      return false;
+    }
+
+    function appendTurn(pair, locale) {
+      const turn = element('dl', 'review-turn');
+      for (const [label, value] of [[copy.reviewQuestionLabel, pair.question], [copy.reviewReplyLabel, pair.reply]]) {
+        const text = element('dd', '', value);
+        text.lang = locale;
+        turn.append(element('dt', '', label), text);
+      }
+      log.appendChild(turn);
+    }
+
+    function askError(error) {
+      if (error?.name === 'TimeoutError') return copy.reviewAskTimeout;
+      switch (error?.message) {
+        case 'Review follow-up requires a non-search model': return copy.reviewAskSearch;
+        case 'Review follow-up turn limit reached': return copy.reviewAskLimit;
+        case 'Invalid review follow-up request': return copy.reviewAskInvalid;
+        case 'Review follow-up refused': return copy.reviewAskRefused;
+        case 'Review follow-up HTTP 401':
+        case 'Review follow-up HTTP 403': return copy.reviewAuthentication;
+        case 'Invalid review follow-up response':
+        case 'Review follow-up response was truncated':
+        case 'Review follow-up response exceeded limit':
+        case 'Review follow-up response was incomplete': return copy.reviewAskIncomplete;
+        default: return copy.reviewAskFailed;
+      }
+    }
+
+    async function ask(request) {
+      if (!request || request.operation || !currentConversation(request)) return;
+      const conversation = request.conversation;
+      const question = questionInput.value;
+      if (conversation.history.length >= window.LLM.FOLLOW_UP_LIMITS.turns) { askStatus.textContent = copy.reviewAskLimit; return; }
+      if (!question.trim() || question.length > window.LLM.FOLLOW_UP_LIMITS.question) { askStatus.textContent = copy.reviewAskInvalid; return; }
+      const budget = conversation.prepared.timeout;
+      if (!Number.isInteger(budget) || budget < 1 || budget > 300000) { askStatus.textContent = copy.reviewAskFailed; return; }
+      const deadline = performance.now() + budget;
+      const op = startOperation(request, cancelAsk, questionInput);
+      const live = () => request.operation === op && !op.controller.signal.aborted && currentConversation(request);
+      const expire = () => {
+        if (!live()) return;
+        op.controller.abort();
+        askStatus.textContent = copy.reviewAskTimeout;
+        finishOperation(request, op);
+      };
+      op.timer = setTimeout(expire, budget);
+      askStatus.textContent = copy.reviewAskPending;
+      let config = null;
+      let apiKey = null;
+      try {
+        const response = await fetch('/ai-config', { cache: 'no-store', signal: op.controller.signal });
+        if (!live()) return;
+        if (response.status === 401) { invalidate(); options.on401(); return; }
+        if (!response.ok) { askStatus.textContent = copy.reviewAskFailed; return; }
+        config = await response.json();
+        if (!live()) return;
+        const fresh = describe(config);
+        if (!fresh || !Number.isInteger(fresh.timeout) || fresh.timeout < 1 || fresh.timeout > 300000) {
+          askStatus.textContent = copy.reviewAskFailed;
+          return;
+        }
+        if (JSON.stringify(conversation.prepared) !== JSON.stringify(fresh)) {
+          conversation.prepared = fresh;
+          discloseAsk(conversation);
+          askStatus.textContent = copy.reviewAskChanged;
+          return;
+        }
+        if (missingReviewKey(config)) { askStatus.textContent = copy.reviewMissingKey; return; }
+        apiKey = fresh.provider === 'lm-studio' ? null : config.aiApiKey;
+        config.aiApiKey = null;
+        config.captionApiKey = null;
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining < 1) { expire(); return; }
+        askStatus.textContent = copy.reviewAskRunning;
+        const reply = await window.LLM.askReviewFollowUp({
+          baseUrl: fresh.endpoint, model: fresh.model, story: conversation.story, findings: conversation.findings,
+          history: conversation.history, question, apiKey, timeoutMs: remaining, signal: op.controller.signal,
+        });
+        if (!live()) return;
+        if (performance.now() >= deadline) { expire(); return; }
+        const pair = { question, reply };
+        conversation.history.push(pair);
+        appendTurn(pair, conversation.story.locale);
+        questionInput.value = '';
+        askStatus.textContent = '';
+      } catch (error) {
+        if (live()) askStatus.textContent = askError(error);
+      } finally {
+        if (config && typeof config === 'object') { config.aiApiKey = null; config.captionApiKey = null; }
+        apiKey = null;
+        config = null;
+        if (ownsOperation(request, op)) finishOperation(request, op);
+      }
+    }
+
+    questionInput.addEventListener('input', () => { if (active?.conversation) renderAskState(active); });
+    askButton.addEventListener('click', () => { void ask(active); });
+    cancelAsk.addEventListener('click', () => {
+      const op = active?.operation;
+      if (op?.cancel !== cancelAsk) return;
+      op.controller.abort();
+      askStatus.textContent = copy.reviewAskCancelled;
+      finishOperation(active, op);
+    });
 
     // ---- #630 practical-details answers and article update ----
 
@@ -420,7 +618,7 @@ window.EditorReview = (function () {
 
     function renderUpdateState(request) {
       if (!request.updateButton) return;
-      if (request.updating) { request.updateButton.disabled = true; return; }
+      if (request.operation) { request.updateButton.disabled = true; return; }
       const bodyProblem = updateBodyCopy(options.capture().story.markdown);
       if (bodyProblem) {
         request.updateButton.disabled = true;
@@ -437,6 +635,7 @@ window.EditorReview = (function () {
     }
 
     function onUpdateInput(request) {
+      if (!owns(request) || request.operation) return;
       if (!request.applied) clearUpdatePreview(request);
       renderUpdateState(request);
     }
@@ -448,48 +647,17 @@ window.EditorReview = (function () {
       request.applied = false;
     }
 
-    function disableUpdateInputs(request, disabled) {
-      for (const { input } of request.answers || []) input.disabled = disabled;
-      if (request.notesInput) request.notesInput.disabled = disabled;
-    }
-
-    function disableTitleExcerptApply(disabled) {
-      for (const button of semantic.querySelectorAll('[data-review-action="title"], [data-review-action="excerpt"]')) {
-        button.disabled = disabled;
-      }
-    }
-
-    function setUpdating(request, on) {
-      request.updating = on;
-      runButton.disabled = on;
-      disableUpdateInputs(request, on);
-      disableTitleExcerptApply(on);
-      if (request.cancelButton) {
-        request.cancelButton.hidden = !on;
-        if (on) request.cancelButton.focus({ preventScroll: true });
-      }
-      if (on) request.updateButton.disabled = true;
-      else renderUpdateState(request);
-    }
-
     function discloseUpdate(request, prepared) {
-      request.disclosure.textContent = copy.reviewUpdateDisclosure
-        .replace('{provider}', providerName(prepared.provider))
-        .replace('{endpoint}', prepared.endpoint)
-        .replace('{model}', prepared.model);
+      request.updatePrepared = prepared;
+      request.disclosure.textContent = disclosureText(copy.reviewUpdateDisclosure, prepared);
     }
 
     function updateSnapshotStale(request) {
-      const current = options.capture();
-      const sent = request.updateSnapshot;
-      return current.identity !== sent.identity ||
-        current.story.locale !== sent.story.locale ||
-        current.story.title !== sent.story.title ||
-        current.story.excerpt !== sent.story.excerpt ||
-        current.story.markdown !== sent.story.markdown;
+      return !sameDraft(options.capture(), request.updateSnapshot);
     }
 
     async function update(request) {
+      if (!owns(request) || request.operation || request.updateButton.disabled) return;
       clearUpdatePreview(request);
       request.updatePromptInvalid = false;
       const current = options.capture();
@@ -498,21 +666,18 @@ window.EditorReview = (function () {
         renderUpdateState(request);
         return;
       }
-      const updateController = new AbortController();
-      request.updateController = updateController;
-      const onRequestAbort = () => updateController.abort();
-      request.controller.signal.addEventListener('abort', onRequestAbort, { once: true });
-      setUpdating(request, true);
+      const op = startOperation(request, request.cancelButton, request.updateButton);
+      const signal = op.controller.signal;
       setUpdateStatus(request, copy.reviewUpdateRunning, true);
       let config = null;
       let apiKey = null;
       try {
-        const response = await fetch('/ai-config', { cache: 'no-store', signal: updateController.signal });
-        if (!owns(request)) return;
+        const response = await fetch('/ai-config', { cache: 'no-store', signal });
+        if (!ownsOperation(request, op)) return;
         if (response.status === 401) { invalidate(); options.on401(); return; }
         if (!response.ok) { setUpdateStatus(request, copy.reviewUpdateFailed, false, 'notice-warn'); return; }
         config = await response.json();
-        if (!owns(request)) return;
+        if (!ownsOperation(request, op)) return;
         const prepared = describe(config);
         if (!prepared) { setUpdateStatus(request, copy.reviewUpdateFailed, false, 'notice-warn'); return; }
         if (!window.LLM.isReviewUpdatePrompt(config.reviewUpdatePrompt)) {
@@ -520,9 +685,7 @@ window.EditorReview = (function () {
           setUpdateStatus(request, copy.reviewUpdatePromptInvalid, false, 'notice-warn');
           return;
         }
-        const consentKey = JSON.stringify(prepared);
-        if (!request.prepared || JSON.stringify(request.prepared) !== consentKey) {
-          request.prepared = prepared;
+        if (JSON.stringify(request.updatePrepared) !== JSON.stringify(prepared)) {
           discloseUpdate(request, prepared);
           setUpdateStatus(request, copy.reviewUpdateConfigChanged, false, 'notice-warn');
           return;
@@ -530,9 +693,6 @@ window.EditorReview = (function () {
         apiKey = config.aiApiKey;
         config.aiApiKey = null;
         request.updateSnapshot = current;
-        request.cancelButton.hidden = false;
-        request.cancelButton.focus({ preventScroll: true });
-        setUpdateStatus(request, copy.reviewUpdateRunning, true);
         const result = await window.LLM.updateArticlePracticalDetails({
           baseUrl: config.aiBaseUrl,
           model: config.aiModel,
@@ -542,10 +702,9 @@ window.EditorReview = (function () {
           additionalNotes: notes,
           apiKey,
           timeoutMs: config.reviewTimeoutMs,
-          signal: updateController.signal,
+          signal,
         });
-        if (!owns(request)) return;
-        if (updateController.signal.aborted) return;
+        if (!ownsOperation(request, op)) return;
         if (updateSnapshotStale(request)) {
           setUpdateStatus(request, copy.reviewUpdateStale, false, 'notice-warn');
           return;
@@ -558,7 +717,7 @@ window.EditorReview = (function () {
         }
         renderUpdatePreview(request, original, updated);
       } catch (error) {
-        if (!owns(request)) return;
+        if (!ownsOperation(request, op)) return;
         if (error.name === 'AbortError') {
           setUpdateStatus(request, copy.reviewUpdateCancelled, false);
         } else if (error.name === 'TimeoutError') {
@@ -575,24 +734,22 @@ window.EditorReview = (function () {
           setUpdateStatus(request, copy.reviewUpdateFailed, false, 'notice-warn');
         }
       } finally {
-        request.controller.signal.removeEventListener('abort', onRequestAbort);
         if (config && typeof config === 'object') {
           config.aiApiKey = null;
           config.captionApiKey = null;
         }
         apiKey = null;
         config = null;
-        request.updateController = null;
-        if (owns(request)) setUpdating(request, false);
+        if (ownsOperation(request, op)) finishOperation(request, op);
       }
     }
 
     function cancelUpdate(request) {
-      if (!request.updateController) return;
-      request.updateController.abort();
-      setUpdating(request, false);
+      const op = request.operation;
+      if (op?.cancel !== request.cancelButton || !owns(request)) return;
+      op.controller.abort();
+      finishOperation(request, op);
       setUpdateStatus(request, copy.reviewUpdateCancelled, false);
-      request.updateButton.focus({ preventScroll: true });
     }
 
     function diffLines(original, updated) {
@@ -679,7 +836,7 @@ window.EditorReview = (function () {
       const apply = element('button', 'btn-secondary', copy.reviewUpdateApply);
       apply.type = 'button';
       apply.dataset.reviewAction = 'applyMarkdown';
-      apply.addEventListener('click', () => applyMarkdown(request, updated));
+      apply.addEventListener('click', () => { if (request.applyButton === apply) applyMarkdown(request, updated); });
       request.previewContainer.appendChild(apply);
       request.applyButton = apply;
       setUpdateStatus(request, copy.reviewUpdateReady, false);
@@ -687,7 +844,7 @@ window.EditorReview = (function () {
     }
 
     function applyMarkdown(request, updated) {
-      if (!owns(request) || !request.updateSnapshot) return;
+      if (!owns(request) || request.operation || !request.updateSnapshot || request.applyButton.disabled) return;
       const current = options.capture();
       if (current.identity !== request.updateSnapshot.identity ||
           current.story.locale !== request.updateSnapshot.story.locale ||
@@ -699,6 +856,7 @@ window.EditorReview = (function () {
       applying = true;
       try {
         options.apply(request.updateSnapshot.story.locale, 'markdown', updated);
+        forgetConversation(request);
       } finally {
         applying = false;
       }
@@ -712,13 +870,13 @@ window.EditorReview = (function () {
       const undo = element('button', 'btn-secondary', copy.reviewUpdateUndo);
       undo.type = 'button';
       undo.dataset.reviewAction = 'undoMarkdown';
-      undo.addEventListener('click', () => undoMarkdown(request, updated));
+      undo.addEventListener('click', () => { if (request.undoButton === undo) undoMarkdown(request, updated); });
       request.previewContainer.appendChild(undo);
       request.undoButton = undo;
     }
 
     function undoMarkdown(request, updated) {
-      if (!owns(request) || !request.updateSnapshot) return;
+      if (!owns(request) || request.operation || !request.updateSnapshot || request.undoButton.disabled) return;
       const current = options.capture();
       if (current.story.markdown !== updated) {
         request.undoButton.disabled = true;
@@ -728,6 +886,7 @@ window.EditorReview = (function () {
       applying = true;
       try {
         options.apply(request.updateSnapshot.story.locale, 'markdown', request.updateSnapshot.story.markdown);
+        forgetConversation(request);
       } finally {
         applying = false;
       }
@@ -757,13 +916,17 @@ window.EditorReview = (function () {
       };
     }
 
+    function missingReviewKey(config) {
+      return ['openrouter', 'deepseek', 'anthropic', 'openai'].includes(config.aiProvider) &&
+        (typeof config.aiApiKey !== 'string' || !config.aiApiKey.trim());
+    }
+
     function providerName(provider) {
       return { 'lm-studio': 'LM Studio', openrouter: 'OpenRouter', deepseek: 'DeepSeek', anthropic: 'Anthropic', openai: 'OpenAI', custom: copy.reviewCustom }[provider] || provider;
     }
 
     function disclose(prepared) {
-      destination.textContent = copy.reviewDestination.replace('{provider}', providerName(prepared.provider))
-        .replace('{endpoint}', prepared.endpoint).replace('{model}', prepared.model);
+      destination.textContent = disclosureText(copy.reviewDestination, prepared);
       destination.hidden = false;
       runButton.textContent = copy.reviewStart;
       runButton.disabled = false;
@@ -792,7 +955,7 @@ window.EditorReview = (function () {
           unavailable('AI review needs a valid provider, endpoint and model in AI settings. Quick checks are still available.', true);
           return;
         }
-        if (['openrouter', 'deepseek', 'anthropic', 'openai'].includes(config.aiProvider) && (typeof config.aiApiKey !== 'string' || !config.aiApiKey.trim())) {
+        if (missingReviewKey(config)) {
           unavailable(copy.reviewMissingKey, true);
           return;
         }
@@ -857,7 +1020,7 @@ window.EditorReview = (function () {
 
     trigger.addEventListener('click', open);
     runButton.addEventListener('click', () => {
-      if (!runButton.disabled) begin(active?.prepared || null);
+      if (!active?.operation && !runButton.disabled) begin(active?.prepared || null);
     });
     closeButton.addEventListener('click', () => close(true));
     dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(true); });

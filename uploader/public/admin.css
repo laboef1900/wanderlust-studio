@@ -1659,6 +1659,7 @@ dialog.admin-modal::backdrop { background: rgb(20 42 66 / 45%); overflow: hidden
 .media-picker .media-grid { padding: 2px; }
 .admin-modal__head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
 .admin-modal__foot { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
+#localDraftDialog .admin-modal__foot { flex-wrap: wrap; }
 .admin-modal__body { white-space: pre-wrap; }
 
 /* A destructive confirm is the dialog's one decision: filled red, not the
@@ -2046,6 +2047,14 @@ dialog.story-review {
 .review-update-diff__line--removed { color: var(--status-warn-ink); background: var(--status-warn-bg); }
 .review-update-diff__line--context { color: var(--muted); }
 .review-update-preview__body { display: block; width: 100%; margin-top: 0.5rem; }
+.review-follow-up { border-top: 1px solid var(--line); padding-top: 1.25rem; overflow-wrap: anywhere; }
+.review-follow-up .review-answer__label { margin-top: 1rem; }
+.review-follow-up p { max-width: 75ch; line-height: 1.5; }
+.review-follow-up .review-update__status { font-size: 0.875rem; }
+.review-turn { margin-top: 1rem; padding-block: 0.75rem; border-block-end: 1px solid var(--line); }
+.review-turn dt { color: var(--ink); font-size: 0.8125rem; font-weight: 600; }
+.review-turn dd { margin: 0.25rem 0 0; max-width: 75ch; white-space: pre-wrap; font-size: 0.875rem; }
+.review-turn dd + dt { margin-top: 0.75rem; }
 @keyframes review-fade-in { from { opacity: 0; transform: translateY(0.5rem); } to { opacity: 1; transform: translateY(0); } }
 @keyframes review-spin { to { transform: rotate(360deg); } }
 @media (max-width: 32rem) {
@@ -2467,14 +2476,15 @@ body.page-editor .page-manuscript .rich-text-editor .tiptap,
 body.page-editor .page-manuscript .EasyMDEContainer .CodeMirror-lines { margin-inline: 0; }
 /* About Me equipment line (#514): site identity with its own save, set off from the
    page body by a hairline. */
-.about-gear { margin-top: 1.75rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
-.about-gear > .section-label { margin-top: 0; }
-.about-gear > label { margin-top: 0.875rem; }
-.about-gear__count { font-variant-numeric: tabular-nums; }
-.about-gear > .err { margin: 0.375rem 0 0; }
-.about-gear > .form-actions { margin-top: 0.875rem; }
-.about-gear > .muted:empty { display: none; }
-.about-gear__timing { max-width: 70ch; }
+.about-gear, .about-profile { margin-top: 1.75rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+:is(.about-gear, .about-profile) > .section-label { margin-top: 0; }
+:is(.about-gear, .about-profile) > label { margin-top: 0.875rem; }
+.about-gear__count, .about-profile__count { font-variant-numeric: tabular-nums; }
+:is(.about-gear, .about-profile) > .err { margin: 0.375rem 0 0; }
+:is(.about-gear, .about-profile) > .form-actions { margin-top: 0.875rem; }
+:is(.about-gear, .about-profile) > .muted:empty { display: none; }
+.about-gear__timing, .about-profile__timing { max-width: 70ch; }
+.about-profile__preview { object-fit: cover; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .cms-masthead {
   grid-column: 1 / -1;
   display: flex;
@@ -3509,7 +3519,8 @@ body.editor-page .editor-readiness > .locale-chip {
 body.editor-page .editor-readiness .locale-chip-link { min-height: var(--control-h-sm); text-align: left; }
 
 body.editor-page .editor-save-state {
-  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   margin: 0;
   color: var(--ink);
   font-size: 0.8125rem;
@@ -3546,11 +3557,8 @@ body.editor-page .lang-switch-bar .tab-btn {
   padding: 0.125rem 0.65rem;
   font-size: 0.8125rem;
 }
-body.editor-page :is(#draftSaveState, #publicationState, #publicationRetry, #publicationQualifier, #publishChecklist) {
+body.editor-page :is(#publicationState, #publicationRetry, #publicationQualifier, #publishChecklist) {
   display: none !important;
-}
-body.editor-page .editor-commandbar__status:not(:has(> :is(#translationUndo:not([hidden]), #actionStatus:not(:empty), #actionError:not([hidden])))) {
-  display: none;
 }
 /* Translate sits in the nav row and keeps the command bar's 2rem on every
    pointer (DESIGN.md, command-bar controls). */
@@ -4902,6 +4910,9 @@ body.editor-page .locale-chip-link:where(:not(:disabled)):hover { background: no
   body.editor-page .editor-commandbar__status {
     grid-row: 3;
   }
+  body.editor-page .editor-commandbar__tools {
+    grid-row: 4;
+  }
 
   body.editor-page .editor-commandbar__actions > button {
     padding-inline: 0.375rem;
@@ -5329,6 +5340,8 @@ dialog.article-translation {
 .article-translation__body #translationReplaceRow { align-items: flex-start; gap: 0.75rem; margin-top: 1.25rem; }
 .article-translation__body #translationReplaceRow input { flex: none; margin-top: 0.25rem; }
 .article-translation__footer { border-top: 1px solid var(--line); background: var(--canvas); justify-content: flex-end; }
+#translationStatus { flex: 1 1 18rem; margin: 0; font-size: 0.875rem; }
+#translationRun .review-spinner { border-color: currentColor; border-right-color: transparent; }
 .article-translation button { min-height: var(--control-h); white-space: normal; }
 @media (max-width: 32rem) {
   dialog.article-translation { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); }

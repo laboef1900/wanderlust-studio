@@ -376,6 +376,7 @@ function fullEditor(candidate: typeof preview, fetchOverride?: SetupOptions['fet
   };
   return {
     editor, api: editor.gpxEditor, element, requests, local,
+    flushDialogEvents: dom.flushDialogEvents,
     /** WriteRecovery's status line (the pause notice while the owner is unconfirmed). */
     recoveryMessage: () => recovery().querySelector('p')!.textContent,
     comparisonShown: () => !recovery().querySelector('details')!.hidden,
@@ -814,6 +815,26 @@ describe('GPX shares the real editor write queue', () => {
     expect(routeWrites(h)).toHaveLength(1);
   });
 
+  it('retains a new post’s route preview without creating or attaching when fact labels collide', async () => {
+    const h = fullEditor(preview);
+    await settle();
+    h.element('deTitle').value = 'Route draft';
+    h.element('deTitle').fire('input');
+    for (const text of ['Distance', ' Distance ']) {
+      h.element('deAddKeyFact').click();
+      const label = h.element('deKeyFactsList').querySelectorAll('.keyfact-label').at(-1)!;
+      label.value = text; label.fire('input');
+    }
+    await importPreview(h);
+    h.element('gpxAttach').click();
+    await settle();
+    expect(h.saveCalls).toBe(0);
+    expect(routeWrites(h)).toEqual([]);
+    expect(h.api.hasPreview()).toBe(true);
+    expect(h.element('gpxError').textContent).toContain(ui.en['editor.chrome.saveDuplicateFact'].replace('{locale}', 'DE').replace('{label}', 'Distance'));
+    expect(h.editor.guard.isDirty()).toBe(true);
+  });
+
   it.each([false, true])('saves the clicked form to the pair created by a pending first Save before attaching (later typing: %s)', async (laterTyping) => {
     const posts = memoryPostStore();
     const firstSave = Promise.withResolvers<void>();
@@ -1232,13 +1253,13 @@ describe('candidate failure recovery boundaries', () => {
 
 function reloadPostFixture(updatedAt = '2026-10-28T10:00:00.000Z'): PostPair & { updatedAt: string } {
   const locale = (lang: 'de' | 'en') => ({
-    locale: lang, slug: lang + '-walk', title: lang + ' walk', excerpt: 'A walk',
+    locale: lang, omitted: false, publishedAt: null, slug: lang + '-walk', title: lang + ' walk', excerpt: 'A walk',
     country: 'Romania', heroImage: { src: 'https://img/hero', width: 900, height: 600, alt: 'Hills' },
     bodyMarkdown: '## A walk\n\nAlong the hills.', images: {}, keyFacts: {},
   });
   return {
     translationKey: 'pair-1', status: 'draft', updatedAt,
-    shared: { date: '2026-10-24', countryCode: 'RO', region: 'europe', coordinates: { lat: 44, lng: 26 }, categories: [], tags: [] },
+    shared: { date: '2026-10-24', countryCode: 'RO', region: 'europe', coordinates: { lat: 44, lng: 26 }, categories: [], tags: [], featured: false, commentsEnabled: true },
     de: locale('de'), en: locale('en'),
   };
 }
@@ -1545,7 +1566,6 @@ describe('explicitly adopting the stored version reconciles the real editor and 
   // its client-chosen key and the unacknowledged first save, which the restore
   // probe confirms before the identity gets its one route read.
   it.each([false, true])('initialization offers stash before its single final route refresh (existing: %s)', async (existing) => {
-    const restore = Promise.withResolvers<boolean>();
     const createKey = webcrypto.randomUUID();
     const saveId = webcrypto.randomUUID();
     const tk = existing ? 'pair-1' : createKey;
@@ -1561,11 +1581,12 @@ describe('explicitly adopting the stored version reconciles the real editor and 
       stash: existing
         ? stashRecord('post:pair-1', payload, '2026-10-28T10:00:00.000Z')
         : stashRecord('new', payload, null, { createKey, attempts: [{ saveId, expectedOwnerId: EDITOR_OWNER, resource: createKey, baseUpdatedAt: null, generation: 1, sentPayload: payload }] }),
-      confirm: async (title) => title === ui.en['editor.chrome.restoreTitle'] ? restore.promise : true,
     });
     await settle();
     expect(routeReads(h)).toHaveLength(0);
-    restore.resolve(true);
+    const dialog = h.element('localDraftDialog');
+    expect(dialog.open).toBe(true);
+    dialog.returnValue = 'restore'; dialog.close(); h.flushDialogEvents();
     await settle();
     expect(routeReads(h).map(({ url }) => url)).toEqual(['/posts/' + tk + '/route']);
     expect(h.element('deTitle').value).toBe(payload.de.title);
@@ -1654,6 +1675,11 @@ it('keeps failed initialization in recovery mode without a route-only read after
     initialize: true, tk: 'pair-1',
     stash: stashRecord('post:pair-1', payload, '2026-10-28T10:00:00.000Z'),
   });
+  await settle();
+  const dialog = h.element('localDraftDialog');
+  expect(dialog.open).toBe(true);
+  expect(h.element('localDraftDiscard').hidden).toBe(true);
+  dialog.returnValue = 'restore'; dialog.close(); h.flushDialogEvents();
   await settle();
   expect(h.element('deTitle').value).toBe(payload.de.title);
   expect(routeReads(h)).toEqual([]);

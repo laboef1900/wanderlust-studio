@@ -6,6 +6,26 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.28.0 — About portraits, draft recovery, and editor AI improvements**
+(linux/amd64 and linux/arm64, `ghcr.io/laboef1900/wanderlust-studio:0.28.0`).
+Includes the dependency and CI updates from `v0.27.1`, whose tag did not produce a package
+or GitHub Release. This release supplies the missing native binding notices.
+
+- **About pages** (#654): Pick a Media Library portrait and alt text independently for each
+  language. The compass remains where no portrait is set. The migrated text and photo
+  are not applied automatically.
+- **Home map** (#656): Selected pins display their story titles above the other pins.
+- **Draft saves and recovery** (#663): The editor confirms completed saves and only offers
+  recoverable edits that differ from the saved draft.
+- **Editor AI** (#664): Article translation shows progress; story-review follow-up questions
+  stay separate from facts intended for the article.
+- **Upgrade:** Set `IMAGE_TAG=0.28.0` once published. No Compose, `.env`, or dump-format
+  change (writer v15). Use **Rebuild site now** to pick up public rendering changes.
+  Capture a write-frozen backup using the
+  [recovery runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery). Prefer
+  roll-forward; the [About portrait rollback](claude/project-status.md#project-status-and-remaining-phases)
+  describes how to remove the optional identity field before starting an older reader.
+
 **v0.27.1 — dependency and CI maintenance** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.27.1`). Updates both npm dependency trees
 (#642, #648), upgrades Preact and the uploader TypeScript toolchain (#646, #644),

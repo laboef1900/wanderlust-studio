@@ -540,6 +540,14 @@ Identity lives in Postgres with content; operational settings remain in `setting
   restores. Names/localized text use NFC, reject any `\p{C}` before trimming, then enforce field caps.
   Every retained DE/EN map is checked, including inactive values; unknown locale keys and malformed
   maps are refused. No missing locale is filled with another locale's text.
+- Each optional `aboutPortrait.<locale>` (#653) is a canonical variant base plus positive
+  intrinsic dimensions, required plain-text alt (1–300 normalized code points), and optional JPEG
+  format/focus. A changed portrait on the admin PUT must match the configured `PUBLIC_BASE_URL`
+  origin **and** base path with a safe media key. Neither variant URLs nor third-party hosts are
+  accepted. Unchanged stored entries may outlive a host change; restore validates shape without
+  binding the dump to its old host. The build revalidates and retargets images to the current
+  image origin before rendering. The picker offers ready items, but a save does not verify file
+  existence or dimensions. Deleting a referenced photo can break its portrait until replaced.
 - Social links are bounded (six), `https:` only, without credentials, whitespace/control
   characters, IP literals or loopback destinations. Labels are plain text. Rendered links use
   escaped text/attribute interpolation and `rel="noopener noreferrer"`, never raw HTML.
@@ -1194,6 +1202,17 @@ code would accept as a prompt but whose `altText` replies its parser rejects. Re
 rollback is deleting the `reviewPrompt` key from `settings.json` (pre-#630 code then uses its
 own default) or restoring a pre-upgrade copy of the file; the pre-#630 settings page has no
 reset button for that prompt.
+
+**Story review follow-up (#658, phase 1).** Ask is separate consent to send the active
+language's title, excerpt and Markdown, the completed review findings, the question and
+previous completed turns to the disclosed Story review destination. Answers and Additional
+notes are excluded. A fresh bound configuration/key pair is required for each request;
+changed disclosure requires another click. The browser requests plain text only, with one
+deadline, bounded input/history and response, no tools or retry. Studio neither requests web
+search nor verifies the reply; it refuses known implicit-search model IDs but cannot control
+processing behind a custom endpoint. A cancelled request may already have reached its provider.
+Questions and replies are temporary dialog text, never draft fields, links, or update inputs.
+Only facts the author enters separately are eligible for the existing update preview and Apply.
 
 **Practical-details article update (#630).** When a review lists missing practical details,
 the author may answer them (one optional textarea per item, plus optional Additional notes)

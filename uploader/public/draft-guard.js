@@ -20,22 +20,42 @@ window.DraftGuard = (function () {
     const prefix = () => owner ? 'swl:draft:u:' + owner + ':' + resource + ':' : null;
     function cancelTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
     function removeExact(record) {
-      if (record && localStorage.getItem(record.key) === record.raw) localStorage.removeItem(record.key);
+      if (!record || localStorage.getItem(record.key) !== record.raw) return false;
+      localStorage.removeItem(record.key);
+      return true;
     }
-    function stashNow() {
+    function stash(force) {
       if (!owner || !resource) return false;
       try {
+        const token = generation;
+        const payload = opts.collect(), recovery = opts.recovery?.() || null;
+        // Only a settled, ordinary lifecycle backup may disappear on a revert.
+        // Never retire an adopted copy, a pending attempt or another context.
+        let redundant = false;
+        if (!force && !adopted && (!own || own.replaceable)) {
+          try { redundant = opts.isRedundant?.(payload, recovery) === true; } catch (_) { /* back up instead */ }
+        }
+        if (redundant && token === generation) {
+          let retired = !own;
+          try { if (own) retired = removeExact(own); } catch (_) { /* write the destination instead */ }
+          if (retired) {
+            own = null; dirty = false; cancelTimer(); opts.onChange?.(false);
+            return true;
+          }
+        }
         const recordId = crypto.randomUUID();
         const key = prefix() + context + ':record:' + recordId;
         const raw = JSON.stringify({ version: 1, ownerUserId: owner, resource, context, recordId, generation,
-          savedAt: new Date().toISOString(), payload: opts.collect(), recovery: opts.recovery?.() || null });
+          savedAt: new Date().toISOString(), payload, recovery });
         localStorage.setItem(key, raw); // Destination first; a quota failure never destroys recovery.
         const previous = own;
-        own = { key, raw, generation };
+        own = { key, raw, generation, replaceable: !force };
         removeExact(previous);
         return true;
       } catch (_) { return false; }
     }
+    // Explicit calls preserve evidence even when the editor equals its baseline.
+    function stashNow() { return stash(true); }
     function initialize(userId) {
       if (!uuid.test(userId) || (owner && owner !== userId)) return false;
       owner = userId;
@@ -43,14 +63,16 @@ window.DraftGuard = (function () {
     }
     function markDirty() {
       dirty = true; redirecting = false; generation += 1; cancelTimer();
-      timer = setTimeout(() => { timer = null; stashNow(); }, opts.debounceMs || 5000);
+      timer = setTimeout(() => { timer = null; stash(false); }, opts.debounceMs || 5000);
       opts.onChange?.(dirty);
     }
-    function markClean(token) {
+    function markClean(token, retainEvidence = false) {
       if (token !== undefined && token !== generation) return;
       dirty = false; cancelTimer();
-      try { removeExact(own); removeExact(adopted); } catch (_) { /* best effort */ }
-      own = null; adopted = null;
+      if (!retainEvidence) {
+        try { removeExact(own); removeExact(adopted); } catch (_) { /* best effort */ }
+        own = null; adopted = null;
+      }
       opts.onChange?.(dirty);
     }
     function parse(key, raw) {
@@ -62,9 +84,11 @@ window.DraftGuard = (function () {
         || typeof s.savedAt !== 'string' || !Number.isFinite(Date.parse(s.savedAt))
         || !s.payload || typeof s.payload !== 'object'
         || (s.recovery && s.recovery.expectedOwnerId !== owner)) return null;
-      return { ...s, key, raw };
+      const knownEnvelope = Object.keys(s).every(k => ['version', 'ownerUserId', 'resource', 'context',
+        'recordId', 'generation', 'savedAt', 'payload', 'recovery'].includes(k));
+      return { ...s, key, raw, knownEnvelope };
     }
-    function tryRestore() {
+    function tryRestore(skip) {
       if (!owner) return null;
       try {
         let best = null;
@@ -73,7 +97,10 @@ window.DraftGuard = (function () {
           if (!key?.startsWith(prefix())) continue;
           try {
             const s = parse(key, localStorage.getItem(key));
-            if (s && (!best || s.savedAt > best.savedAt)) best = s;
+            if (!s || best && Date.parse(s.savedAt) <= Date.parse(best.savedAt)) continue;
+            let excluded = false;
+            try { excluded = skip?.(s) === true; } catch (_) { /* uncertainty must still be offered */ }
+            if (!excluded) best = s;
           } catch (_) { /* corrupt records stay quarantined */ }
         }
         return best;
@@ -89,6 +116,22 @@ window.DraftGuard = (function () {
         dirty = true;
         return true;
       } catch (_) { return false; }
+    }
+    // Post-editor decisions never disarm the current form. A replaced record
+    // is not the one the author saw, even if its key still exists.
+    function decideRestore(stash, choice, openingGeneration) {
+      if (!owner || generation !== openingGeneration) return false;
+      try {
+        const current = parse(stash.key, localStorage.getItem(stash.key));
+        if (!current || current.raw !== stash.raw) return false;
+        if (choice === 'restore') return adopt(current);
+        if (choice === 'discard') return removeExact(current);
+        if (choice === 'keep') {
+          sessionStorage.setItem(current.key + ':dismissed', current.recordId);
+          return true;
+        }
+      } catch (_) { /* leave the copy available on the next load */ }
+      return false;
     }
     function dismissRestore(stash) {
       if (!owner) return;
@@ -219,18 +262,19 @@ window.DraftGuard = (function () {
     }
     window.addEventListener('beforeunload', (e) => {
       if (!dirty || redirecting) return;
-      stashNow(); e.preventDefault(); e.returnValue = '';
+      stash(false);
+      if (dirty) { e.preventDefault(); e.returnValue = ''; }
     });
-    window.addEventListener('pagehide', () => { if (dirty) stashNow(); });
+    window.addEventListener('pagehide', () => { if (dirty) stash(false); });
     // A phone can discard a backgrounded tab without ever firing pagehide; being
     // hidden is the last moment that reliably runs. Same stash, same key (#138)
     // and generation (#22) as the debounce: it only takes it early (#302).
     window.addEventListener('visibilitychange', () => {
-      if (dirty && typeof document !== 'undefined' && document.visibilityState === 'hidden') stashNow();
+      if (dirty && typeof document !== 'undefined' && document.visibilityState === 'hidden') stash(false);
     });
     return { initialize, ownerId: () => owner, markDirty, markClean, snapshot: () => generation,
       restoreGeneration: (value) => { generation = value; dirty = true; },
-      isDirty: () => dirty, stashNow, tryRestore, adopt, dismissRestore, wasDismissed,
+      isDirty: () => dirty, stashNow, tryRestore, adopt, decideRestore, dismissRestore, wasDismissed,
       setResource, freshContext, redirectToLogin, discard };
   }
   return { safeNextPath, createDraftGuard };
