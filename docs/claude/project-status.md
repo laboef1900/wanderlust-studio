@@ -4,6 +4,18 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Dependency fix (#668, 2026-12-01): `glob` lockfile remediation for GHSA-qxr8-q827-836c.**
+  `uploader/package-lock.json` resolved `glob@14.0.3` (runtime, transitive via
+  `@fastify/static@10.1.12`, range `^14.0.0`); the advisory covers `>=13.0.5 <=14.0.5`.
+  `npm update glob` moves `glob` 14.0.3 → 14.0.7, `minimatch` 11.0.4 → 11.0.10,
+  `brace-expansion` 5.0.12 → 5.1.2 and `@isaacs/nonrecursive-glob-match` 1.0.3 → 1.1.0 (no
+  `package.json` change, no override, `@fastify/static` unchanged); the third-party inventory
+  was regenerated. `npm ls glob --all` shows only `glob@14.0.7` under `@fastify/static`.
+  The `minimatch` move is required by `glob@>=14.0.6` (`^11.0.5`); alerts #15–#17 (#667) are
+  expected to be fixed as a side effect, but #667 is not closed here and must be verified
+  against its own gate. Dependabot alert #14 closure (AC3) can only be observed after merge to
+  `dev`; final-image notice inspection stays pending until release qualification.
+
 - **Editor AI (#662, #660, #658 phase 1):** Translate shows progress through validation.
   Story review separates model questions from verified facts. A reply never updates the
   manuscript; only a separate article update, preview and Apply can incorporate typed facts.
