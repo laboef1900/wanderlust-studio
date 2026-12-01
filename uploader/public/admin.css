@@ -2047,6 +2047,14 @@ dialog.story-review {
 .review-update-diff__line--removed { color: var(--status-warn-ink); background: var(--status-warn-bg); }
 .review-update-diff__line--context { color: var(--muted); }
 .review-update-preview__body { display: block; width: 100%; margin-top: 0.5rem; }
+.review-follow-up { border-top: 1px solid var(--line); padding-top: 1.25rem; overflow-wrap: anywhere; }
+.review-follow-up .review-answer__label { margin-top: 1rem; }
+.review-follow-up p { max-width: 75ch; line-height: 1.5; }
+.review-follow-up .review-update__status { font-size: 0.875rem; }
+.review-turn { margin-top: 1rem; padding-block: 0.75rem; border-block-end: 1px solid var(--line); }
+.review-turn dt { color: var(--ink); font-size: 0.8125rem; font-weight: 600; }
+.review-turn dd { margin: 0.25rem 0 0; max-width: 75ch; white-space: pre-wrap; font-size: 0.875rem; }
+.review-turn dd + dt { margin-top: 0.75rem; }
 @keyframes review-fade-in { from { opacity: 0; transform: translateY(0.5rem); } to { opacity: 1; transform: translateY(0); } }
 @keyframes review-spin { to { transform: rotate(360deg); } }
 @media (max-width: 32rem) {
@@ -5332,6 +5340,8 @@ dialog.article-translation {
 .article-translation__body #translationReplaceRow { align-items: flex-start; gap: 0.75rem; margin-top: 1.25rem; }
 .article-translation__body #translationReplaceRow input { flex: none; margin-top: 0.25rem; }
 .article-translation__footer { border-top: 1px solid var(--line); background: var(--canvas); justify-content: flex-end; }
+#translationStatus { flex: 1 1 18rem; margin: 0; font-size: 0.875rem; }
+#translationRun .review-spinner { border-color: currentColor; border-right-color: transparent; }
 .article-translation button { min-height: var(--control-h); white-space: normal; }
 @media (max-width: 32rem) {
   dialog.article-translation { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); }

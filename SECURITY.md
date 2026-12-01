@@ -1203,6 +1203,17 @@ rollback is deleting the `reviewPrompt` key from `settings.json` (pre-#630 code 
 own default) or restoring a pre-upgrade copy of the file; the pre-#630 settings page has no
 reset button for that prompt.
 
+**Story review follow-up (#658, phase 1).** Ask is separate consent to send the active
+language's title, excerpt and Markdown, the completed review findings, the question and
+previous completed turns to the disclosed Story review destination. Answers and Additional
+notes are excluded. A fresh bound configuration/key pair is required for each request;
+changed disclosure requires another click. The browser requests plain text only, with one
+deadline, bounded input/history and response, no tools or retry. Studio neither requests web
+search nor verifies the reply; it refuses known implicit-search model IDs but cannot control
+processing behind a custom endpoint. A cancelled request may already have reached its provider.
+Questions and replies are temporary dialog text, never draft fields, links, or update inputs.
+Only facts the author enters separately are eligible for the existing update preview and Apply.
+
 **Practical-details article update (#630).** When a review lists missing practical details,
 the author may answer them (one optional textarea per item, plus optional Additional notes)
 and click **Update article with AI**. That click is a separate consent: the dialog discloses
