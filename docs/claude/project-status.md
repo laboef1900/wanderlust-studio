@@ -7,8 +7,9 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 - **Resolved dependencies (issue #667, 2026-12-01):** The uploader lock resolves
   `minimatch` from 11.0.4 to 11.0.10 (via the existing `glob@14.0.3` range `^11.0.2`; its
   dependency `@isaacs/nonrecursive-glob-match` moves 1.0.3 → 1.1.0). 11.0.10 is the only
-  release outside the ranges of GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4
-  and GHSA-3924-r96c-gp9w. Dependabot alerts #15–#17 are expected to close after this merges to
+  published release satisfying `^11.0.2` outside the ranges of GHSA-cf2h-pxjq-68xw,
+  GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w. Dependabot alerts
+  #15–#17 are expected to close after this merges to
   `dev` and GitHub re-evaluates; GHSA-3924-r96c-gp9w is additionally fixed. The `glob`
   advisory (alert #14) is tracked separately in issue #668 and is not addressed here. No
   `package.json`, application code, route, schema or data change; the third-party inventory was
