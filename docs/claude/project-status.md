@@ -4,6 +4,16 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Dependency fix (#668, 2026-12-01): `glob` lockfile remediation for GHSA-qxr8-q827-836c.**
+  `uploader/package-lock.json` resolved `glob@14.0.3` (runtime, transitive via
+  `@fastify/static@10.1.12`, range `^14.0.0`); the advisory covers `>=13.0.5 <=14.0.5`.
+  `npm update glob` moves `glob` 14.0.3 → 14.0.7 and `brace-expansion` 5.0.12 → 5.1.2
+  (`minimatch` 11.0.10 from #667 already satisfies glob's `^11.0.5`); no `package.json`
+  change, no override, `@fastify/static` unchanged; the third-party inventory was regenerated.
+  `npm ls glob --all` shows only `glob@14.0.7` under `@fastify/static`. Dependabot alert #14
+  closure can only be observed after merge to `dev`; final-image notice inspection stays
+  pending until release qualification. **Rollback:** revert the PR.
+
 - **Resolved dependencies (issue #667, 2026-12-01):** The uploader lock resolves
   `minimatch` from 11.0.4 to 11.0.10 (via the existing `glob@14.0.3` range `^11.0.2`; its
   dependency `@isaacs/nonrecursive-glob-match` moves 1.0.3 → 1.1.0). 11.0.10 is the only
