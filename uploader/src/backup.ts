@@ -6,7 +6,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { Pack } from 'tar';
+import { create } from 'tar';
 import type { BackupSchedule } from './settings.js';
 import { POST_SNAPSHOT_SQL, type DbClient, type DbPool } from './db.js';
 import { diskSpace, formatBytes, UPLOAD_HEADROOM_BYTES, type DiskSpace } from './disk.js';
@@ -590,22 +590,17 @@ export async function archiveImages(
   process.on('exit', discard);
   try {
     signal?.throwIfAborted();
-    const pack = new Pack({ cwd: storageDir, portable: true, strict: true });
+    // Lazy: tar 8 reads the files only when the pipeline pulls bytes.
+    const archive = create({ cwd: storageDir, portable: true, strict: true }, fresh);
     const destination = createWriteStream(tmp);
     // A tar pack error can precede the destination's asynchronous open. Neither
     // that error nor finish proves the file descriptor is closed (#430).
     const closed = Promise.withResolvers<void>();
     destination.once('close', closed.resolve);
-    const copying = pipeline(pack, destination);
     try {
-      for (const file of fresh) pack.add(file);
-      pack.end();
-      await copying;
-    } catch (error) {
-      pack.destroy();
-      destination.destroy();
-      await copying.catch(() => {});
-      throw error;
+      // On either side's failure the pipeline cancels the archive stream, which
+      // closes tar's open source files, and destroys the destination.
+      await pipeline(archive, destination);
     } finally {
       // Node's WriteStream destruction waits for pending open/write callbacks
       // and close. Cleanup and ownership release must wait for it as well.

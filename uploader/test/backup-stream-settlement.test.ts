@@ -10,7 +10,7 @@ import type * as DiskModule from '../src/disk.js';
 import { archiveImages, createDbBackup, readState, type Connectable } from '../src/backup.js';
 import { identityDumpRow } from './site-identity-fixture.js';
 
-// Only I/O scheduling/faults are substituted: real Pack, WriteStream, files and extraction.
+// Only I/O scheduling/faults are substituted: real tar archive stream, WriteStream, files and extraction.
 const hooks = vi.hoisted(() => ({
   destination: undefined as ((path: FsModule.PathLike, fs: typeof FsModule) => FsModule.WriteStream) | undefined,
   beforeTar: undefined as (() => Promise<void>) | undefined,
@@ -22,12 +22,24 @@ vi.mock('node:fs', async (original) => {
 });
 vi.mock('tar', async (original) => {
   const tar = await original<typeof TarModule>();
-  return { ...tar, Pack: class extends tar.Pack {
-    constructor(options: ConstructorParameters<typeof tar.Pack>[0]) {
-      super(options);
-      this.on('error', (error) => hooks.packError?.(error));
-    }
-  } };
+  // Relays the real archive stream, reporting its error the moment it happens.
+  const create = (options: { cwd: string; portable: boolean; strict: boolean }, files: string[]) => {
+    const reader = tar.create(options, files).getReader();
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) controller.close();
+          else controller.enqueue(value);
+        } catch (error) {
+          hooks.packError?.(error);
+          throw error;
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    });
+  };
+  return { ...tar, create };
 });
 vi.mock('../src/disk.js', async (original) => ({
   ...await original<typeof DiskModule>(),
