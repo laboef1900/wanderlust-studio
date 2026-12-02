@@ -7,14 +7,23 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 - **Dependency fix (#668, 2026-12-01): `glob` lockfile remediation for GHSA-qxr8-q827-836c.**
   `uploader/package-lock.json` resolved `glob@14.0.3` (runtime, transitive via
   `@fastify/static@10.1.12`, range `^14.0.0`); the advisory covers `>=13.0.5 <=14.0.5`.
-  `npm update glob` moves `glob` 14.0.3 → 14.0.7, `minimatch` 11.0.4 → 11.0.10,
-  `brace-expansion` 5.0.12 → 5.1.2 and `@isaacs/nonrecursive-glob-match` 1.0.3 → 1.1.0 (no
-  `package.json` change, no override, `@fastify/static` unchanged); the third-party inventory
-  was regenerated. `npm ls glob --all` shows only `glob@14.0.7` under `@fastify/static`.
-  The `minimatch` move is required by `glob@>=14.0.6` (`^11.0.5`); alerts #15–#17 (#667) are
-  expected to be fixed as a side effect, but #667 is not closed here and must be verified
-  against its own gate. Dependabot alert #14 closure (AC3) can only be observed after merge to
-  `dev`; final-image notice inspection stays pending until release qualification.
+  `npm update glob` moves `glob` 14.0.3 → 14.0.7 and `brace-expansion` 5.0.12 → 5.1.2
+  (`minimatch` 11.0.10 from #667 already satisfies glob's `^11.0.5`); no `package.json`
+  change, no override, `@fastify/static` unchanged; the third-party inventory was regenerated.
+  `npm ls glob --all` shows only `glob@14.0.7` under `@fastify/static`. Dependabot alert #14
+  closure can only be observed after merge to `dev`; final-image notice inspection stays
+  pending until release qualification. **Rollback:** revert the PR.
+
+- **Resolved dependencies (issue #667, 2026-12-01):** The uploader lock resolves
+  `minimatch` from 11.0.4 to 11.0.10 (via the existing `glob@14.0.3` range `^11.0.2`; its
+  dependency `@isaacs/nonrecursive-glob-match` moves 1.0.3 → 1.1.0). 11.0.10 is the only
+  published release satisfying `^11.0.2` outside the ranges of GHSA-cf2h-pxjq-68xw,
+  GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w. Dependabot alerts
+  #15–#17 are expected to close after this merges to
+  `dev` and GitHub re-evaluates; GHSA-3924-r96c-gp9w is additionally fixed. The `glob`
+  advisory (alert #14) is tracked separately in issue #668 and is not addressed here. No
+  `package.json`, application code, route, schema or data change; the third-party inventory was
+  regenerated. **Rollback:** revert the PR.
 
 - **Editor AI (#662, #660, #658 phase 1):** Translate shows progress through validation.
   Story review separates model questions from verified facts. A reply never updates the
