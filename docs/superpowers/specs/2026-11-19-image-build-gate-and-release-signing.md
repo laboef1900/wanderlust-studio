@@ -37,6 +37,11 @@ New `ci.yml` job `image · docker build`, `ubuntu-latest`, 45-minute timeout, `c
 - Runs for pushes to `dev`/`main`, manual dispatches, and PRs whose head repository is this
   repository. Fork heads are excluded because they cannot read `DHI_TOKEN`; a skipped job reports
   "Skipped", never a false green.
+- Dependabot PRs are same-repository heads, but GitHub gives a Dependabot-triggered run only the
+  **Dependabot** secrets store. `DHI_TOKEN` must therefore also exist there
+  (`gh secret set DHI_TOKEN --app dependabot`); `DHI_USERNAME` is a repository variable and is
+  available to both. Without it the login step fails with an explicit error rather than skipping,
+  so a dependency bump never passes the gate unbuilt.
 - A `scope` step decides whether the image inputs changed, comparing `github.event.before` (push)
   or `pull_request.base.sha` (PR) against the head commit. When the base is unknown — zero SHA,
   unreachable commit, shallow history — it builds. **Fail-safe rule: unknown base means build.**

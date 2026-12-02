@@ -466,8 +466,12 @@ jobs:
         env:
           DHI_USERNAME: ${{ vars.DHI_USERNAME }}
           DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+        # Dependabot-triggered runs read Dependabot secrets only, never Actions secrets.
         run: |
-          test -n "$DHI_USERNAME" && test -n "$DHI_TOKEN"
+          if [ -z "$DHI_USERNAME" ] || [ -z "$DHI_TOKEN" ]; then
+            echo '::error::DHI credentials are missing. Dependabot PRs need DHI_TOKEN as a Dependabot secret: gh secret set DHI_TOKEN --app dependabot'
+            exit 1
+          fi
           printf '%s' "$DHI_TOKEN" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin
       # No --push and no --load: the image lives only in the builder cache, which
       # still executes every stage and therefore every named COPY. A cold build
