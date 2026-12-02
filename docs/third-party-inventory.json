@@ -20,9 +20,9 @@
     },
     "uploader": {
       "path": "uploader/package-lock.json",
-      "sha256": "ed469ecc373af44fa767b09e330a3dc28deaf925f5ea94def4c2ed2001c12169",
+      "sha256": "d98266174c30d3e465a8f22aa434f2c9a7e321c7d8fb343c80f26710ca3106ed",
       "lockfileVersion": 3,
-      "entries": 390
+      "entries": 386
     }
   },
   "packages": [
@@ -8724,21 +8724,6 @@
     },
     {
       "tree": "uploader",
-      "path": "node_modules/@isaacs/fs-minipass",
-      "name": "@isaacs/fs-minipass",
-      "version": "4.0.1",
-      "license": "ISC",
-      "resolved": "https://registry.npmjs.org/@isaacs/fs-minipass/-/fs-minipass-4.0.1.tgz",
-      "integrity": "sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==",
-      "dev": false,
-      "optional": false,
-      "obligationIds": [
-        "ISC"
-      ],
-      "obligationStatus": "summary-only; distribution-evidence-required"
-    },
-    {
-      "tree": "uploader",
       "path": "node_modules/@isaacs/nonrecursive-glob-match",
       "name": "@isaacs/nonrecursive-glob-match",
       "version": "1.1.0",
@@ -10555,21 +10540,6 @@
     },
     {
       "tree": "uploader",
-      "path": "node_modules/chownr",
-      "name": "chownr",
-      "version": "3.0.0",
-      "license": "BlueOak-1.0.0",
-      "resolved": "https://registry.npmjs.org/chownr/-/chownr-3.0.0.tgz",
-      "integrity": "sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==",
-      "dev": false,
-      "optional": false,
-      "obligationIds": [
-        "BlueOak-1.0.0"
-      ],
-      "obligationStatus": "summary-only; distribution-evidence-required"
-    },
-    {
-      "tree": "uploader",
       "path": "node_modules/codemirror",
       "name": "codemirror",
       "version": "5.65.21",
@@ -11951,21 +11921,6 @@
     },
     {
       "tree": "uploader",
-      "path": "node_modules/minizlib",
-      "name": "minizlib",
-      "version": "3.1.0",
-      "license": "MIT",
-      "resolved": "https://registry.npmjs.org/minizlib/-/minizlib-3.1.0.tgz",
-      "integrity": "sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==",
-      "dev": false,
-      "optional": false,
-      "obligationIds": [
-        "MIT"
-      ],
-      "obligationStatus": "summary-only; distribution-evidence-required"
-    },
-    {
-      "tree": "uploader",
       "path": "node_modules/murmurhash-js",
       "name": "murmurhash-js",
       "version": "1.0.0",
@@ -13003,10 +12958,10 @@
       "tree": "uploader",
       "path": "node_modules/tar",
       "name": "tar",
-      "version": "7.5.23",
+      "version": "8.0.2",
       "license": "BlueOak-1.0.0",
-      "resolved": "https://registry.npmjs.org/tar/-/tar-7.5.23.tgz",
-      "integrity": "sha512-lkukzdoGngZHJZXxW4S/E4Fp9ghTDlyZXrQGRNoJ/LXvDKcXUTq2sg5yQe74po7Voea6n/IN09+wE/QvJMiifA==",
+      "resolved": "https://registry.npmjs.org/tar/-/tar-8.0.2.tgz",
+      "integrity": "sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==",
       "dev": false,
       "optional": false,
       "obligationIds": [
@@ -13356,21 +13311,6 @@
       "optional": false,
       "obligationIds": [
         "MIT"
-      ],
-      "obligationStatus": "summary-only; distribution-evidence-required"
-    },
-    {
-      "tree": "uploader",
-      "path": "node_modules/yallist",
-      "name": "yallist",
-      "version": "5.0.0",
-      "license": "BlueOak-1.0.0",
-      "resolved": "https://registry.npmjs.org/yallist/-/yallist-5.0.0.tgz",
-      "integrity": "sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==",
-      "dev": false,
-      "optional": false,
-      "obligationIds": [
-        "BlueOak-1.0.0"
       ],
       "obligationStatus": "summary-only; distribution-evidence-required"
     },
