@@ -23,7 +23,10 @@ This rehearsal adds isolation and whole-blog acceptance, not another restore mec
 ## Qualify the tar writer upgrade (#672)
 
 Use Node 26 and a private, disposable PostgreSQL 18 database with no other users or
-application processes. Export its URL as `TEST_DATABASE_URL` without logging credentials.
+application processes. In a shell with no `PG*` environment variables, export its complete
+`TEST_DATABASE_URL` with explicit user, password, host, port and database (no query or
+fragment). Do not log it. Parent fixture pools and child processes must use the same target
+without consulting shell credentials, SSL settings or session options.
 From the candidate repository root, prepare a **trusted** local checkout of the historical
 writer. The test executes its application code; never point it at an untrusted source.
 

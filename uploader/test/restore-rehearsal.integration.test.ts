@@ -27,6 +27,7 @@ import { APP_SESSION_PREFIX } from '../src/storage-owner.js';
 import { pgUserStore } from '../src/users.js';
 import type { PrivateGeometry } from '../public/gpx-geometry.js';
 import { publishTokens } from './publish-tokens.js';
+import { rehearsalDatabaseUrl } from './rehearsal-database.js';
 import { runCli } from './run-cli.js';
 
 /**
@@ -60,9 +61,8 @@ import { runCli } from './run-cli.js';
  * gpx-main-boot this suite relies on the serial integration project.
  */
 
-const url = process.env.TEST_DATABASE_URL;
+const url = rehearsalDatabaseUrl(process.env);
 const writer = process.env.REHEARSAL_WRITER;
-if (writer !== undefined && !url) throw new Error('Explicit REHEARSAL_WRITER requires a disposable TEST_DATABASE_URL');
 const maybe = url ? describe : describe.skip;
 const uploaderDir = fileURLToPath(new URL('..', import.meta.url));
 const historicalRevision = '12f3dfae24fc2d974e33c1e893dd287686e09578';
