@@ -1,10 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -26,6 +26,8 @@ import { APP_SESSION_PREFIX } from '../src/storage-owner.js';
 import { pgUserStore } from '../src/users.js';
 import type { PrivateGeometry } from '../public/gpx-geometry.js';
 import { publishTokens } from './publish-tokens.js';
+import { rehearsalDatabaseUrl } from './rehearsal-database.js';
+import { assertVisibleIndex, verifyTar } from './rehearsal-provenance.js';
 import { runCli } from './run-cli.js';
 
 /**
@@ -59,9 +61,28 @@ import { runCli } from './run-cli.js';
  * gpx-main-boot this suite relies on the serial integration project.
  */
 
-const url = process.env.TEST_DATABASE_URL;
+const url = rehearsalDatabaseUrl(process.env);
+const writer = process.env.REHEARSAL_WRITER;
 const maybe = url ? describe : describe.skip;
 const uploaderDir = fileURLToPath(new URL('..', import.meta.url));
+const historicalRevision = '12f3dfae24fc2d974e33c1e893dd287686e09578';
+
+async function selectWriter(): Promise<string> {
+  await verifyTar(uploaderDir, false);
+  if (writer === undefined || writer === 'candidate') return uploaderDir;
+  if (!isAbsolute(writer)) throw new Error('REHEARSAL_WRITER must be candidate or an absolute trusted historical uploader path');
+  const dir = await realpath(writer);
+  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH },
+  }).trim();
+  if (git('rev-parse', '--show-prefix') !== 'uploader/' || git('rev-parse', 'HEAD') !== historicalRevision
+      || git('status', '--porcelain', '--untracked-files=all') !== '') {
+    throw new Error(`Expected clean historical uploader at ${historicalRevision}`);
+  }
+  assertVisibleIndex(dir);
+  await verifyTar(dir, true);
+  return dir;
+}
 
 // The rehearsal keeps production's image origin: gallery URLs are allow-listed
 // by origin equality, so a different PUBLIC_BASE_URL would silently drop them.
@@ -168,26 +189,25 @@ maybe('restore rehearsal: app backup → fresh database → restore CLI → prod
 
   /** The /data layout both the app and the restore CLI derive their paths from. */
   const dataEnv = (root: string): NodeJS.ProcessEnv => ({
+    PATH: dirname(process.execPath), HOME: root, TMPDIR: root,
     STORAGE_DIR: join(root, 'images'), SETTINGS_PATH: join(root, 'settings.json'), BACKUP_DIR: join(root, 'backup'),
   });
 
   function cliEnv(): NodeJS.ProcessEnv {
     // Restore needs no master key: prove it by never handing the CLI one.
-    const { ENCRYPTION_KEY: _withheld, ...inherited } = process.env;
-    return { ...inherited, ...dataEnv(rehearsalRoot), DATABASE_URL: rehearsalUrl, PGOPTIONS: '' };
+    return { ...dataEnv(rehearsalRoot), DATABASE_URL: rehearsalUrl };
   }
 
-  async function bootApp(root: string, databaseUrl: string, key: string | undefined): Promise<RunningApp> {
+  async function bootApp(root: string, databaseUrl: string, key: string | undefined, cwd = uploaderDir): Promise<RunningApp> {
     const port = await freePort();
-    const { ENCRYPTION_KEY: _inherited, TRUSTED_PROXY: _proxyInherited, ...inherited } = process.env;
     const env: NodeJS.ProcessEnv = {
-      ...inherited, ...dataEnv(root), DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port),
+      ...dataEnv(root), DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port),
       PUBLIC_BASE_URL: IMAGE_BASE, IMG_HOST, SITE_DIR: join(root, 'site'),
-      SITE_APP_DIR: join(root, 'deliberately-unavailable-site-app'), MAP_DIR: join(root, 'map'), PGOPTIONS: '',
+      SITE_APP_DIR: join(root, 'deliberately-unavailable-site-app'), MAP_DIR: join(root, 'map'),
     };
     if (key !== undefined) env.ENCRYPTION_KEY = key;
-    const child = spawn(process.execPath, ['--import', 'tsx', join(uploaderDir, 'src', 'main.ts')], {
-      cwd: uploaderDir, env, stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
+      cwd, env, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = '';
     child.stdout!.on('data', (bytes: Buffer) => { log += bytes.toString(); });
@@ -232,6 +252,7 @@ maybe('restore rehearsal: app backup → fresh database → restore CLI → prod
   }
 
   beforeAll(async () => {
+    const writerDir = await selectWriter();
     observer = new pg.Pool({ connectionString: url });
     await observer.query(`CREATE SCHEMA ${productionSchema}`);
     await observer.query(`CREATE SCHEMA ${rehearsalSchema}`);
@@ -322,7 +343,7 @@ maybe('restore rehearsal: app backup → fresh database → restore CLI → prod
     }));
 
     // ── The recovery set: taken by the running app, exactly like "Back up now" ──
-    const production = await bootApp(productionRoot, productionUrl, encryptionKey);
+    const production = await bootApp(productionRoot, productionUrl, encryptionKey, writerDir);
     const cookie = await login(production, ADMIN);
     const backup = await fetch(`${production.base}/backups`, { method: 'POST', headers: { cookie, origin: production.base } });
     expect(backup.status, production.log()).toBe(200);
@@ -455,7 +476,11 @@ maybe('restore rehearsal: app backup → fresh database → restore CLI → prod
     // The image host serves the untarred variants byte-for-byte; the original stays private.
     for (const file of storedFiles) {
       const served = await fromImageHost(restored.port, `/${file}`);
-      if (file.includes('-orig.')) { expect(served.status, file).toBe(404); continue; }
+      if (file.includes('-orig.')) {
+        expect(served.status, file).toBe(404);
+        expect((await readFile(join(imagesDir, file))).equals(await readFile(join(productionRoot, 'images', file))), file).toBe(true);
+        continue;
+      }
       expect(served.status, file).toBe(200);
       expect(served.body.equals(await readFile(join(productionRoot, 'images', file)))).toBe(true);
     }
