@@ -20,7 +20,7 @@
     },
     "uploader": {
       "path": "uploader/package-lock.json",
-      "sha256": "d98266174c30d3e465a8f22aa434f2c9a7e321c7d8fb343c80f26710ca3106ed",
+      "sha256": "64002487b0a214d8ba369aa878546099a7ea6c003394b96a9e91f58f9a1186ad",
       "lockfileVersion": 3,
       "entries": 386
     }
@@ -8271,10 +8271,10 @@
       "tree": "uploader",
       "path": "node_modules/@fastify/static",
       "name": "@fastify/static",
-      "version": "10.1.12",
+      "version": "11.0.0",
       "license": "MIT",
-      "resolved": "https://registry.npmjs.org/@fastify/static/-/static-10.1.12.tgz",
-      "integrity": "sha512-D0pmf8OgurIsKiIjxC8ZJP/bCYnUSAiU6PS/se/6Me63UoliAu8FqrzDRX8FdgJMqFMXy45ISlfUZ1Gi6AJnqA==",
+      "resolved": "https://registry.npmjs.org/@fastify/static/-/static-11.0.0.tgz",
+      "integrity": "sha512-QCa8K1wesN35bBXnI0zmXJWjUoisrTtiaXJpbGBUjWH6vATzQ9B0Z4GVjmoF08N7CtLHAOvUWzpUqxrFIJBuMQ==",
       "dev": false,
       "optional": false,
       "obligationIds": [
