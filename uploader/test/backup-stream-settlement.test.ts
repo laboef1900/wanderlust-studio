@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setImmediate } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import { identityDumpRow } from './site-identity-fixture.js';
 const hooks = vi.hoisted(() => ({
   destination: undefined as ((path: FsModule.PathLike, fs: typeof FsModule) => FsModule.WriteStream) | undefined,
   beforeTar: undefined as (() => Promise<void>) | undefined,
+  sourceOpened: undefined as ((path: string, handle: FileHandle) => void) | undefined,
   packError: undefined as ((error: unknown) => void) | undefined,
 }));
 vi.mock('node:fs', async (original) => {
@@ -24,7 +25,17 @@ vi.mock('tar', async (original) => {
   const tar = await original<typeof TarModule>();
   // Relays the real archive stream, reporting its error the moment it happens.
   const create = (options: { cwd: string; portable: boolean; strict: boolean }, files: string[]) => {
-    const reader = tar.create(options, files).getReader();
+    const observe = hooks.sourceOpened;
+    const stream = tar.create(observe ? {
+      ...options, maxReadSize: 4096,
+      fs: { lstat, stat, readdir, readlink, async open(path, flags, mode) {
+        const handle = await open(path, flags, mode);
+        observe(path, handle);
+        return handle;
+      } },
+    } : options, files);
+    if (!hooks.packError) return stream;
+    const reader = stream.getReader();
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
@@ -74,6 +85,7 @@ beforeEach(async () => {
 afterEach(async () => {
   hooks.destination = undefined;
   hooks.beforeTar = undefined;
+  hooks.sourceOpened = undefined;
   hooks.packError = undefined;
   await rm(root, { recursive: true, force: true });
 });
@@ -164,6 +176,31 @@ describe('image archive writer settlement (#430)', () => {
     await assertNoTemps();
     hooks.destination = undefined;
     await assertExtracts((await archiveImages(storage, backups, 0)).name!);
+  });
+
+  it('closes the active source handle before a destination write failure settles', async () => {
+    const sourcePath = join(storage, 'seed-orig.jpeg');
+    await writeFile(sourcePath, Buffer.alloc(1024 * 1024, 0xa5));
+    const sourceId = await stat(sourcePath);
+    let source: FileHandle | undefined;
+    let openAtFault = false;
+    hooks.sourceOpened = (_path, handle) => { source = handle; };
+    const failure = new Error('destination write failed while reading source');
+    hooks.destination = (path, fs) => fs.createWriteStream(path, { fs: {
+      open: fs.open, close: fs.close,
+      write(_fd, buffer, _offset, _length, _position, callback) {
+        if (source && source.fd >= 0) {
+          const active = fs.fstatSync(source.fd);
+          openAtFault = active.dev === sourceId.dev && active.ino === sourceId.ino;
+        }
+        callback(failure, 0, buffer);
+      },
+    } });
+    await expect(archiveImages(storage, backups, 0)).rejects.toBe(failure);
+    expect(openAtFault).toBe(true);
+    expect(source?.fd).toBe(-1);
+    await expect(source!.stat()).rejects.toMatchObject({ code: 'EBADF' });
+    await assertNoTemps();
   });
 
   it('keeps quiescence pending through an admitted write and close after lease cancellation, without activation or cutoff advancement', async () => {
