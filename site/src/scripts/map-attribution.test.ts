@@ -31,6 +31,13 @@ vi.mock('maplibre-gl', async (importOriginal) => {
   };
 });
 
+// MapLibre 6.20 caches DOM accessors via Object.getOwnPropertyDescriptor(Document.prototype, 'body').
+// Browsers own that getter on Document.prototype; happy-dom's per-window Document subclass inherits it.
+const documentBody = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Document.prototype), 'body');
+if (documentBody && !Object.getOwnPropertyDescriptor(Document.prototype, 'body')) {
+  Object.defineProperty(Document.prototype, 'body', documentBody);
+}
+
 // The map probes WebGL2 before constructing MapLibre (#364); happy-dom has none.
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
