@@ -28,6 +28,7 @@ From the candidate repository root, prepare a **trusted** local checkout of the 
 writer. The test executes its application code; never point it at an untrusted source.
 
 ```sh
+set -e
 git worktree add --detach ../restore-writer-672 12f3dfae24fc2d974e33c1e893dd287686e09578
 writer=$(cd ../restore-writer-672/uploader && pwd -P)
 for repo in "$writer/.." "$PWD"; do

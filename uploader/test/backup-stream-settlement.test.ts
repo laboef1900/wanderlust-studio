@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fstatSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -182,24 +183,59 @@ describe('image archive writer settlement (#430)', () => {
     const sourcePath = join(storage, 'seed-orig.jpeg');
     await writeFile(sourcePath, Buffer.alloc(1024 * 1024, 0xa5));
     const sourceId = await stat(sourcePath);
+    const closing = Promise.withResolvers<void>();
+    const allowClose = Promise.withResolvers<void>();
+    const destinationClosed = Promise.withResolvers<void>();
     let source: FileHandle | undefined;
-    let openAtFault = false;
-    hooks.sourceOpened = (_path, handle) => { source = handle; };
+    let fd = -1;
+    let sourceClosed = false;
+    hooks.sourceOpened = (_path, handle) => {
+      source = handle;
+      fd = handle.fd;
+      const close = handle.close.bind(handle);
+      vi.spyOn(handle, 'close').mockImplementation(async () => {
+        closing.resolve();
+        await allowClose.promise;
+        await close();
+        sourceClosed = true;
+      });
+    };
     const failure = new Error('destination write failed while reading source');
-    hooks.destination = (path, fs) => fs.createWriteStream(path, { fs: {
-      open: fs.open, close: fs.close,
-      write(_fd, buffer, _offset, _length, _position, callback) {
-        if (source && source.fd >= 0) {
-          const active = fs.fstatSync(source.fd);
-          openAtFault = active.dev === sourceId.dev && active.ino === sourceId.ino;
-        }
-        callback(failure, 0, buffer);
-      },
-    } });
-    await expect(archiveImages(storage, backups, 0)).rejects.toBe(failure);
-    expect(openAtFault).toBe(true);
-    expect(source?.fd).toBe(-1);
-    await expect(source!.stat()).rejects.toMatchObject({ code: 'EBADF' });
+    let openAtFault = false;
+    hooks.destination = (path, fs) => {
+      const stream = fs.createWriteStream(path, { fs: {
+        open: fs.open, close: fs.close,
+        write(_fd, buffer, _offset, _length, _position, callback) {
+          if (fd >= 0) {
+            const active = fstatSync(fd);
+            openAtFault = active.dev === sourceId.dev && active.ino === sourceId.ino;
+          }
+          callback(failure, 0, buffer);
+        },
+      } });
+      stream.once('close', destinationClosed.resolve);
+      return stream;
+    };
+    let settled = false;
+    const outcome = archiveImages(storage, backups, 0).then(
+      () => undefined, (error: unknown) => error,
+    ).then((error) => { settled = true; return { error, sourceClosed }; });
+    try {
+      await Promise.race([Promise.all([closing.promise, destinationClosed.promise]), outcome]);
+      await setImmediate();
+      expect(openAtFault).toBe(true);
+      expect(settled, 'archive settled while the real source close was gated').toBe(false);
+      expect(fstatSync(fd).ino).toBe(sourceId.ino);
+      allowClose.resolve();
+      const result = await outcome;
+      expect(result.error).toBe(failure);
+      expect(result.sourceClosed).toBe(true);
+      expect(() => fstatSync(fd)).toThrow(expect.objectContaining({ code: 'EBADF' }));
+    } finally {
+      allowClose.resolve();
+      await outcome;
+      if (source && !sourceClosed) await source.close();
+    }
     await assertNoTemps();
   });
 
