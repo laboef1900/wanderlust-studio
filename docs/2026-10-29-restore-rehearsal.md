@@ -20,6 +20,55 @@ Use the [offline restore contract](../ARCHITECTURE.md#database-dumps) and
 [exclusive-owner instructions](superpowers/specs/2026-10-27-issue-398-offline-restore-instructions.md).
 This rehearsal adds isolation and whole-blog acceptance, not another restore mechanism.
 
+## Qualify the tar writer upgrade (#672)
+
+Use Node 26 and a private, disposable PostgreSQL 18 database with no other users or
+application processes. In a shell with no `PG*` environment variables, export its complete
+`TEST_DATABASE_URL` with explicit user, password, host, port and database (no query or
+fragment). Do not log it. Parent fixture pools and child processes must use the same target
+without consulting shell credentials, SSL settings or session options.
+From the candidate repository root, prepare a **trusted** local checkout of the historical
+writer. The test executes its application code; never point it at an untrusted source.
+
+```sh
+set -e
+git worktree add --detach ../restore-writer-672 12f3dfae24fc2d974e33c1e893dd287686e09578
+writer=$(cd ../restore-writer-672/uploader && pwd -P)
+for repo in "$writer/.." "$PWD"; do
+  (cd "$repo/site" && npm ci) || exit 1
+  (cd "$repo/uploader" && npm ci && npm run build:native && npm ls tar --all) || exit 1
+done
+cd uploader
+REHEARSAL_WRITER="$writer" npm test -- test/restore-rehearsal.integration.test.ts
+REHEARSAL_WRITER=candidate npm test -- test/restore-rehearsal.integration.test.ts
+npm test -- test/backup-stream-settlement.test.ts
+```
+
+Record **one passed, zero skipped** for each journey separately, along with both Git
+revisions and installed tar versions. The explicit modes refuse a missing database URL;
+the historical path must resolve to the clean pinned uploader with its own tar 7.5.23.
+The preflight rejects assume-unchanged and skip-worktree entries anywhere in that checkout,
+and checks the local ESM tar resolved from each writer and the candidate extractor.
+Only the source app changes. Both journeys use the candidate CLI, extractor and target app.
+The original, served variants and authenticated private GPX must match the source bytes.
+The loopback bootstrap in this synthetic test is not the production fresh-target procedure.
+The [security boundaries](../SECURITY.md) remain in force: protect image originals,
+retain the dump with its named private route archive, escrow the master key separately,
+and restore offline with exclusive ownership. If either run fails, retain the last trusted
+set and withhold release; do not downgrade the fixed writer.
+
+At release qualification, check each exact platform image digest, not a mutable tag or
+the source lock alone. With `IMAGE` set to the trusted `repository@sha256:…` for that
+platform, run on the matching host:
+
+```sh
+docker run --rm --network none --read-only --entrypoint node -w /app/uploader "$IMAGE" \
+  -e 'const actual=require("tar/package.json").version; console.log(actual); if(actual!=="8.0.2") process.exit(1)'
+```
+
+Record the digest, platform, version and exit code. This starts no app, publishes no ports
+and mounts no owner data. A local rehearsal does not establish which image is deployed.
+
 ## Reusable isolated procedure
 
 ### 1. Prepare immutable input and an unmistakable target
