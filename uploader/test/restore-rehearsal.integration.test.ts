@@ -2,7 +2,6 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -28,6 +27,7 @@ import { pgUserStore } from '../src/users.js';
 import type { PrivateGeometry } from '../public/gpx-geometry.js';
 import { publishTokens } from './publish-tokens.js';
 import { rehearsalDatabaseUrl } from './rehearsal-database.js';
+import { assertVisibleIndex, verifyTar } from './rehearsal-provenance.js';
 import { runCli } from './run-cli.js';
 
 /**
@@ -67,33 +67,19 @@ const maybe = url ? describe : describe.skip;
 const uploaderDir = fileURLToPath(new URL('..', import.meta.url));
 const historicalRevision = '12f3dfae24fc2d974e33c1e893dd287686e09578';
 
-async function verifyTar(dir: string, historical: boolean): Promise<void> {
-  const local = createRequire(join(dir, 'src', 'backup.ts'));
-  const manifest = await realpath(local.resolve('tar/package.json'));
-  const expectedDir = join(await realpath(dir), 'node_modules', 'tar');
-  const entry = await realpath(local.resolve('tar'));
-  if (manifest !== join(expectedDir, 'package.json') || !entry.startsWith(`${expectedDir}/`)) {
-    throw new Error('Expected tar installed inside the selected uploader');
-  }
-  const locked = JSON.parse(await readFile(join(dir, 'package-lock.json'), 'utf8')).packages['node_modules/tar'].version;
-  const installed = JSON.parse(await readFile(manifest, 'utf8')).version;
-  if (installed !== locked || (historical ? installed !== '7.5.23' : !/^8\./.test(installed))) {
-    throw new Error('Installed tar does not match the required writer and its lock');
-  }
-}
-
 async function selectWriter(): Promise<string> {
   await verifyTar(uploaderDir, false);
   if (writer === undefined || writer === 'candidate') return uploaderDir;
   if (!isAbsolute(writer)) throw new Error('REHEARSAL_WRITER must be candidate or an absolute trusted historical uploader path');
   const dir = await realpath(writer);
-  const git = (...args: string[]) => execFileSync('git', args, {
+  const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', ...args], {
     cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH },
   }).trim();
   if (git('rev-parse', '--show-prefix') !== 'uploader/' || git('rev-parse', 'HEAD') !== historicalRevision
       || git('status', '--porcelain', '--untracked-files=all') !== '') {
     throw new Error(`Expected clean historical uploader at ${historicalRevision}`);
   }
+  assertVisibleIndex(dir);
   await verifyTar(dir, true);
   return dir;
 }

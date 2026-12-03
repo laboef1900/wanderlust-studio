@@ -47,6 +47,8 @@ npm test -- test/backup-stream-settlement.test.ts
 Record **one passed, zero skipped** for each journey separately, along with both Git
 revisions and installed tar versions. The explicit modes refuse a missing database URL;
 the historical path must resolve to the clean pinned uploader with its own tar 7.5.23.
+The preflight rejects assume-unchanged and skip-worktree entries anywhere in that checkout,
+and checks the local ESM tar resolved from each writer and the candidate extractor.
 Only the source app changes. Both journeys use the candidate CLI, extractor and target app.
 The original, served variants and authenticated private GPX must match the source bytes.
 The loopback bootstrap in this synthetic test is not the production fresh-target procedure.
