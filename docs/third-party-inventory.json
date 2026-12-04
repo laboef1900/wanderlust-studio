@@ -4,23 +4,23 @@
   "generator": "uploader/scripts/generate-third-party-inventory.mjs",
   "evidence": {
     "path": "docs/third-party-evidence.json",
-    "sha256": "94b3a0b8021821768e19bd984784d59ad0086e9165cb9ba4d6e4843282a28b05",
+    "sha256": "14f3a45a1da82552eeb26baae0b9ad278198133df4546c6ee23d4adfaa4b7304",
     "reviewedAt": "2026-10-27"
   },
   "imageEvidence": {
     "path": "docs/third-party-image-evidence.json",
-    "sha256": "631a9a137d3f8591dc3a896278cab27d9508a427fa0f5f9886d85408f39ac4ea"
+    "sha256": "7c66d54326cd98b18eabdfe819174eec34cd3311ca4c513aebf991f0d245a7ee"
   },
   "lockfiles": {
     "site": {
       "path": "site/package-lock.json",
-      "sha256": "8fc865c69292dc1f11c1f6d14cf945e76233796939f194be1297cff0a311d0aa",
+      "sha256": "3faf06088d8aab04b60f511f6ad28012664ac05cde33644083b2974a8b140e88",
       "lockfileVersion": 3,
       "entries": 499
     },
     "uploader": {
       "path": "uploader/package-lock.json",
-      "sha256": "210bd488545e91e02be19753fe2db692cde81e322e702343d60b66c9d2435372",
+      "sha256": "158d5bd6d28fa04fbd611bd689c9d04a607bf1ea6c7fc89567efb06d08fd4fe4",
       "lockfileVersion": 3,
       "entries": 381
     }
@@ -30,7 +30,7 @@
       "tree": "site",
       "path": "",
       "name": "site",
-      "version": "0.28.1",
+      "version": "0.28.2",
       "license": "AGPL-3.0-only",
       "resolved": null,
       "integrity": null,
@@ -7521,7 +7521,7 @@
       "tree": "uploader",
       "path": "",
       "name": "simonswanderlust-images",
-      "version": "0.28.1",
+      "version": "0.28.2",
       "license": "AGPL-3.0-only",
       "resolved": null,
       "integrity": null,
@@ -13493,11 +13493,11 @@
   "limitations": [
     "First-party roots now declare owner-approved AGPL-3.0-only. The approved image rename is a separate implementation; historical public artifacts remain untouched.",
     "Lockfile inventory includes optional platforms and dev entries, not only installed/distributed packages. Site devDependencies ship in final image because builds run at runtime.",
-    "Native source evidence now includes checksum-matched Satteri Cargo.lock archives (154), libvips 1.3.4 source/patch downloads (33) and librsvg crates (357), historical libvips 1.3.2 downloads (32) and crates (348), plus release-generated Rust standard-library notices matched to the compiler source identities read from both image platforms. Full texts and exact source directions supplement the package license labels. These are dependency supersets, not exact ELF linkage or reproduction claims.",
+    "Native source evidence now includes checksum-matched Satteri Cargo.lock archives (154), libvips 1.3.5 source/patch downloads (32) and librsvg crates (352), libvips 1.3.4 source/patch downloads (33) and librsvg crates (357), historical libvips 1.3.2 downloads (32) and crates (348), plus release-generated Rust standard-library notices matched to the compiler source identities read from both image platforms and from the locked 1.3.5 binaries. Full texts and exact source directions supplement the package license labels. These are dependency supersets, not exact ELF linkage or reproduction claims.",
     "Read-only inspection of exact public 0.17.1 amd64/arm64 and local #347 candidates is recorded in third-party-image-evidence.json. Published provenance resolves the base; signed runtime-base SBOM/source attestations verified with Docker Scout identify 20 components per platform and corresponding source-image digests. Source manifests are reachable. No inspected image was started or altered; uninspected historical releases remain unassessed.",
     "Downloaded public Satteri tarballs were inspected in memory and SHA-512 matched to locks. No package installation or dependency code execution. Evidence date is review date, not release certification.",
     "Artifact BASEMAP_BUILD/tileset metadata now connects 0.17.1 and #347 to Protomaps 4.15.2 and its documented Daylight input. Daylight's primary 2023-10-11 announcement identifies ESA WorldCover 2020 and remapping/denoising/smoothing/vectorization: https://daylightmap.org/2023/10/11/landcover.html. Credit year 2020 follows that source lineage, not the app release date; mutable future inputs must be reassessed.",
     "No application builds, tests, type checks, lint, formatter or runtime/browser smoke were performed.",
-    "Supplemental native summaries: sharp-libvips 1.3.2 SHA256 25ffcfa69e28b1913ced27ec778b90f24911a1bb3021253577e8b0af55db0d49 at git 4da6d14c0d59866adfb9d8cf52bcaa53846dc4f6; 1.3.4 SHA256 6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe at git ebb95f8add54eee8bed840e3fb587e4cbec857d7; Node 26.12.1 LICENSE SHA256 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c. Full component bundles and their source/hash inventories are now in third-party-image-evidence.json. Genuine missing notices and historical mutable-patch-byte uncertainty are explicitly retained; no copyright owners/years were fabricated."
+    "Supplemental native summaries: sharp-libvips 1.3.2 SHA256 25ffcfa69e28b1913ced27ec778b90f24911a1bb3021253577e8b0af55db0d49 at git 4da6d14c0d59866adfb9d8cf52bcaa53846dc4f6; 1.3.4 SHA256 6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe at git ebb95f8add54eee8bed840e3fb587e4cbec857d7; 1.3.5 SHA256 6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe at git 2f980c03e4bdb18da89c4761bfd9828d6b4dd158 (byte-identical to the 1.3.4 summary); Node 26.12.1 LICENSE SHA256 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c. Full component bundles and their source/hash inventories are now in third-party-image-evidence.json. Genuine missing notices and historical mutable-patch-byte uncertainty are explicitly retained; no copyright owners/years were fabricated."
   ]
 }

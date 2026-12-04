@@ -76,8 +76,9 @@ full notice /map/fonts/OFL.txt, source revision /map/GLYPHS_REVISION.
 Release inspection must cover native libraries (including sharp/libvips),
 base-image component notices/source and browser bundles, as well as already
 public images. New notices do not retroactively establish old-image compliance.
-The preserved Node 26.12.1 license and sharp-libvips 1.3.4 notice summary are
-version-specific supplements, not substitutes for a changed release's notices.
+The preserved Node 26.12.1 license and sharp-libvips 1.3.4 and 1.3.5 notice
+summaries are version-specific supplements, not substitutes for a changed
+release's notices.
 LGPL-covered libraries may be modified/replaced and reverse engineered for
 debugging those modifications as permitted by their licenses; the software
 grant imposes no restriction on those rights.
