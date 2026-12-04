@@ -6,6 +6,20 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.28.1 — security and dependency maintenance** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.28.1`).
+
+- **Security** (#670, #669): Resolves patched `glob` (GHSA-qxr8-q827-836c) and uploader
+  `minimatch` 11.0.10.
+- **Backups** (#671, #673, #674): The image archive writer moves to `tar` 8; backup
+  recovery is qualified across the upgrade.
+- **Dependencies** (#675, #676, #678): Refreshes CI action pins, both npm trees, and
+  `@fastify/static` 11.
+- **Upgrade:** Set `IMAGE_TAG=0.28.1` once published. No Compose, `.env`, schema, or
+  dump-format change (writer v15). No site rebuild required. Capture a write-frozen
+  backup using the [recovery runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery);
+  roll-forward only.
+
 **v0.28.0 — About portraits, draft recovery, and editor AI improvements**
 (linux/amd64 and linux/arm64, `ghcr.io/laboef1900/wanderlust-studio:0.28.0`).
 Includes the dependency and CI updates from `v0.27.1`, whose tag did not produce a package
