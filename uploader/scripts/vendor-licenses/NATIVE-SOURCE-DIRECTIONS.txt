@@ -1,6 +1,7 @@
 Native libraries and runtime-base source directions
-Reviewed 2026-10-27. These directions cover the exact versions named below, not
-uninspected historical images or a future build that resolves different inputs.
+Reviewed 2026-10-27; sharp-libvips 1.3.5 added 2026-12-04. These directions cover
+the exact versions named below, not uninspected historical images or a future
+build that resolves different inputs.
 The application imposes no restriction on modifying/replacing LGPL-covered
 libraries or reverse engineering for debugging those modifications.
 
@@ -16,7 +17,15 @@ https://github.com/parcel-bundler/lightningcss/tree/1d680fa14e9a089c92dc0929f869
 Their exact package notices, source archives, Cargo.lock directions and source
 identity basis are in final-lock-native-NOTICES.txt / third-party-evidence.json.
 Historical Satteri 0.9.4 notices below do not claim to cover every new binary.
-Libvips remains 1.3.4 in both final trees; final image/compiler checks are separate.
+Libvips was 1.3.4 in both final trees at that review; the current locks resolve
+1.3.5 (below). Final image/compiler checks are separate.
+
+sharp-libvips 1.3.5 (current locks in both trees, libvips 8.18.8):
+https://github.com/lovell/sharp-libvips/archive/2f980c03e4bdb18da89c4761bfd9828d6b4dd158.tar.gz
+https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158
+Its binaries embed Rust revision c82ce15637153c025d29abbaff6035a177361788
+(rustc 1.102.0-nightly, 2026-11-27):
+https://github.com/rust-lang/rust/tree/c82ce15637153c025d29abbaff6035a177361788
 
 sharp-libvips 1.3.4 (inspected #347 candidates, libvips 8.18.7):
 https://github.com/lovell/sharp-libvips/archive/ebb95f8add54eee8bed840e3fb587e4cbec857d7.tar.gz

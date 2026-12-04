@@ -522,12 +522,12 @@
   "limitations": [
     "First-party roots now declare owner-approved AGPL-3.0-only. The approved image rename is a separate implementation; historical public artifacts remain untouched.",
     "Lockfile inventory includes optional platforms and dev entries, not only installed/distributed packages. Site devDependencies ship in final image because builds run at runtime.",
-    "Native source evidence now includes checksum-matched Satteri Cargo.lock archives (154), libvips 1.3.4 source/patch downloads (33) and librsvg crates (357), historical libvips 1.3.2 downloads (32) and crates (348), plus release-generated Rust standard-library notices matched to the compiler source identities read from both image platforms. Full texts and exact source directions supplement the package license labels. These are dependency supersets, not exact ELF linkage or reproduction claims.",
+    "Native source evidence now includes checksum-matched Satteri Cargo.lock archives (154), libvips 1.3.5 source/patch downloads (32) and librsvg crates (352), libvips 1.3.4 source/patch downloads (33) and librsvg crates (357), historical libvips 1.3.2 downloads (32) and crates (348), plus release-generated Rust standard-library notices matched to the compiler source identities read from both image platforms and from the locked 1.3.5 binaries. Full texts and exact source directions supplement the package license labels. These are dependency supersets, not exact ELF linkage or reproduction claims.",
     "Read-only inspection of exact public 0.17.1 amd64/arm64 and local #347 candidates is recorded in third-party-image-evidence.json. Published provenance resolves the base; signed runtime-base SBOM/source attestations verified with Docker Scout identify 20 components per platform and corresponding source-image digests. Source manifests are reachable. No inspected image was started or altered; uninspected historical releases remain unassessed.",
     "Downloaded public Satteri tarballs were inspected in memory and SHA-512 matched to locks. No package installation or dependency code execution. Evidence date is review date, not release certification.",
     "Artifact BASEMAP_BUILD/tileset metadata now connects 0.17.1 and #347 to Protomaps 4.15.2 and its documented Daylight input. Daylight's primary 2023-10-11 announcement identifies ESA WorldCover 2020 and remapping/denoising/smoothing/vectorization: https://daylightmap.org/2023/10/11/landcover.html. Credit year 2020 follows that source lineage, not the app release date; mutable future inputs must be reassessed.",
     "No application builds, tests, type checks, lint, formatter or runtime/browser smoke were performed.",
-    "Supplemental native summaries: sharp-libvips 1.3.2 SHA256 25ffcfa69e28b1913ced27ec778b90f24911a1bb3021253577e8b0af55db0d49 at git 4da6d14c0d59866adfb9d8cf52bcaa53846dc4f6; 1.3.4 SHA256 6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe at git ebb95f8add54eee8bed840e3fb587e4cbec857d7; Node 26.12.1 LICENSE SHA256 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c. Full component bundles and their source/hash inventories are now in third-party-image-evidence.json. Genuine missing notices and historical mutable-patch-byte uncertainty are explicitly retained; no copyright owners/years were fabricated."
+    "Supplemental native summaries: sharp-libvips 1.3.2 SHA256 25ffcfa69e28b1913ced27ec778b90f24911a1bb3021253577e8b0af55db0d49 at git 4da6d14c0d59866adfb9d8cf52bcaa53846dc4f6; 1.3.4 SHA256 6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe at git ebb95f8add54eee8bed840e3fb587e4cbec857d7; 1.3.5 SHA256 6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe at git 2f980c03e4bdb18da89c4761bfd9828d6b4dd158 (byte-identical to the 1.3.4 summary); Node 26.12.1 LICENSE SHA256 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c. Full component bundles and their source/hash inventories are now in third-party-image-evidence.json. Genuine missing notices and historical mutable-patch-byte uncertainty are explicitly retained; no copyright owners/years were fabricated."
   ],
   "finalLockRefresh": {
     "reviewedAt": "2026-10-27",
@@ -1908,6 +1908,356 @@
           }
         ],
         "sourceTree": "https://github.com/protomaps/PMTiles/tree/3b10e67edb65c6b04549f74c0279cef8328d859c"
+      },
+      {
+        "name": "@img/sharp-libvips-darwin-arm64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-darwin-arm64",
+            "integrity": "sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-darwin-arm64",
+            "integrity": "sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-darwin-x64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-darwin-x64",
+            "integrity": "sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-darwin-x64",
+            "integrity": "sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linux-arm",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linux-arm",
+            "integrity": "sha512-rxz62CIW3nu8nVQtjNzLsxU3I590vF3KyD5WIlGAxkFRAF8SRgCxuwJDxMUDFoRXDohHFuBO9l3KNOBY4FfPzQ=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linux-arm",
+            "integrity": "sha512-rxz62CIW3nu8nVQtjNzLsxU3I590vF3KyD5WIlGAxkFRAF8SRgCxuwJDxMUDFoRXDohHFuBO9l3KNOBY4FfPzQ=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linux-arm64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linux-arm64",
+            "integrity": "sha512-uobFASVW42cKPBb+Vzk/ISzq9POzJ2BurZFvZqamTctzBxcAHc8mOBg3m+kxywHoDaOFziZeTg6uCcMv3s3vkA=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linux-arm64",
+            "integrity": "sha512-uobFASVW42cKPBb+Vzk/ISzq9POzJ2BurZFvZqamTctzBxcAHc8mOBg3m+kxywHoDaOFziZeTg6uCcMv3s3vkA=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linux-ppc64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linux-ppc64",
+            "integrity": "sha512-GGNQrxW1GlzSrAYU1s0e6Uf8w24xefGnqxdeC5nebMq/3vG5zhn1nejvUOEmCP97K2W8OnE3jkz+mJiYZonR9g=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linux-ppc64",
+            "integrity": "sha512-GGNQrxW1GlzSrAYU1s0e6Uf8w24xefGnqxdeC5nebMq/3vG5zhn1nejvUOEmCP97K2W8OnE3jkz+mJiYZonR9g=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/-/sharp-libvips-linux-ppc64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linux-riscv64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linux-riscv64",
+            "integrity": "sha512-GPkVkpYZ0SUIntq4rVW5rdw9MDYCMHnRk4rk7jUb9kyBHaK4hZIyzaco5c4scbcOrihrx00ju2moYIVwaQb76g=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linux-riscv64",
+            "integrity": "sha512-GPkVkpYZ0SUIntq4rVW5rdw9MDYCMHnRk4rk7jUb9kyBHaK4hZIyzaco5c4scbcOrihrx00ju2moYIVwaQb76g=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/-/sharp-libvips-linux-riscv64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linux-s390x",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linux-s390x",
+            "integrity": "sha512-euEyiYAiYzQsQaMiD2ozdHIhv6z7zpQAQ/+DF4U+rK+WX5O/HOtoUG4gzE9RDG3SnH14fjmb0doIETOmSXIXnQ=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linux-s390x",
+            "integrity": "sha512-euEyiYAiYzQsQaMiD2ozdHIhv6z7zpQAQ/+DF4U+rK+WX5O/HOtoUG4gzE9RDG3SnH14fjmb0doIETOmSXIXnQ=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linux-x64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linux-x64",
+            "integrity": "sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linux-x64",
+            "integrity": "sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linuxmusl-arm64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linuxmusl-arm64",
+            "integrity": "sha512-9HL8D3phclHet2O7tYDc2iCvXWwK53K2Aq8vAhyRP0sGlaaPkNrjPSIHB0Zv70OV/k2XEOfM/R/TOQZf5YqTuA=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linuxmusl-arm64",
+            "integrity": "sha512-9HL8D3phclHet2O7tYDc2iCvXWwK53K2Aq8vAhyRP0sGlaaPkNrjPSIHB0Zv70OV/k2XEOfM/R/TOQZf5YqTuA=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@img/sharp-libvips-linuxmusl-x64",
+        "version": "1.3.5",
+        "declaredLicense": "LGPL-3.0-or-later",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@img/sharp-libvips-linuxmusl-x64",
+            "integrity": "sha512-jqKulDPZucLJvnGhItA8h48eIiV8NbN5pPhYfv2KOYAA7JhuKSLIyrkhXcSoOpeTGpp6M9ALEPWR3WSD1lWTFg=="
+          },
+          {
+            "tree": "uploader",
+            "path": "node_modules/@img/sharp-libvips-linuxmusl-x64",
+            "integrity": "sha512-jqKulDPZucLJvnGhItA8h48eIiV8NbN5pPhYfv2KOYAA7JhuKSLIyrkhXcSoOpeTGpp6M9ALEPWR3WSD1lWTFg=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.5.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The npm package ships no LICENSE/COPYING/NOTICE file; its README.md carries only the upstream licensing table. Component notices recovered from the pinned upstream build sources are delivered by sharp-libvips-1.3.5-COMPONENT-NOTICES.txt, the byte-identical upstream summary by sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt and the embedded Rust standard-library notices by sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt, with the GNU GPL/LGPL texts. This does not certify embedded native dependencies, compiler/toolchain identity beyond the Rust revision, final image linkage or source/relink completeness.",
+        "sourceIdentity": {
+          "revision": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+          "basis": "npm registry gitHead; npm SLSA provenance resolvedDependencies and upstream v1.3.5 tag agree; signature not independently verified"
+        },
+        "existingSupplement": "sharp-libvips-1.3.5-COMPONENT-NOTICES.txt + sharp-libvips-1.3.5-THIRD-PARTY-NOTICES.txt + sharp-libvips-1.3.5-RUST-RUNTIME-NOTICES.txt + GNU GPL/LGPL texts",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "THIRD-PARTY-NOTICES.md",
+            "url": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
+            "sha256": "6f0d5086e3bcbee12bcdacf5878b31d1104002aeecaeb241d3fff466108082fe"
+          }
+        ],
+        "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
       }
     ],
     "limits": [
