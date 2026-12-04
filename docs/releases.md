@@ -6,8 +6,10 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
-**v0.28.1 — security and dependency maintenance** (linux/amd64 and linux/arm64,
-`ghcr.io/laboef1900/wanderlust-studio:0.28.1`).
+**v0.28.2 — security and dependency maintenance** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.28.2`).
+Includes the changes tagged `v0.28.1`, whose tag did not produce a package or GitHub
+Release. This release supplies the missing `sharp-libvips` 1.3.5 notices (#681).
 
 - **Security** (#670, #669): Resolves patched `glob` (GHSA-qxr8-q827-836c) and uploader
   `minimatch` 11.0.10.
@@ -15,7 +17,7 @@ Historical release notes follow. They record release-specific changes, not a pro
   recovery is qualified across the upgrade.
 - **Dependencies** (#675, #676, #678): Refreshes CI action pins, both npm trees, and
   `@fastify/static` 11.
-- **Upgrade:** Set `IMAGE_TAG=0.28.1` once published. No Compose, `.env`, schema, or
+- **Upgrade:** Set `IMAGE_TAG=0.28.2` once published. No Compose, `.env`, schema, or
   dump-format change (writer v15). No site rebuild required. Capture a write-frozen
   backup using the [recovery runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery);
   roll-forward only.
