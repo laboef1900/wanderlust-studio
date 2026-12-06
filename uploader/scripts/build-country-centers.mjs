@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-off generator for `public/country-centers.js`.
+ * One-off generator for `public/country-centers.js` and the translation compiler's name-only alias list.
  *
  * Fetches Natural Earth's 1:50m admin-0 countries (pinned release v5.1.2) and
  * keeps, per country, its ISO 3166-1 alpha-2 code, its label point, and the
@@ -23,6 +23,7 @@
 
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { writeTranslationCountryAliases } from './write-translation-country-aliases.mjs';
 
 /**
  * Natural Earth 1:50m "Admin 0 – Countries", via the natural-earth-vector
@@ -90,4 +91,5 @@ ${body}
   ];
 })(typeof window !== 'undefined' ? window : globalThis);
 `);
+if (outIndex < 0) await writeTranslationCountryAliases(rows);
 console.log(`wrote ${rows.length} countries to ${out}`);

@@ -208,7 +208,8 @@ test('translation discloses which image description will be cleared before conse
 });
 
 test('translation reviews copied photos and details, then saves and reopens only the target draft', async ({ page }, info) => {
-  const facts = { Dauer: '4 Tage', Strecke: 'Fast 15 km', Bevölkerung: '2′320′898', Lage: '+47.1234, -11.5678' };
+  const facts = { Dauer: '4 Tage', Strecke: 'Fast 15 km', Bevölkerung: '2′320′898', Lage: '+47.1234, -11.5678',
+    'Route: Nord': 'Gesperrt', Route: 'Nord: Gesperrt' };
   await studio.pool.query(`UPDATE posts SET title_image = hero_image || $2::jsonb, key_facts=$3,
     hero_image = hero_image || $4::jsonb WHERE translation_key=$1 AND locale='de'`, [studio.tk,
     { alt: 'Gipfel aus "berg.jpg"', focus: { x: 72, y: 31 } }, facts, { alt: 'Am Berg', focus: { x: 15, y: 89 } }]);
@@ -220,7 +221,8 @@ test('translation reviews copied photos and details, then saves and reopens only
   const net = monitor(page), before = await rows();
   const translations: Record<string, string> = { 'Browser fixture': 'Mountain diary', 'A browser smoke story.': 'An expedition.',
     'Original story body.': 'The mountain towered above us.', Deutschland: 'Germany', 'Am Berg': 'At the mountain',
-    'Gipfel aus': 'Summit from', Dauer: 'Duration', Strecke: 'Distance', Fast: 'Almost', Bevölkerung: 'Population', Lage: 'Location' };
+    'Gipfel aus': 'Summit from', Dauer: 'Duration', Strecke: 'Distance', Fast: 'Almost', Bevölkerung: 'Population', Lage: 'Location',
+    'Route: Nord': 'Route: North', Route: 'Route', Gesperrt: 'Closed', 'Nord: Gesperrt': 'North: Closed' };
   async function review(index: number) {
     await page.locator('#translateArticle').press('Enter');
     await expect(page.locator('#translationRun')).toBeEnabled();
@@ -233,7 +235,11 @@ test('translation reviews copied photos and details, then saves and reopens only
     const review = page.locator('#translationDetails');
     await expect(review.locator('dd span[lang=en]')).toHaveText(['At the mountain', 'Summit from "berg.jpg"']);
     await expect(review.locator('dd[lang=en]').first()).toHaveText('Germany');
-    await expect(review.locator('dd[lang=en]').last()).toContainText('Distance: Almost 15 km');
+    for (const [label, value] of [['Distance', 'Almost 15 km'], ['Route: North', 'Closed'], ['Route', 'North: Closed']] as const) {
+      const item = review.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
+      await expect(item.getByRole('term')).toHaveText(['Label', 'Value']);
+      await expect(item.getByRole('definition')).toHaveText([label, value]);
+    }
     await expect(review.locator('dt[lang], dd:has(span)[lang]')).toHaveCount(0);
     await expect(page.locator('#translationApply')).toBeDisabled();
     await expect(page.locator('#translationReplace')).not.toBeChecked();
@@ -284,7 +290,8 @@ test('translation reviews copied photos and details, then saves and reopens only
       title: 'Mountain diary', excerpt: 'An expedition.', body_markdown: 'The mountain towered above us&#46;', country: 'Germany',
       hero_image: { ...before[0].hero_image, alt: 'At the mountain' },
       title_image: { ...before[0].title_image, alt: 'Summit from "berg.jpg"' },
-      key_facts: { Duration: '4 Tage', Distance: 'Almost 15 km', Population: '2′320′898', Location: '+47.1234, -11.5678' },
+      key_facts: { Duration: '4 Tage', Distance: 'Almost 15 km', Population: '2′320′898', Location: '+47.1234, -11.5678',
+        'Route: North': 'Closed', Route: 'North: Closed' },
     } : {}), updated_at: expect.any(String), last_save_id: expect.any(String), last_save_by: expect.any(String) });
   }
   expect(await revisionCount()).toBe(1);

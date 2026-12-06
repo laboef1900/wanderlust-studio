@@ -134,6 +134,29 @@ describe('browser-direct article translation', () => {
       .toEqual(protectedValues.map((value, index) => ['Item ' + (index + 1), 'Description: ' + value]));
   });
 
+  it('rejects unquoted numeric basenames before inference, and keeps the entire quoted basename off the wire', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(slots.map(s => s.text)).toEqual(['U.S.A.', 'Datei', 'Foto']);
+      return reply({ translations: slots.map(({ id, text }) => ({ id, text: text === 'U.S.A.' ? 'United States' : text === 'Datei' ? 'File' : 'Photo' })) });
+    });
+    const service = client(fetcher);
+    const send = async (value: string) => {
+      const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+        details: { country: 'U.S.A.', heroAlt: '', titleAlt: '', facts: [['Datei', value]] } } };
+      const { slots } = await prepareTranslation(input);
+      return validateTranslation(input, await service.translateArticle({ ...request, slots }));
+    };
+    for (const filename of ['Private Backup 2026.001', 'Photo 1.5', 'Private 2026.001–2027.002']) {
+      await expect(send(filename)).rejects.toMatchObject({ code: 'translation_details_invalid' });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await send('Foto „Private Backup 2026.001“')).details)
+      .toEqual({ country: 'United States', heroAlt: '', titleAlt: '', facts: [['File', 'Photo „Private Backup 2026.001“']] });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('never retries even the legacy unsupported response_format error', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => Response.json({ error: {
       param: 'response_format', code: 'unsupported_parameter', message: 'fixture-key private article',

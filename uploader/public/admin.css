@@ -5344,6 +5344,11 @@ dialog.article-translation {
 #translationDetails { margin: 0; }
 #translationDetails dt { font-weight: 600; margin-top: 0.75rem; }
 #translationDetails dd { margin: 0.2rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#translationDetails ol { margin: 0; padding-inline-start: 1.75rem; }
+#translationDetails li + li { margin-top: 0.6rem; }
+#translationDetails li dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.15rem 0.75rem; margin: 0; }
+#translationDetails li dt, #translationDetails li dd { margin: 0; }
+#translationDetails li dt { color: var(--muted); font-weight: 500; }
 .article-translation__body #translationReplaceRow { align-items: flex-start; gap: 0.75rem; margin-top: 1.25rem; }
 .article-translation__body #translationReplaceRow input { flex: none; margin-top: 0.25rem; }
 .article-translation__footer { border-top: 1px solid var(--line); background: var(--canvas); justify-content: flex-end; }

@@ -7744,7 +7744,12 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(titleImage!.getAttribute('lang')).toBeNull();
     if (locale === 'en') expect(titleImage!.querySelector('span')!.getAttribute('lang')).toBe(target);
     expect(country!.getAttribute('lang')).toBe(target);
-    expect(facts!.getAttribute('lang')).toBe(target);
+    expect(facts!.getAttribute('lang')).toBeNull();
+    const fields = facts!.querySelectorAll('li')[0]!;
+    expect(fields.querySelectorAll('dt').map(n => n.textContent)).toEqual(['Label', 'Value']);
+    expect(fields.querySelectorAll('dd').map(n => [n.getAttribute('lang'), n.textContent])).toEqual([
+      [target, target.toUpperCase() + ' Dauer'], [target, '4 Tage'],
+    ]);
     const reviewedBody = h.el('translationBody').value;
     const reviewedImages = JSON.parse(String(h.el('translationImages').value));
     expect(h.el('translationApply').disabled).toBe(true);

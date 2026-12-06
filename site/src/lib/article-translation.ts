@@ -14,7 +14,7 @@ import {
 import { escapeMeta, parsePhotoLine, unescapeMeta, MAX_GALLERY_TEXT } from '../../../uploader/public/gallery-photo-line.js';
 import { applyGalleryEdits, galleryLineEdits } from '../../../uploader/public/gallery-source-edits.js';
 import { definitionRanges, labelEnd, linkRanges, markdownTitle } from './markdown-link-selection.js';
-import { detailLeaves, validDetailReplacement } from './translation-detail-text.js';
+import { detailLeaves, validDetailReplacement, type DetailField } from './translation-detail-text.js';
 
 export type TranslationErrorCode = 'translation_invalid_input' | 'translation_input_limit'
   | 'translation_unsupported_source' | 'translation_invalid_output' | 'translation_structure_mismatch' | 'translation_details_invalid';
@@ -365,12 +365,12 @@ async function createPlan(input: TranslationInput): Promise<Plan> {
   if (source.details) {
     // Bind each field and row position locally. No field names, row keys or image
     // identifiers are sent, and equal strings in different fields are independent.
-    const bind = (original: string, max: number, standaloneUnit = false) => {
-      const leaves = detailLeaves(original, standaloneUnit);
+    const bind = (original: string, max: number, field: DetailField = 'text') => {
+      const leaves = detailLeaves(original, field);
       if (!leaves) return fail('translation_details_invalid');
       const edits = leaves.map(({ start, end }) => ({ start, end, text: original.slice(start, end) }));
       for (const edit of edits) add(edit.text, max, { detail(value) {
-        if (!validDetailReplacement(value)) fail('translation_invalid_output');
+        if (!validDetailReplacement(value, field)) fail('translation_invalid_output');
         edit.text = value;
       } });
       return () => {
@@ -378,7 +378,7 @@ async function createPlan(input: TranslationInput): Promise<Plan> {
         const result = applyGalleryEdits(original, edits);
         // Re-tokenize the entire field: even harmless-looking prose can become
         // a protected unit on its own, or complete a literal at a slot boundary.
-        const actual = detailLeaves(result, standaloneUnit);
+        const actual = detailLeaves(result, field);
         if (!actual || actual.length !== edits.length) return fail('translation_invalid_output');
         let delta = 0;
         for (const [i, edit] of edits.entries()) {
@@ -389,8 +389,8 @@ async function createPlan(input: TranslationInput): Promise<Plan> {
         return result;
       };
     };
-    const country = bind(source.details.country, 256), hero = bind(source.details.heroAlt, 1000), title = bind(source.details.titleAlt, 1000);
-    const facts = source.details.facts.map(([label, value]) => [bind(label, 256), bind(value, 2000, true)] as const);
+    const country = bind(source.details.country, 256, 'country'), hero = bind(source.details.heroAlt, 1000), title = bind(source.details.titleAlt, 1000);
+    const facts = source.details.facts.map(([label, value]) => [bind(label, 256), bind(value, 2000, 'factValue')] as const);
     finishDetails = () => readDetails({ country: country(), heroAlt: hero(), titleAlt: title(),
       facts: facts.map(([label, value]) => [label(), value()]) }, 'translation_invalid_output');
   }

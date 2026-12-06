@@ -328,6 +328,7 @@ describe('article translation protected source compiler', () => {
       'The hike (we walked at 5 km/h to the summit)'],
     ['Fahrt um 08:30 UTC zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 UTC to the summit'],
     ['Fahrt um 08:30 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 to the summit'],
+    ['Lookout at +47.3769, +8.5417 above the lake', ['Lookout at', 'above the lake'], 'Aussicht bei +47.3769, +8.5417 über dem See'],
     ['Fahrt um 08:30 Europe/Kyiv zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 Europe/Kyiv to the summit'],
     ['Fahrt um 08:30 Etc/GMT+1 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 Etc/GMT+1 to the summit'],
     ['James’ photo from "boat.jpg"', ['James', 'photo from'], 'James’ Foto aus "boat.jpg"'],
@@ -341,11 +342,43 @@ describe('article translation protected source compiler', () => {
     const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: value, titleAlt: '', facts: [] } } };
     const words: Record<string, string> = { 'Die Wanderung': 'The hike', 'wir liefen mit': 'we walked at',
       'zum Gipfel': 'to the summit', 'Fahrt um': 'Ride at', 'Reise um': 'Journey at', 'Abfahrt am': 'Depart on', um: 'at',
-      James: 'James', Hikers: 'Wanderer', 'photo from': 'Foto aus', 'May I try': 'Darf ich versuchen' };
+      James: 'James', Hikers: 'Wanderer', 'photo from': 'Foto aus', 'May I try': 'Darf ich versuchen',
+      'Lookout at': 'Aussicht bei', 'above the lake': 'über dem See' };
     const { slots } = await prepareTranslation(input);
     expect(slots.map(s => s.text)).toEqual(expected);
     const patch = await validateTranslation(input, { translations: slots.map(s => ({ id: s.id, text: words[s.text] })) });
     expect(patch.details?.heroAlt).toBe(result);
+  });
+
+  it.each([
+    ['quantity', ['10 km', 'USD 15', '20 EUR', '5 million miles per hour']],
+    ['instant', ['2026-12-06', '08.12.2026', 'UTC 08:30', '08:30 Europe/Kyiv']],
+    ['coordinate', ['+47.3769, +8.5417', '-12.5; +71.25']],
+  ] as const)('binds complete %s atoms and their range operators outside all prose slots', async (_, ends) => {
+    const base = fixture('');
+    const ranges = ends.flatMap(left => ends.flatMap(right => [' bis ', ' to ', '–', ' through '].map(op => left + op + right)));
+    const facts = ranges.map((range, i) => [`Info ${i}`, `From: ${range}; beyond`]);
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(ranges.flatMap(() => ['Info', 'From', 'beyond']));
+    const translations = slots.map(({ id, text }) => ({ id, text: text === 'From' ? 'Start' : text === 'beyond' ? 'weiter' : 'Fakt' }));
+    expect((await validateTranslation(input, { translations })).details?.facts)
+      .toEqual(ranges.map((range, i) => [`Fakt ${i}`, `Start: ${range}; weiter`]));
+    await rejectOutput(input, { translations: translations.map(s => s.text === 'weiter' ? { ...s, text: 'plus USD 10' } : s) });
+  });
+
+  it('translates complete recognized country aliases only in the country field', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '  U.S. Virgin Is.  ', heroAlt: 'Gipfel', titleAlt: 'U.S.A.', facts: [] } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(['U.S. Virgin Is.', 'Gipfel']);
+    const translated = slots.map(s => ({ id: s.id, text: s.text === 'Gipfel' ? 'Peak' : 'U.S.A.' }));
+    expect((await validateTranslation(input, { translations: translated })).details)
+      .toEqual({ country: '  U.S.A.  ', heroAlt: 'Peak', titleAlt: 'U.S.A.', facts: [] });
+    for (const [i, replacement] of [[0, 'Private U.S. Virgin Is.'], [0, 'photo.jpg'], [1, 'U.S.A.']] as const) {
+      await rejectOutput(input, { translations: translated.map((s, n) => n === i ? { ...s, text: replacement } : s) });
+    }
+    await rejectInput({ ...input, source: { ...input.source, details: { ...input.source.details, heroAlt: 'U.S. Virgin Is.' } } }, 'translation_details_invalid');
   });
 
   it.each(['miles', 'Kilometer', 'km per h', 'million km', 'Nordost'])(

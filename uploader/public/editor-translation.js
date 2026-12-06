@@ -318,7 +318,25 @@ window.EditorTranslation = (function () {
           format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src, target.details.hero.Alt);
         imageReview(copy.translationTitleImageReview, details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage, target.details.titleAlt);
         reviewText(row(copy.translationCountryReview), details.country, absent(target.details.country.trim()));
-        reviewText(row(copy.translationFactsReview), details.facts.map(([k, v]) => `${k}: ${v}`).join('\n'), absent(target.details.facts.length));
+        const factsReview = row(copy.translationFactsReview);
+        if (!details.facts.length) factsReview.textContent = absent(target.details.facts.length);
+        else {
+          const list = document.createElement('ol');
+          for (const [key, value] of details.facts) {
+            const item = document.createElement('li'), fields = document.createElement('dl');
+            for (const [label, content] of [[copy.translationFactLabel, key], [copy.translationFactValue, value]]) {
+              const term = document.createElement('dt'), description = document.createElement('dd');
+              term.textContent = label;
+              description.textContent = content;
+              description.setAttribute('lang', input.targetLocale);
+              fields.appendChild(term);
+              fields.appendChild(description);
+            }
+            item.appendChild(fields);
+            list.appendChild(item);
+          }
+          factsReview.appendChild(list);
+        }
         for (const id of ['translationTitle', 'translationExcerpt', 'translationBody', 'translationImages']) $(id).lang = input.targetLocale;
         result.hidden = false;
         $('translationReplaceRow').hidden = !request.replace;
