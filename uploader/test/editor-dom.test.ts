@@ -7726,6 +7726,15 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(h.el('translationResult').hidden).toBe(false);
     expect(h.el('translationTitle').value).toBe(target.toUpperCase() + ' Latest unsaved title');
     expect(h.el('translationBody').value).toContain('Unsaved start');
+    const review = h.el('translationDetails');
+    const [hero, titleImage, country, facts] = review.querySelectorAll('dd');
+    expect(review.querySelectorAll('dt').every(n => !n.getAttribute('lang'))).toBe(true);
+    expect(hero!.getAttribute('lang')).toBeNull();
+    expect(hero!.querySelector('span')!.getAttribute('lang')).toBe(target);
+    expect(titleImage!.getAttribute('lang')).toBeNull();
+    if (locale === 'en') expect(titleImage!.querySelector('span')!.getAttribute('lang')).toBe(target);
+    expect(country!.getAttribute('lang')).toBe(target);
+    expect(facts!.getAttribute('lang')).toBe(target);
     const reviewedBody = h.el('translationBody').value;
     const reviewedImages = JSON.parse(String(h.el('translationImages').value));
     expect(h.el('translationApply').disabled).toBe(true);
@@ -7770,6 +7779,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     await start(h);
     expect(h.el('translationDetails').querySelectorAll('dt').map(n => n.textContent)).toEqual(['Hero image', 'Title image', 'Country', 'Key facts']);
     expect(h.el('translationDetails').querySelectorAll('dd').map(n => n.textContent)).toEqual(Array(4).fill(ui.en['editor.chrome.translationClear']));
+    expect(h.el('translationDetails').querySelectorAll('dd').every(n => !n.getAttribute('lang'))).toBe(true);
     expect(h.el('translationReplace').checked).toBe(false);
     h.el('translationApply').click();
     expect(h.api.buildPayload()).toEqual(before);

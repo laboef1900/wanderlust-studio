@@ -109,6 +109,28 @@ describe('browser-direct article translation', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps quoted references, scaled rates, time zones and coordinate directions off the wire in full', async () => {
+    const quotes = [['"', '"'], ["'", "'"], ['‘', '’'], ['“', '”'], ['„', '“'], ['‚', '‘'], ['«', '»'], ['»', '«'], ['‹', '›']];
+    const protectedValues = [...quotes.flatMap(([open, close]) =>
+      [`${open}Private Tour.jpg${close}`, `${open}Private Tour (Gruppe)/Mein Boot.jpg${close}`]),
+      '(Private Tour.jpg )', '[Archiv (privat)/Mein Foto.jpg]',
+      '2 Millionen km', '2–3 million km/h', '2 thousand miles per hour', '5° Nord, 8° Ost', '5° north-west, 8° south east',
+      '08:30 UTC', '08:30 p.m. GMT+02:00', '08:30 (CEST)', '2026-02-08T08:30 Europe/Berlin'];
+    const facts = protectedValues.map((value, index) => ['Info ' + (index + 1), 'Detail: ' + value]);
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: '', heroAlt: '', titleAlt: '', facts } } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual(protectedValues.flatMap(() => ['Info', 'Detail']));
+      return reply({ translations: sent.map(s => ({ id: s.id, text: s.text === 'Info' ? 'Item' : 'Description' })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details?.facts)
+      .toEqual(protectedValues.map((value, index) => ['Item ' + (index + 1), 'Description: ' + value]));
+  });
+
   it('never retries even the legacy unsupported response_format error', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => Response.json({ error: {
       param: 'response_format', code: 'unsupported_parameter', message: 'fixture-key private article',

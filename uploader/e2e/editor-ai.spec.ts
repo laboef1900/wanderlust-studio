@@ -208,7 +208,11 @@ test('translation reviews copied photos and details, then saves and reopens only
     expect(Object.keys(call.input).sort()).toEqual(['slots', 'sourceLocale', 'targetLocale']);
     expect(slots.map(s => s.text).sort()).toEqual(Object.keys(translations).sort());
     call.reply(JSON.stringify({ translations: slots.map(s => ({ id: s.id, text: translations[s.text] })) }));
-    await expect(page.locator('#translationDetails')).toContainText('Summit from berg.jpg');
+    const review = page.locator('#translationDetails');
+    await expect(review.locator('dd span[lang=en]')).toHaveText(['At the mountain', 'Summit from berg.jpg']);
+    await expect(review.locator('dd[lang=en]').first()).toHaveText('Germany');
+    await expect(review.locator('dd[lang=en]').last()).toContainText('Distance: Almost 15 km');
+    await expect(review.locator('dt[lang], dd:has(span)[lang]')).toHaveCount(0);
     await expect(page.locator('#translationApply')).toBeDisabled();
     await expect(page.locator('#translationReplace')).not.toBeChecked();
   }

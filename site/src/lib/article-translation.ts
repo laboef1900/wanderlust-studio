@@ -373,7 +373,21 @@ async function createPlan(input: TranslationInput): Promise<Plan> {
         if (!validDetailReplacement(value)) fail('translation_invalid_output');
         edit.text = value;
       } });
-      return () => applyGalleryEdits(original, edits);
+      return () => {
+        if (!edits.length) return original;
+        const result = applyGalleryEdits(original, edits);
+        // Re-tokenize the entire field: even harmless-looking prose can become
+        // a protected unit on its own, or complete a literal at a slot boundary.
+        const actual = detailLeaves(result, standaloneUnit);
+        if (!actual || actual.length !== edits.length) return fail('translation_invalid_output');
+        let delta = 0;
+        for (const [i, edit] of edits.entries()) {
+          const start = edit.start + delta, end = start + edit.text.length;
+          if (actual[i]!.start !== start || actual[i]!.end !== end) return fail('translation_invalid_output');
+          delta = end - edit.end;
+        }
+        return result;
+      };
     };
     const country = bind(source.details.country, 256), hero = bind(source.details.heroAlt, 1000), title = bind(source.details.titleAlt, 1000);
     const facts = source.details.facts.map(([label, value]) => [bind(label, 256), bind(value, 2000, true)] as const);

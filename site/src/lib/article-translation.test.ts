@@ -296,7 +296,10 @@ describe('article translation protected source compiler', () => {
     }
   });
 
-  it.each(['/tmp/Private Summer Photos/boat.jpg', '/tmp/Private.v2 Summer Photos/boat.jpg', '10–15 Knoten', '10-15-unknown'])(
+  it.each(['/tmp/Private Summer Photos/boat.jpg', '/tmp/Private.v2 Summer Photos/boat.jpg', 'Weg (privat)/Boot.jpg',
+    'Weg (privat) /Boot.jpg', 'Blick /Private(Gruppe)/Weg.jpg', 'Foto „Private Tour.jpg', 'Foto "Private Tour.jpg“',
+    '10–15 Knoten', '10-15-unknown', '2 Millionen Knoten', '2 million km per fortnight',
+    '08:30 XYZ', '08:30 (unknown)', '5° unbekannt'])(
     'refuses the ambiguous detail %s during both preparation and validation', async value => {
       const base = fixture('');
       const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Info', value]] } } };
@@ -312,6 +315,23 @@ describe('article translation protected source compiler', () => {
     const translations = slots.map(s => ({ id: s.id, text: s.text === 'Nord' ? 'North' : 'upper summit' }));
     expect((await validateTranslation(input, { translations })).details?.heroAlt).toBe('North (upper summit)');
     await rejectOutput(input, { translations: translations.map(s => ({ ...s, text: '(' + s.text + ')' })) });
+  });
+
+  it.each(['miles', 'Kilometer', 'km per h', 'million km', 'Nordost'])(
+    'rejects a replacement that turns a standalone fact into a protected unit: %s', async unit => {
+      const base = fixture('');
+      const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Typ', 'Berg'], ['Maß', unit]] } } };
+      const { slots } = await prepareTranslation(input);
+      expect(slots.map(s => s.text)).toEqual(['Typ', 'Berg', 'Maß']);
+      await rejectOutput(input, { translations: slots.map(s => ({ id: s.id, text: s.text === 'Berg' ? unit : s.text })) });
+    });
+
+  it('rejects prose that would join an adjacent literal after reconstruction', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: 'Fast 5 km', titleAlt: '', facts: [] } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(['Fast']);
+    await rejectOutput(input, { translations: [{ id: slots[0]!.id, text: 'North' }] });
   });
 
   it('refuses injected literals, non-round-trippable output, unsafe or colliding labels without a partial patch', async () => {

@@ -290,24 +290,34 @@ window.EditorTranslation = (function () {
         $('translationImages').value = JSON.stringify(patch.images, null, 2);
         $('translationImages').rows = Object.keys(patch.images).length ? 6 : 1;
         const absent = existing => existing ? copy.translationClear : copy.translationNone;
-        const imageReview = (image, existing) => !image ? absent(existing) : text('translationImageReview', {
-          src: image.src, width: String(image.width), height: String(image.height), format: image.format || 'AVIF / WebP',
-          x: String(image.focus?.x ?? 50), y: String(image.focus?.y ?? 50), alt: image.alt || copy.translationNone,
-        });
-        const hero = details.hero;
-        for (const [label, value] of [
-          [copy.translationHeroReview, imageReview(hero.Src && { src: hero.Src, width: hero.Width, height: hero.Height,
-            format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src)],
-          [copy.translationTitleImageReview, imageReview(details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage)],
-          [copy.translationCountryReview, details.country.trim() || absent(target.details.country.trim())],
-          [copy.translationFactsReview, details.facts.length ? details.facts.map(([k, v]) => `${k}: ${v}`).join('\n') : absent(target.details.facts.length)],
-        ]) {
+        const row = label => {
           const term = document.createElement('dt'), description = document.createElement('dd');
           term.textContent = label;
-          description.textContent = value;
           $('translationDetails').appendChild(term);
           $('translationDetails').appendChild(description);
-        }
+          return description;
+        };
+        const reviewText = (element, value, fallback) => {
+          element.textContent = value || fallback;
+          if (value) element.setAttribute('lang', input.targetLocale);
+        };
+        const imageReview = (label, image, existing) => {
+          const description = row(label);
+          if (!image) { description.textContent = absent(existing); return; }
+          description.textContent = text('translationImageReview', {
+            src: image.src, width: String(image.width), height: String(image.height), format: image.format || 'AVIF / WebP',
+            x: String(image.focus?.x ?? 50), y: String(image.focus?.y ?? 50),
+          }) + '\n' + copy.mediaViewerAltLabel + ': ';
+          const alt = document.createElement('span');
+          reviewText(alt, image.alt, copy.translationNone);
+          description.appendChild(alt);
+        };
+        const hero = details.hero;
+        imageReview(copy.translationHeroReview, hero.Src && { src: hero.Src, width: hero.Width, height: hero.Height,
+          format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src);
+        imageReview(copy.translationTitleImageReview, details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage);
+        reviewText(row(copy.translationCountryReview), details.country.trim() && details.country, absent(target.details.country.trim()));
+        reviewText(row(copy.translationFactsReview), details.facts.map(([k, v]) => `${k}: ${v}`).join('\n'), absent(target.details.facts.length));
         for (const id of ['translationTitle', 'translationExcerpt', 'translationBody', 'translationImages']) $(id).lang = input.targetLocale;
         result.hidden = false;
         $('translationReplaceRow').hidden = !request.replace;
