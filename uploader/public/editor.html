@@ -2654,6 +2654,7 @@
         linkMap: (sourceLocale) => linkDialog.map(sourceLocale),
         availability: () => ({ locales: language?.locales || [], blocked: loadBlocked || pendingSaves > 0 || writeRecovery.unresolved() }),
         didCommit: (locale) => {
+          countryCoords.refresh();
           storyReview?.invalidate();
           excerptAssist?.invalidate();
           galleryEditors[locale].refresh();

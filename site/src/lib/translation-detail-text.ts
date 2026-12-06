@@ -3,7 +3,8 @@
 const number = String.raw`[+−-]?\d+(?:[.,'’′\u202f\u00a0 ]\d{3}(?!\d))*(?:[.,]\d+)?`;
 const direction = String.raw`(?:(?:north|south)(?:[- ]?(?:east|west))?|(?:nord|süd)(?:[- ]?(?:ost|west))?|east|west|ost|[NS][EWO]|[NSEWO])`;
 const measure = String.raw`(?:km²|m²|km|cm|mm|mi|ft|in|m|kg|mg|g|ml|l|°[CF]?|%|€|EUR|USD|CHF|h|min|s|Stunden?|Std\.?|hours?|Minuten?|minutes?|Sekunden?|seconds?|Tagen?|Tag|days?|Nächten?|Nacht|nights?|Wochen?|weeks?|Kilometern?|miles?|Metern?|met(?:er|re)s?|mph)`;
-const rate = `${measure}(?:\\s*(?:/|\\b(?:per|pro)\\b)\\s*${measure})?`;
+const denominator = String.raw`(?:/|\b(?:per|pro)\b)\s*${measure}`;
+const rate = `${measure}(?:\\s*(?:${denominator}|\\(\\s*${denominator}\\s*\\)))?`;
 const unit = `(?:°\\s*${direction}|${rate}|${direction})`;
 const amount = `${number}(?:\\s*[-–—]\\s*${number})?`;
 const scale = String.raw`(?:thousand|tausend|million(?:en|s)?|billion(?:s)?|milliarden?)`;
@@ -11,14 +12,23 @@ const unitJoin = String.raw`(?:\s*[-‑–]\s*|\s*)`;
 const boundary = String.raw`(?![\p{L}\p{N}])`;
 const quantity = `${amount}(?:${unitJoin}${scale}${boundary})?(?:${unitJoin}${unit}${boundary})?`;
 const offset = String.raw`[+−-]\d{1,2}(?::?\d{2})?`;
-const zone = `(?:UTC|GMT)(?:\\s*${offset})?|[ECMP][DS]T|CEST|CET|MEZ|MESZ|BST|JST|Z|${offset}|[A-Za-z_]+(?:/[A-Za-z_+-]+)+`;
-const clock = String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?${boundary})?(?:\s*(?:\(\s*(?:${zone})\s*\)|(?:${zone})${boundary}))?`;
-const date = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}(?<separator>[./-])\d{1,2}\k<separator>\d{2,4})`;
+const regionZone = String.raw`[A-Za-z_]+(?:/[A-Za-z_+-]+)+`;
+const zone = `(?:UTC|GMT)(?:\\s*${offset})?|[ECMP][DS]T|CEST|CET|MEZ|MESZ|BST|JST|Z|${offset}|${regionZone}`;
+const regionZoneSuffix = new RegExp(`(${regionZone})\\s*\\)?$`, 'u');
+let regionZones: Set<string> | undefined;
+const timeMarker = String.raw`(?:[ap]\.?m\.?|Uhr)${boundary}`;
+const timeZone = String.raw`(?:\(\s*(?:${zone})\s*\)|(?:${zone})${boundary})`;
+const clock = String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:\s*${timeMarker})?(?:\s*${timeZone})?`;
+const month = String.raw`(?:jan(?:uary|uar)?|feb(?:ruary|ruar)?|märz|mär|mrz|mar(?:ch)?|apr(?:il)?|may|mai|jun(?:e|i)?|jul(?:y|i)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|okt(?:ober)?|nov(?:ember)?|dec(?:ember)?|dez(?:ember)?)\.?`;
+const day = String.raw`\d{1,2}(?:st|nd|rd|th|\.)?`;
+const namedDate = String.raw`(?:${day}\s+${month}(?:\s+\d{4})?|${month}\s+(?:\d{4}|${day}(?:,?\s+\d{4})?))${boundary}`;
+const date = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}(?<separator>[./-])\d{1,2}\k<separator>\d{2,4}|${namedDate})`;
 // A whole non-space path/URL/filename token, including its extension and query. Keep
 // punctuation attached to the identifier on the source side rather than guessing its end.
 const token = String.raw`[^\s"'“”„‚‘’«»‹›()\[\]{}<>]`;
-const identifier = `${token}*(?:[/\\\\]|\\.(?=\\p{L}))${token}*`;
-const literal = new RegExp(`(?<instant>${date}(?:[T ]${clock})?|${clock})|(?<reference>${identifier})|(?<quantity>(?:(?<!\\p{L})${direction}\\s+)?${quantity})|\\(\\s*${unit}\\s*\\)`, 'giu');
+const referenceMarker = /[/\\]|\.[\p{L}\p{N}]/u;
+const identifier = `${token}*(?:${referenceMarker.source})${token}*`;
+const literal = new RegExp(`(?<instant>${date}(?:[T ]${clock})?|${clock})|(?<quantity>(?:(?<!\\p{L})${direction}\\s+)?${quantity})|(?<reference>${identifier})|\\(\\s*${unit}\\s*\\)`, 'giu');
 const unsuffixed = new RegExp(`^${amount}(?:${unitJoin}${scale})?$`, 'iu');
 const unitOnly = new RegExp(`^\\s*(?:${scale}(?:${unitJoin}${unit})?|${unit})\\s*$`, 'iu');
 const proseOnly = /^[\p{L}\p{M}\p{Zs}.,;:!?()“”„«»‘’'"&–—-]*$/u;
@@ -28,15 +38,18 @@ const phrase = /(?:[^()“”„«»"‘’']|(?<=\p{L})['’](?=\p{L}))+/gu;
 const wholePhrase = new RegExp(`^(?:${phrase.source})$`, 'u');
 
 export interface DetailLeaf { start: number; end: number }
-// An enclosing delimiter can establish the extent of a reference with spaces.
-// Resolve the outer group before classifying any word inside it as prose.
-const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'",
+// Only explicit quotation marks delimit a local path embedded in prose.
+// Parentheses are sentence punctuation, not authority to withhold a clause.
+const pairs: Record<string, string> = { '"': '"', "'": "'",
   '„': '“', '“': '”', '‚': '‘', '‘': '’', '«': '»', '»': '«', '‹': '›', '›': '‹' };
-const referenceMarker = /[/\\]|\.\p{L}/u;
+function containsReference(text: string): boolean {
+  for (const match of text.matchAll(literal)) if (match.groups?.reference) return true;
+  return false;
+}
 function delimitedReferences(value: string): DetailLeaf[] | null {
   const ranges: DetailLeaf[] = [];
   if (!referenceMarker.test(value)) return ranges;
-  const markers = /(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])|[()[\]{}"„“”‚‘«»‹›]/gu;
+  const markers = /(?<![\p{L}\p{N}])['’]|['’](?![\p{L}\p{N}])|["„“”‚‘«»‹›]/gu;
   const closers: string[] = [];
   let start = 0;
   for (const match of value.matchAll(markers)) {
@@ -45,7 +58,8 @@ function delimitedReferences(value: string): DetailLeaf[] | null {
       closers.pop();
       if (closers.length) continue;
       const end = match.index + mark.length;
-      if (referenceMarker.test(value.slice(start + 1, match.index))) {
+      const contents = value.slice(start + 1, match.index);
+      if (containsReference(contents)) {
         // An attached group may be just one component of an unquoted path.
         if (/[^\s(:,;]/u.test(value[start - 1] ?? '') || /[^\s).,;:!?]/u.test(value[end] ?? '')) return null;
         ranges.push({ start, end });
@@ -81,7 +95,7 @@ export function detailLeaves(value: string, standaloneUnit: boolean): DetailLeaf
   const delimited = delimitedReferences(value);
   if (!delimited) return null;
   const scan = (from: number, to: number) => {
-    let unquotedPath = false, at = from;
+    let at = from;
     for (const match of value.slice(from, to).matchAll(literal)) {
       const start = from + match.index, end = start + match[0].length;
       if (!prose(at, start) || (start && /[\p{L}\p{M}\d_]/u.test(value[start - 1]!)) ||
@@ -90,23 +104,25 @@ export function detailLeaves(value: string, standaloneUnit: boolean): DetailLeaf
       const nextWord = /^(?:\s*[-‑–—]\s*|\s+)\p{L}/u;
       if (groups.quantity) {
         if (nextWord.test(rest) && (unsuffixed.test(groups.quantity) || groups.quantity.endsWith('°'))) return false;
-        if (/^(?:\s*(?:\/|(?:pro|per)\s)|[-‑–—]\p{L})/iu.test(rest)) return false; // unsupported compound
+        if (/^\.\s*\p{L}/u.test(rest) && unsuffixed.test(groups.quantity)) return false; // unrecognized ordinal/date
+        if (/^(?:\s*(?:\(\s*)?(?:\/|(?:pro|per)\b)|[-‑–—]\p{L})/iu.test(rest)) return false;
       }
-      // An abbreviation or offset after the recognized instant must not be
-      // confused with free text (unknown zone, or a second conflicting zone).
-      if (groups.instant?.includes(':') && (nextWord.test(rest) || /^\s*[("'„“‘«+−-]/u.test(rest))) return false;
+      if (groups.instant?.includes(':')) {
+        // An arbitrary relative path is not an IANA time zone. Do not use a
+        // supposed zone to split an otherwise ambiguous, unquoted filename.
+        const region = regionZoneSuffix.exec(groups.instant)?.[1];
+        if (region && !(regionZones ??= new Set(Intl.supportedValuesOf('timeZone'))).has(region)) return false;
+        // Known zones and Uhr/AM/PM are already consumed. A remaining zone
+        // abbreviation, parenthesized zone or offset cannot become a prose slot.
+        if (/^\s*(?:[A-Z]{2,}\b|\(\s*[\p{L}_/+-]+\s*\)|["'„“‘«+−-])/u.test(rest)) return false;
+      }
       if (groups.reference) {
-        // Brackets/quotes adjoining a token may form part of an unquoted path,
-        // e.g. (private)/photo.jpg. Never disclose a partial component.
-        if (/[[\](){}'"„“”‚‘’«»‹›]\s*$/u.test(value.slice(from, start)) ||
-            /^\s*[[\](){}'"„“”‚‘’«»‹›]/u.test(rest)) return false;
+        // Whitespace cannot distinguish preceding prose from the first word
+        // of a local basename. Never guess from a suffix, slash or adjective.
+        // Absolute web URLs, unlike local filenames, have a defined start.
         if (!/^https?:\/\//iu.test(groups.reference)) {
-          if (unquotedPath) return false;
-          if (/[/\\]/u.test(groups.reference)) {
-            if (/^\s+\S/u.test(rest) && !/\.[\p{L}\d]+[.,;:!?]?$/u.test(groups.reference)) return false;
-            unquotedPath = true;
-          }
-        } else unquotedPath = false;
+          if (value.trim() !== groups.reference) return false;
+        } else if (/[[\](){}'"„“”‚‘’«»‹›]/u.test(value[end] ?? '')) return false;
       }
       at = end;
     }

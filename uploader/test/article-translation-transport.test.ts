@@ -67,7 +67,7 @@ describe('browser-direct article translation', () => {
   it.each([true, false])('sends only prose leaves to the provider and reconstructs facts and alt (images present: %s)', async present => {
     const details = { country: 'Österreich', facts: [['Bevölkerung', '2′320′898 (Menschen)'], ['Dauer', '4 Tage'],
       ['Strecke', 'Knapp 15 km bis zum Ziel'], ['Koordinaten', '+47.1234, -11.5678'], ['Datum', '01.02.2026 13:45'],
-      ['Datei', 'Foto /bilder/orte/weg.jpg und https://host.example/album'], ['Titel', 'Bild "Privater Pfad/Meine Tour.jpg"']], heroAlt: present ? 'Blick aus IMG_1234.jpg' : '',
+      ['Datei', 'Foto "/bilder/orte/weg.jpg" und https://host.example/album'], ['Titel', 'Bild "Privater Pfad/Meine Tour.jpg"']], heroAlt: present ? 'Blick aus "IMG_1234.jpg"' : '',
       titleAlt: present ? 'Wolken bei 5–10 °C' : '' };
     const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {}, details } };
     const { slots } = await prepareTranslation(input);
@@ -80,11 +80,11 @@ describe('browser-direct article translation', () => {
     });
     const output = await client(fetcher).translateArticle({ ...request, slots });
     expect((await validateTranslation(input, output)).details).toEqual({
-      country: 'Translated Österreich', heroAlt: present ? 'Translated Blick aus IMG_1234.jpg' : '',
+      country: 'Translated Österreich', heroAlt: present ? 'Translated Blick aus "IMG_1234.jpg"' : '',
       titleAlt: present ? 'Translated Wolken bei 5–10 °C' : '',
       facts: [['Translated Bevölkerung', '2′320′898 (Translated Menschen)'], ['Translated Dauer', '4 Tage'],
         ['Translated Strecke', 'Translated Knapp 15 km Translated bis zum Ziel'], ['Translated Koordinaten', '+47.1234, -11.5678'],
-        ['Translated Datum', '01.02.2026 13:45'], ['Translated Datei', 'Translated Foto /bilder/orte/weg.jpg Translated und https://host.example/album'],
+        ['Translated Datum', '01.02.2026 13:45'], ['Translated Datei', 'Translated Foto "/bilder/orte/weg.jpg" Translated und https://host.example/album'],
         ['Translated Titel', 'Translated Bild "Privater Pfad/Meine Tour.jpg"']],
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -94,7 +94,7 @@ describe('browser-direct article translation', () => {
     const facts = [['Strecke', '15-km loop'], ['Abfahrt', '03:45 PM'], ['Ankunft', '02.01.2026 3:45 p.m.'],
       ['Einwohner', '19 Millionen'], ['Population', '19 million']];
     const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
-      details: { country: '', heroAlt: 'Foto Düsseldorf–Köln.jpg', titleAlt: '', facts } } };
+      details: { country: '', heroAlt: 'Foto „Düsseldorf–Köln.jpg“', titleAlt: '', facts } } };
     const { slots } = await prepareTranslation(input);
     const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
       const { messages } = JSON.parse(rawBody(init)) as ChatBody;
@@ -104,7 +104,7 @@ describe('browser-direct article translation', () => {
     });
     const output = await client(fetcher).translateArticle({ ...request, slots });
     expect((await validateTranslation(input, output)).details).toEqual({
-      country: '', heroAlt: 'Photo Düsseldorf–Köln.jpg', titleAlt: '', facts: [['Strecke', '15-km circuit'], ...facts.slice(1)],
+      country: '', heroAlt: 'Photo „Düsseldorf–Köln.jpg“', titleAlt: '', facts: [['Strecke', '15-km circuit'], ...facts.slice(1)],
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
@@ -113,8 +113,9 @@ describe('browser-direct article translation', () => {
     const quotes = [['"', '"'], ["'", "'"], ['‘', '’'], ['“', '”'], ['„', '“'], ['‚', '‘'], ['«', '»'], ['»', '«'], ['‹', '›']];
     const protectedValues = [...quotes.flatMap(([open, close]) =>
       [`${open}Private Tour.jpg${close}`, `${open}Private Tour (Gruppe)/Mein Boot.jpg${close}`]),
-      '(Private Tour.jpg )', '[Archiv (privat)/Mein Foto.jpg]',
+      '"Archiv.001"', '"(Private Tour.jpg )"', '"[Archiv (privat)/Mein Foto.jpg]"',
       '2 Millionen km', '2–3 million km/h', '2 thousand miles per hour', '5° Nord, 8° Ost', '5° north-west, 8° south east',
+      '10 km (per day)', '4 Kilometer (pro Tag)', '1. Mai 2026', '10th October 2026', 'May 1st, 2026', '1. März',
       '08:30 UTC', '08:30 p.m. GMT+02:00', '08:30 (CEST)', '2026-02-08T08:30 Europe/Berlin'];
     const facts = protectedValues.map((value, index) => ['Info ' + (index + 1), 'Detail: ' + value]);
     const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},

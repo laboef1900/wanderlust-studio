@@ -298,8 +298,11 @@ describe('article translation protected source compiler', () => {
 
   it.each(['/tmp/Private Summer Photos/boat.jpg', '/tmp/Private.v2 Summer Photos/boat.jpg', 'Weg (privat)/Boot.jpg',
     'Weg (privat) /Boot.jpg', 'Blick /Private(Gruppe)/Weg.jpg', 'Foto „Private Tour.jpg', 'Foto "Private Tour.jpg“',
+    'Private Camp.jpg', 'Private Trips/boat.jpg', 'Foto Düsseldorf–Köln.jpg', 'Private Archiv.001',
+    'boat.jpg Private Camp', '(Private Tour.jpg )', '[Archiv (privat)/Mein Foto.jpg]', 'Info /Private Camp',
+    '1. Unbekannt 2026', '10 km (per fortnight)', '10 km (pro unbekanntem Tag)',
     '10–15 Knoten', '10-15-unknown', '2 Millionen Knoten', '2 million km per fortnight',
-    '08:30 XYZ', '08:30 (unknown)', '5° unbekannt'])(
+    '08:30 XYZ', '08:30 (unknown)', '08:30 Private/Camp Summer', '5° unbekannt'])(
     'refuses the ambiguous detail %s during both preparation and validation', async value => {
       const base = fixture('');
       const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Info', value]] } } };
@@ -315,6 +318,27 @@ describe('article translation protected source compiler', () => {
     const translations = slots.map(s => ({ id: s.id, text: s.text === 'Nord' ? 'North' : 'upper summit' }));
     expect((await validateTranslation(input, { translations })).details?.heroAlt).toBe('North (upper summit)');
     await rejectOutput(input, { translations: translations.map(s => ({ ...s, text: '(' + s.text + ')' })) });
+  });
+
+  it.each([
+    ['Archiv.001', [], 'Archiv.001'],
+    ['Private/Archiv.001', [], 'Private/Archiv.001'],
+    ['Die Wanderung (wir liefen mit 5 km/h zum Gipfel)', ['Die Wanderung', 'wir liefen mit', 'zum Gipfel'],
+      'The hike (we walked at 5 km/h to the summit)'],
+    ['Fahrt um 08:30 UTC zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 UTC to the summit'],
+    ['Fahrt um 08:30 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 to the summit'],
+    ['Reise um 08:30 Uhr', ['Reise um'], 'Journey at 08:30 Uhr'],
+    ['Abfahrt am 1. Mai 2026 um 3:45 PM zum Gipfel', ['Abfahrt am', 'um', 'zum Gipfel'],
+      'Depart on 1. Mai 2026 at 3:45 PM to the summit'],
+  ] as const)('round-trips every literal and translates surrounding prose in %s', async (value, expected, result) => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: value, titleAlt: '', facts: [] } } };
+    const words: Record<string, string> = { 'Die Wanderung': 'The hike', 'wir liefen mit': 'we walked at',
+      'zum Gipfel': 'to the summit', 'Fahrt um': 'Ride at', 'Reise um': 'Journey at', 'Abfahrt am': 'Depart on', um: 'at' };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(expected);
+    const patch = await validateTranslation(input, { translations: slots.map(s => ({ id: s.id, text: words[s.text] })) });
+    expect(patch.details?.heroAlt).toBe(result);
   });
 
   it.each(['miles', 'Kilometer', 'km per h', 'million km', 'Nordost'])(

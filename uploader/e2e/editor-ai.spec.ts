@@ -191,10 +191,12 @@ test('translation reviews copied photos and details, then saves and reopens only
   const facts = { Dauer: '4 Tage', Strecke: 'Fast 15 km', Bevölkerung: '2′320′898', Lage: '+47.1234, -11.5678' };
   await studio.pool.query(`UPDATE posts SET title_image = hero_image || $2::jsonb, key_facts=$3,
     hero_image = hero_image || $4::jsonb WHERE translation_key=$1 AND locale='de'`, [studio.tk,
-    { alt: 'Gipfel aus berg.jpg', focus: { x: 72, y: 31 } }, facts, { alt: 'Am Berg', focus: { x: 15, y: 89 } }]);
-  await studio.pool.query(`UPDATE posts SET title='', excerpt='', body_markdown='', key_facts='{"Owner":"Draft"}' WHERE translation_key=$1 AND locale='en'`, [studio.tk]);
+    { alt: 'Gipfel aus "berg.jpg"', focus: { x: 72, y: 31 } }, facts, { alt: 'Am Berg', focus: { x: 15, y: 89 } }]);
+  await studio.pool.query(`UPDATE posts SET title='', excerpt='', body_markdown='', country='France', key_facts='{"Owner":"Draft"}' WHERE translation_key=$1 AND locale='en'`, [studio.tk]);
   await page.reload();
-  await expect(page.locator('#deTitleImageAlt')).toHaveValue('Gipfel aus berg.jpg');
+  await expect(page.locator('#deTitleImageAlt')).toHaveValue('Gipfel aus "berg.jpg"');
+  const guidance = page.locator('#countryCoordinatesStatus');
+  await expect(guidance).toContainText('different countries');
   const net = monitor(page), before = await rows();
   const translations: Record<string, string> = { 'Browser fixture': 'Mountain diary', 'A browser smoke story.': 'An expedition.',
     'Original story body.': 'The mountain towered above us.', Deutschland: 'Germany', 'Am Berg': 'At the mountain',
@@ -209,7 +211,7 @@ test('translation reviews copied photos and details, then saves and reopens only
     expect(slots.map(s => s.text).sort()).toEqual(Object.keys(translations).sort());
     call.reply(JSON.stringify({ translations: slots.map(s => ({ id: s.id, text: translations[s.text] })) }));
     const review = page.locator('#translationDetails');
-    await expect(review.locator('dd span[lang=en]')).toHaveText(['At the mountain', 'Summit from berg.jpg']);
+    await expect(review.locator('dd span[lang=en]')).toHaveText(['At the mountain', 'Summit from "berg.jpg"']);
     await expect(review.locator('dd[lang=en]').first()).toHaveText('Germany');
     await expect(review.locator('dd[lang=en]').last()).toContainText('Distance: Almost 15 km');
     await expect(review.locator('dt[lang], dd:has(span)[lang]')).toHaveCount(0);
@@ -236,12 +238,14 @@ test('translation reviews copied photos and details, then saves and reopens only
   });
   await page.locator('#translationApply').press('Enter');
   await expect(page.locator('#translationStatus')).toContainText('restored');
-  await expect(page.locator('#enCountry')).toHaveValue('Germany');
+  await expect(page.locator('#enCountry')).toHaveValue('France');
+  await expect(guidance).toContainText('different countries');
   await expect(page.locator('#enKeyFactsList .keyfact-label')).toHaveValue('Owner');
   expect(await manuscript(page, 'en')).toBe('');
   expect(await rows()).toEqual(before);
   await page.locator('#translationApply').press('Enter');
   await expect(page.locator('#enCountry')).toHaveValue('Germany');
+  await expect(guidance).not.toContainText('different countries');
   expect(await rows()).toEqual(before);
   expect(net.writes).toEqual([]);
   await page.locator('#saveDraft').press('Enter');
@@ -253,13 +257,13 @@ test('translation reviews copied photos and details, then saves and reopens only
   await page.locator('#tabbtn-en').press('Enter');
   await expect(page.locator('#enTitle')).toHaveValue('Mountain diary');
   await expect(page.locator('#enHeroAlt')).toHaveValue('At the mountain');
-  await expect(page.locator('#enTitleImageAlt')).toHaveValue('Summit from berg.jpg');
+  await expect(page.locator('#enTitleImageAlt')).toHaveValue('Summit from "berg.jpg"');
   const after = await rows();
   for (const [i, row] of after.entries()) {
     expect(row).toEqual({ ...before[i], ...(row.locale === 'en' ? {
       title: 'Mountain diary', excerpt: 'An expedition.', body_markdown: 'The mountain towered above us&#46;', country: 'Germany',
       hero_image: { ...before[0].hero_image, alt: 'At the mountain' },
-      title_image: { ...before[0].title_image, alt: 'Summit from berg.jpg' },
+      title_image: { ...before[0].title_image, alt: 'Summit from "berg.jpg"' },
       key_facts: { Duration: '4 Tage', Distance: 'Almost 15 km', Population: '2′320′898', Location: '+47.1234, -11.5678' },
     } : {}), updated_at: expect.any(String), last_save_id: expect.any(String), last_save_by: expect.any(String) });
   }

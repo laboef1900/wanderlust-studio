@@ -7765,6 +7765,47 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(h.el('translationUndo').hidden).toBe(true);
   });
 
+  it('rejects an ambiguous filename before inference and tells the author how to delimit it', async () => {
+    const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+    const h = await loadEditor({ fetch: network(), translate });
+    const pair = editablePair();
+    pair.de.keyFacts = { Datei: 'Private Camp.jpg' };
+    h.api.populateForm(pair);
+    const before = h.api.buildPayload();
+    h.el('translateArticle').click();
+    await flush();
+    expect(h.el('translationStatus').textContent).toContain('filenames and paths in quotes');
+    expect(translate).not.toHaveBeenCalled();
+    expect(h.api.buildPayload()).toEqual(before);
+  });
+
+  it('refreshes country guidance on translation Apply and Undo without filling empty shared coordinates', async () => {
+    const h = await loadEditor({ fetch: network(), translate: async request => ({
+      translations: request.slots.map(({ id, text }) => ({ id, text: text === 'Rumänien' ? 'Romania' : text })),
+    }) });
+    const pair = editablePair();
+    pair.en.country = 'Germany';
+    h.api.populateForm(pair);
+    for (const id of ['fmLat', 'fmLng']) {
+      h.el(id).value = '';
+      h.el(id).fire('input');
+    }
+    const before = h.api.buildPayload();
+    const status = h.el('countryCoordinatesStatus'), center = h.el('useCountryCenter');
+    expect(status.textContent).toBe(ui.en['editor.chrome.countryConflict']);
+    expect(center.hidden).toBe(true);
+    await start(h);
+    consent(h); h.el('translationApply').click();
+    expect(status.textContent).toBe('');
+    expect(center.hidden).toBe(false);
+    expect([h.el('fmLat').value, h.el('fmLng').value]).toEqual(['', '']);
+    expect(h.api.buildPayload().shared).toEqual(before.shared);
+    h.el('translationUndo').click();
+    expect(status.textContent).toBe(ui.en['editor.chrome.countryConflict']);
+    expect(center.hidden).toBe(true);
+    expect(h.api.buildPayload()).toEqual(before);
+  });
+
   it('reviews removal of metadata on an otherwise empty target, and restores raw spellings on Undo', async () => {
     const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
     const pair = editablePair();
