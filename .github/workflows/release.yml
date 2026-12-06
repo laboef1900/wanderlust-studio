@@ -82,6 +82,7 @@ jobs:
           docker build --platform="linux/$ARCH" \
             --build-arg "SOURCE_REPOSITORY=$GITHUB_REPOSITORY" \
             --build-arg "SOURCE_REVISION=$SOURCE_SHA" \
+            --build-arg "RELEASE_TAG=$GITHUB_REF_NAME" \
             --label "org.opencontainers.image.revision=$SOURCE_SHA" \
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" \
             --tag "$CANDIDATE" . > "$PRIVATE_ROOT/build.log" 2>&1
