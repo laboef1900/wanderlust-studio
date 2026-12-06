@@ -131,6 +131,28 @@ describe('browser-direct article translation', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['2.5, 3.5 km', 'miles'],
+    ['2.5; 3.5 km per hour', 'mph'],
+    ['08:30 a. m.', 'evening'],
+    ['08:30 p. m.', 'morning'],
+    ['08:30 P.\u202fM. UTC', 'morning'],
+  ])('keeps the entire fact %s local and rejects a replacement for its suffix', async (literal, forged) => {
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: '', heroAlt: '', titleAlt: '', facts: [['Angabe', literal]] } } };
+    const { slots } = await prepareTranslation(input);
+    const output = await client(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual(['Angabe']);
+      return reply({ translations: sent.map(({ id }) => ({ id, text: 'Detail' })) });
+    }).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details?.facts).toEqual([['Detail', literal]]);
+    // The old plan exposed the suffix as a second slot and accepted this edit.
+    await expect(validateTranslation(input, { translations: [...output.translations, { id: 's0001', text: forged }] }))
+      .rejects.toMatchObject({ code: 'translation_invalid_output' });
+  });
+
   it('keeps quoted references, scaled rates, time zones and coordinate directions off the wire in full', async () => {
     const quotes = [['"', '"'], ["'", "'"], ['‘', '’'], ['“', '”'], ['„', '“'], ['‚', '‘'], ['«', '»'], ['»', '«'], ['‹', '›']];
     const protectedValues = [...quotes.flatMap(([open, close]) =>

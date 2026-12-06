@@ -25,7 +25,8 @@ const quantity = `(?:${prefix}${number}(?:${suffix})?|${number}${suffix})`;
 // A pair is stronger evidence than a dotted basename or two independent bare
 // numbers. Require a decimal or an explicit sign for each axis.
 const axis = String.raw`(?:[+−-]\d{1,3}(?:\.\d+)?|\d{1,3}\.\d+)`;
-const coordinates = `(?<latitude>${axis})\\s*[,;]\\s*(?<longitude>${axis})`;
+// If the pair shares a quantity suffix, its last axis and suffix form one endpoint.
+const coordinates = `(?<latitude>${axis})\\s*[,;]\\s*(?<longitude>${axis})(?<pairSuffix>${suffix})?`;
 const offset = String.raw`[+−-]\d{1,2}(?::?\d{2})?`;
 const regionZone = String.raw`[A-Za-z_][A-Za-z_0-9+-]*(?:/[A-Za-z_][A-Za-z_0-9+-]*)+`;
 const zone = `(?:UTC|GMT)(?:\\s*${offset})?|[ECMP][DS]T|CEST|CET|MEZ|MESZ|BST|JST|Z|${offset}|${regionZone}`;
@@ -35,7 +36,7 @@ function validRegionZone(timeZone: string): boolean {
   try { new Intl.DateTimeFormat('en', { timeZone }); return true; }
   catch (error) { if (error instanceof RangeError) return false; throw error; }
 }
-const timeMarker = String.raw`(?:[ap]\.?m\.?|Uhr)${boundary}`;
+const timeMarker = String.raw`(?:[ap]\.?\p{Zs}*m\.?|Uhr)${boundary}`;
 const timeZone = String.raw`(?:\(\s*(?:${zone})\s*\)|(?:${zone})${boundary})`;
 const clockFace = String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:\s*${timeMarker})?`;
 const clock = String.raw`(?:${timeZone}\s+${clockFace}|${clockFace}(?:\s*${timeZone})?)`;
@@ -196,8 +197,9 @@ export function detailLeaves(value: string, field: DetailField): DetailLeaf[] | 
       if (first.bare || first.dotted || first.quantity || first.instant) {
         if (/(?<!\p{L})[A-Z]{3}\s*$/u.test(part.slice(0, match.index))) return false;
       }
-      if (last.quantity || last.bare || last.ordinal || last.dotted) {
-        if ((last.ordinal || unsuffixed.test(endpoint[0]) || endpoint[0].endsWith('°')) &&
+      if (last.quantity || last.bare || last.ordinal || last.dotted || last.pairSuffix) {
+        const terminal = last.pairSuffix ? last.longitude + last.pairSuffix : endpoint[0];
+        if ((last.ordinal || unsuffixed.test(terminal) || terminal.endsWith('°')) &&
             /^(?:\s*[-‑–—]\s*|\s+|\.\s*)\p{L}/u.test(rest)) return false;
         if (/^(?:\s*(?:\(\s*)?(?:\/|(?:pro|per)\b)|[-‑–—]\p{L})/iu.test(rest)) return false;
       }
