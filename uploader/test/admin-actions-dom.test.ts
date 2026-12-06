@@ -2330,6 +2330,7 @@ describe('posts.html row actions', () => {
 type ProviderKind = 'lm-studio' | 'openrouter' | 'deepseek' | 'anthropic' | 'openai' | 'custom';
 interface ProviderView { id: string; name: string; kind: ProviderKind; baseUrl: string; hasApiKey: boolean }
 interface SettingsResponse {
+  appInfo: { version: string; build: string };
   aiProviders: ProviderView[];
   aiDefaultProviderId: string;
   reviewProviderId: string | null;
@@ -2373,6 +2374,7 @@ const DEEPSEEK: ProviderView = { id: 'deepseek', name: 'DeepSeek', kind: 'deepse
 
 function settingsResponse(overrides: Partial<SettingsResponse> = {}): SettingsResponse {
   return {
+    appInfo: { version: 'v1.2.3', build: '0123456789' },
     aiProviders: [LOCAL], aiDefaultProviderId: 'lm-studio', reviewProviderId: null, captionProviderId: null,
     translationProviderId: null, translationModel: 'translation-model', translationTimeoutMs: 120000,
     translationPrompt: 'Translation prompt', translationPromptDefault: DEFAULT_TRANSLATION_PROMPT,

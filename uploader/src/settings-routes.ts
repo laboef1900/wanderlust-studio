@@ -5,6 +5,7 @@ import {
   providerNameError, providerUrlError, resolveProvider, slotFor,
   type AiProvider, type AiProviderKind,
 } from './ai-providers.js';
+import { resolveAppInfo } from './app-info.js';
 import { projectBuildReport } from './build-state.js';
 import { validateCanonicalRoles } from './canonical-origin.js';
 import { DEFAULT_DRAFTING_PROMPT } from './drafting-prompt.js';
@@ -25,6 +26,7 @@ import { WIDTHS } from './variants.js';
 
 export function registerSettingsRoutes(ctx: ServerContext): void {
   const { app, cfg, language, requireAuth, requireAdmin, routingInternalOrigins, storageDir, isWritable, validatePageImages } = ctx;
+  const appInfo = resolveAppInfo(process.env.RELEASE_TAG, process.env.SOURCE_REVISION);
 
   let settingsTail = Promise.resolve();
   function settingsOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -265,7 +267,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
     } catch (e) {
       return reply.code(503).send(secretFailure(e));
     }
-    return reply.send(settingsResponse(s, views));
+    return reply.send({ ...settingsResponse(s, views), appInfo });
   }));
 
   app.post('/settings', { preHandler: requireAdmin }, async (req, reply) => settingsOperation(async () => {

@@ -497,6 +497,10 @@
       </section>
 
       <section class="settings-panel" id="panel-site" role="tabpanel" aria-labelledby="tabbtn-site" hidden>
+      <dl class="settings-app-info" id="appInfo" hidden>
+        <div><dt data-settings-copy="settingsStudioVersion"></dt> <dd id="appVersion"></dd></div>
+        <div><dt data-settings-copy="settingsStudioBuild"></dt> <dd id="appBuild"></dd></div>
+      </dl>
       <ul class="settings-jumps" aria-label="Sections on this tab">
         <li><a href="#publishingHeading" class="action-link" data-settings-section="publishingHeading" data-settings-copy="settingsPublishing"></a></li>
         <li><a href="#siteSettingsHeading" class="action-link" data-settings-section="siteSettingsHeading" data-settings-copy="settingsBackups"></a></li>
@@ -1734,6 +1738,9 @@
         fillComments(s);
         fillSite(s);
         fillRouting(s);
+        $('appVersion').textContent = s.appInfo.version;
+        $('appBuild').textContent = s.appInfo.build;
+        $('appInfo').hidden = false;
       }
 
       $('saveComments').addEventListener('click', async () => {
