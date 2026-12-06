@@ -163,3 +163,29 @@ test('rendered admin fields have nonempty accessible names after initialization'
     for (const field of await fields.all()) await expect(field, `${name}: ${await field.getAttribute('id')}`).toHaveAccessibleName(/\S/);
   }
 });
+
+test('the Studio account menu controls the Markdown writing surface as well as shell chrome', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  const editor = `/admin/editor.html?tk=${studio.tk}`;
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
+  const appearance = page.getByRole('combobox', { name: 'Appearance', exact: true });
+  await appearance.selectOption('dark');
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  await expect(page).toHaveURL(studio.base + editor);
+  await page.locator('#deMarkdownMode').click();
+  const manuscript = page.locator('#deMarkdownBody .CodeMirror');
+  const workspace = page.locator('.cms-workspace');
+  const darkPaper = await workspace.evaluate(el => getComputedStyle(el).backgroundColor);
+  await expect(manuscript).toHaveCSS('background-color', darkPaper);
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await page.locator('#cmsAccountMenu summary').press('Enter');
+  await expect(appearance).toHaveValue('dark');
+  await page.keyboard.press('Tab');
+  await expect(appearance).toBeFocused();
+  await appearance.press('s');
+  await expect(appearance).toHaveValue('system');
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+  await expect(manuscript).not.toHaveCSS('background-color', darkPaper);
+});

@@ -73,7 +73,7 @@ const t = useTranslations(locale);
 <style>
   /* Editorial magazine, expedition-log flavour — not admin chrome. */
   .comments {
-    border-top: 2px solid var(--color-navy);
+    border-top: 2px solid var(--color-heading);
     padding-top: 1.5rem;
   }
   .comments__kicker {
@@ -81,14 +81,14 @@ const t = useTranslations(locale);
     font-size: 0.7rem;
     letter-spacing: 0.16em;
     text-transform: uppercase;
-    color: var(--color-brand-red);
+    color: var(--color-accent);
     margin: 0;
   }
   .comments__heading {
     font-family: var(--font-sans);
     font-weight: 800;
     font-size: 1.5rem;
-    color: var(--color-navy);
+    color: var(--color-heading);
     margin: 0.25rem 0 1rem;
   }
   .comments__notice,
@@ -115,11 +115,11 @@ const t = useTranslations(locale);
     padding: 0;
   }
   .comments :global(.comments__item) {
-    border-top: 1px solid color-mix(in srgb, var(--color-navy) 15%, transparent);
+    border-top: 1px solid color-mix(in srgb, var(--color-heading) 15%, transparent);
     padding: 1rem 0;
   }
   .comments :global(.comments__item--author) {
-    border-left: 3px solid var(--color-brand-red);
+    border-left: 3px solid var(--color-accent);
     padding-left: 1rem;
   }
   .comments :global(.comments__meta) {
@@ -129,7 +129,7 @@ const t = useTranslations(locale);
   }
   .comments :global(.comments__name) {
     font-weight: 700;
-    color: var(--color-navy);
+    color: var(--color-heading);
   }
   /* Text label plus outline: not colour-only. Navy on canvas keeps AA contrast. */
   .comments :global(.comments__badge) {
@@ -138,8 +138,8 @@ const t = useTranslations(locale);
     font-size: 0.65rem;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--color-navy);
-    border: 1px solid var(--color-navy);
+    color: var(--color-heading);
+    border: 1px solid var(--color-heading);
     padding: 0.05rem 0.4rem;
     margin-left: 0.25rem;
     vertical-align: middle;
@@ -164,7 +164,7 @@ const t = useTranslations(locale);
     font-size: 0.7rem;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--color-navy);
+    color: var(--color-heading);
   }
   .comments__field input,
   .comments__field textarea {
@@ -172,13 +172,13 @@ const t = useTranslations(locale);
     color: var(--color-ink);
     background: transparent;
     border: 0;
-    border-bottom: 1px solid var(--color-navy);
+    border-bottom: 1px solid var(--color-heading);
     padding: 0.5rem 0;
   }
   .comments__field input:focus-visible,
   .comments__field textarea:focus-visible,
   .comments__submit:focus-visible {
-    outline: 2px solid var(--color-brand-red);
+    outline: 2px solid var(--color-accent);
     outline-offset: 3px;
   }
   /* Honeypot: present in the DOM, invisible, unannounced, out of the tab order. */
@@ -195,8 +195,8 @@ const t = useTranslations(locale);
     font-size: 0.75rem;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--color-canvas, #fff);
-    background: var(--color-navy);
+    color: var(--color-canvas);
+    background: var(--color-heading);
     border: 0;
     padding: 0.7rem 1.25rem;
     cursor: pointer;

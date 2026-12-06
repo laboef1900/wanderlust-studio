@@ -60,6 +60,7 @@ COPY uploader/ .
 COPY LICENSE NOTICE /app/
 COPY docs/third-party-inventory.json docs/third-party-evidence.json docs/third-party-image-evidence.json /app/docs/
 COPY site/src/i18n/ui.ts /app/site/src/i18n/
+COPY site/public/appearance.js /app/site/public/
 RUN node scripts/copy-fonts.mjs && node scripts/copy-easymde.mjs && node scripts/copy-vendor.mjs && node scripts/copy-legal.mjs uploader "$SOURCE_REPOSITORY" "$SOURCE_REVISION"
 # The build driver and descriptor-test subprocesses are not runtime inputs.
 RUN ["node", "-e", "const fs = require('node:fs'); fs.rmSync('scripts/build-native.mjs'); fs.rmSync('test', { recursive: true, force: true });"]

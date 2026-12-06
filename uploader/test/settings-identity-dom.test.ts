@@ -27,7 +27,7 @@ async function page(options: {
   snapshot?: () => { revision: number; aboutPortrait: IdentityPortraitMap };
   route?: (request: Request) => Response | Promise<Response>; confirm?: boolean;
 } = {}) {
-  const dom = editorDocument(html.slice(0, html.indexOf('<script')));
+  const dom = editorDocument(html);
   const document = Object.assign(dom.document, { documentElement: { lang: options.language ?? 'en' } });
   function el(id: string) {
     const node = document.getElementById(id);

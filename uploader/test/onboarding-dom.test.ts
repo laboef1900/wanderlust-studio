@@ -321,7 +321,7 @@ async function deskPage(options: {
   build?: () => Promise<Response>;
 } = {}) {
   const html = readFileSync('public/index.html', 'utf8');
-  const dom = editorDocument(html);
+  const dom = editorDocument(html.slice(html.indexOf('<body')));
   const document = Object.assign(dom.document, { documentElement: { lang: 'en' }, title: 'Desk' });
   const location = { pathname: '/admin/', search: '?from=setup', href: '' };
   const requests: Request[] = [];

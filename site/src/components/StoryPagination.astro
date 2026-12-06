@@ -25,9 +25,9 @@ if (newer) links.push({ trip: newer, direction: 'newer' });
       {links.map(({ trip, direction }) => (
         <a
           href={pathOf(trip)}
-          class="group grid min-w-0 grid-cols-[5rem_minmax(0,1fr)] content-start items-start gap-x-4 gap-y-3 rounded-sm bg-canvas text-navy hover:text-brand-red active:text-brand-red focus-visible:outline-2 focus-visible:outline-brand-red focus-visible:outline-offset-4 motion-safe:transition-[color] motion-safe:duration-200"
+          class="group grid min-w-0 grid-cols-[5rem_minmax(0,1fr)] content-start items-start gap-x-4 gap-y-3 rounded-sm bg-canvas text-heading hover:text-accent active:text-accent focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-4 motion-safe:transition-[color] motion-safe:duration-200"
         >
-          <span class="col-span-2 flex min-w-0 items-center gap-2 font-mono text-[11px] font-semibold tracking-log text-navy/70 uppercase">
+          <span class="col-span-2 flex min-w-0 items-center gap-2 font-mono text-[11px] font-semibold tracking-log text-heading/70 uppercase">
             {direction === 'older' && (
               <svg aria-hidden="true" focusable="false" class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M13 8H3M7 4L3 8l4 4" stroke-linecap="round" stroke-linejoin="round" />

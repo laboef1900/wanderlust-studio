@@ -51,19 +51,19 @@ const allHref = homePath(locale) + '#stories';
 
 const item =
   'group/dest inline-flex min-h-[44px] items-center gap-1.5 rounded font-mono text-sm font-semibold tracking-log uppercase underline-offset-4 transition-[color]';
-const link = `${item} text-navy hover:text-brand-red hover:underline hover:decoration-dashed active:text-brand-red`;
+const link = `${item} text-heading hover:text-accent hover:underline hover:decoration-dashed active:text-accent`;
 /*
   @ai-note The current region is not a link to itself. It reads as the place
   you are — brand-red, no arrow, `aria-current` — which is the same decision as
   dropping "Alle" from the home page, one level in.
 */
-const current = `${item} text-brand-red`;
+const current = `${item} text-accent`;
 // @ai-warning NO opacity utility on the count, and no alpha on the colour. It
 // once carried `opacity-70` on top of an inherited `text-ink/70` and the two
 // MULTIPLIED: `#16212e` landed at α 0.49 and measured 3.14:1 on canvas, a WCAG
 // AA failure on the one glyph these links were given a count for. `brand-red`
 // on canvas is 4.58:1 flat. `styles/tokens.test.ts` pins it.
-const count = 'tabular-nums text-brand-red';
+const count = 'tabular-nums text-accent';
 ---
 
 <nav aria-label={t('regions.navLabel')} class="flex flex-wrap items-center gap-x-5 gap-y-1">
@@ -74,7 +74,7 @@ const count = 'tabular-nums text-brand-red';
       <svg
         aria-hidden="true"
         focusable="false"
-        class="h-3 w-3 text-navy/55 transition-[color,transform] duration-300 group-hover/dest:text-brand-red motion-safe:group-hover/dest:translate-x-0.5"
+        class="h-3 w-3 text-heading/55 transition-[color,transform] duration-300 group-hover/dest:text-accent motion-safe:group-hover/dest:translate-x-0.5"
         viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"
@@ -97,7 +97,7 @@ const count = 'tabular-nums text-brand-red';
         <svg
           aria-hidden="true"
           focusable="false"
-          class="h-3 w-3 text-navy/55 transition-[color,transform] duration-300 group-hover/dest:text-brand-red motion-safe:group-hover/dest:translate-x-0.5"
+          class="h-3 w-3 text-heading/55 transition-[color,transform] duration-300 group-hover/dest:text-accent motion-safe:group-hover/dest:translate-x-0.5"
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"

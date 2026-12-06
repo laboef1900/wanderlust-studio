@@ -32,6 +32,13 @@ identification and license obligations, not the site's configurable identity.
 | `SimonsWanderlust` | Product token in `uploader/src/geocoding.ts`'s Nominatim User-Agent (an outbound request header, never page output) | #291 product token |
 | `simonswanderlust-images` | `uploader/package.json` package name (not page output) | #291: npm names unchanged |
 
+## Browser preference namespace — #686
+
+The [appearance contract](superpowers/specs/2026-12-06-issue-686-dark-mode.md) specifies
+`wanderlust.appearance` as the storage key, independent of the configured journal name.
+The public release scan permits only the declaration `const key = 'wanderlust.appearance';`
+in the root `appearance.js`. Other matches in that script or in page output remain failures.
+
 ## Bootstrap host defaults — retired by #293
 
 `docker-compose.yml` no longer falls back to the owner's image host: `PUBLIC_BASE_URL` and

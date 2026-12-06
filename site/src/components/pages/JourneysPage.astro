@@ -15,11 +15,11 @@ const alternates = liveJourneys(entries, trips, 'de').length && liveJourneys(ent
 ---
 <Base title={t('journey.index')} description={t('journey.indexIntro')} locale={locale} alternates={alternates}>
   <section class="mx-auto max-w-6xl px-5 py-10 sm:py-14">
-    <h1 class="text-3xl font-extrabold text-navy sm:text-4xl">{t('journey.index')}</h1>
+    <h1 class="text-3xl font-extrabold text-heading sm:text-4xl">{t('journey.index')}</h1>
     <p class="mt-4 max-w-prose text-lg leading-relaxed">{t('journey.indexIntro')}</p>
-    <ul class="mt-10 divide-y divide-dashed divide-navy/30">
+    <ul class="mt-10 divide-y divide-dashed divide-heading/30">
       {journeys.map((journey) => <li class="py-8 first:pt-0">
-        <a href={journey.path} class="group grid min-h-[44px] gap-5 text-navy sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] sm:items-center sm:gap-8">
+        <a href={journey.path} class="group grid min-h-[44px] gap-5 text-heading sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] sm:items-center sm:gap-8">
           <RemoteImage image={journey.entry.data.heroImage} sizes="(min-width: 1200px) 464px, (min-width: 640px) 42vw, calc(100vw - 40px)" class="aspect-[3/2] w-full object-cover" />
           <div class="min-w-0">
             <h2 class="text-2xl font-extrabold break-words group-hover:underline group-active:underline">{journey.entry.data.title}</h2>

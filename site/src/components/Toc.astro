@@ -42,9 +42,9 @@ const items = headings.filter((h) => h.depth === 2);
     top: 0.5rem;
     z-index: 20;
     margin-bottom: 1.5rem;
-    border-block: 1px solid color-mix(in srgb, var(--color-navy) 15%, transparent);
+    border-block: 1px solid color-mix(in srgb, var(--color-heading) 15%, transparent);
     background: var(--color-canvas);
-    color: var(--color-navy);
+    color: var(--color-heading);
   }
 
   summary {
@@ -57,7 +57,7 @@ const items = headings.filter((h) => h.depth === 2);
   }
 
   summary::marker {
-    color: var(--color-brand-red);
+    color: var(--color-accent);
   }
 
   nav {
@@ -66,7 +66,7 @@ const items = headings.filter((h) => h.depth === 2);
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    scrollbar-color: var(--color-navy) var(--color-canvas);
+    scrollbar-color: var(--color-heading) var(--color-canvas);
     padding: 0 0.5rem 0.5rem;
   }
 
@@ -86,26 +86,26 @@ const items = headings.filter((h) => h.depth === 2);
     line-height: 1.5;
     overflow-wrap: anywhere;
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--color-navy) 25%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--color-heading) 25%, transparent);
     text-underline-offset: 0.2em;
   }
 
   summary:focus-visible,
   a:focus-visible {
-    outline: 2px solid var(--color-brand-red);
+    outline: 2px solid var(--color-accent);
     outline-offset: -2px;
   }
 
   summary:active,
   a:active {
-    background: color-mix(in srgb, var(--color-navy) 7%, var(--color-canvas));
-    color: var(--color-brand-red);
+    background: color-mix(in srgb, var(--color-heading) 7%, var(--color-canvas));
+    color: var(--color-accent);
   }
 
   @media (hover: hover) {
     summary:hover,
     a:hover {
-      color: var(--color-brand-red);
+      color: var(--color-accent);
     }
   }
 
@@ -123,7 +123,7 @@ const items = headings.filter((h) => h.depth === 2);
   }
 
   :global(.story-body :is(h2, h3, h4, h5, h6):focus-visible) {
-    outline: 2px solid var(--color-brand-red);
+    outline: 2px solid var(--color-accent);
     outline-offset: 0.25rem;
   }
 

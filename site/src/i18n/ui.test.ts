@@ -30,6 +30,7 @@ describe('ui dictionaries', () => {
    * byte-identical in both locales is almost certainly an untranslated copy/paste.
    */
   const IDENTICAL_ON_PURPOSE: readonly UIKey[] = [
+    'theme.system', // The operating-system appearance choice is “System” in both locales.
     'editor.chrome.studioName',
     'editor.chrome.onboardingOptional', // “Optional” is the same adjective in DE and EN.
     'editor.chrome.publicationLive', // “Live” is also the German status term.

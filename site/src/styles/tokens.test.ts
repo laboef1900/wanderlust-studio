@@ -19,10 +19,23 @@ import { STAMP_INKS } from '../lib/stamp';
  */
 const CSS = readFileSync(fileURLToPath(new URL('./global.css', import.meta.url)), 'utf8');
 
-function token(name: string): string {
-  const m = new RegExp(`--color-${name}:\\s*(#[0-9a-fA-F]{6})`).exec(CSS);
-  if (!m) throw new Error(`--color-${name} missing from global.css`);
-  return m[1] as string;
+const ADMIN_CSS = readFileSync(new URL('../../../uploader/public/admin.css', import.meta.url), 'utf8');
+type Scheme = 'light' | 'dark';
+
+/** Resolve our opaque token forms, including light-dark(var(--material), #rrggbb). */
+function color(css: string, name: string, scheme: Scheme): string {
+  const declaration = new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(css)?.[1];
+  if (!declaration) throw new Error(`Missing token --${name}`);
+  const pair = /^light-dark\(([^,]+),\s*(.+)\)$/.exec(declaration);
+  const value = pair ? pair[scheme === 'light' ? 1 : 2]! : declaration;
+  const alias = /^var\(--([\w-]+)\)$/.exec(value);
+  if (alias) return color(css, alias[1]!, scheme);
+  if (!/^#[\da-f]{6}$/i.test(value)) throw new Error(`Unsupported --${name}: ${value}`);
+  return value;
+}
+
+function token(name: string, scheme: Scheme = 'light'): string {
+  return color(CSS, `color-${name}`, scheme);
 }
 
 /** Relative luminance per WCAG 2.x, from an opaque #rrggbb. */
@@ -54,6 +67,48 @@ const navy = token('navy');
 const ink = token('ink');
 const brandRed = token('brand-red');
 const brandRedLight = token('brand-red-light');
+
+describe.each(['light', 'dark'] as const)('%s journal materials', (scheme) => {
+  const paper = token('canvas', scheme);
+  const heading = token('heading', scheme);
+  const body = token('ink', scheme);
+  const accent = token('accent', scheme);
+
+  it('keeps reading, subdued metadata and link text legible on the page', () => {
+    for (const fg of [body, heading, accent, over(body, 0.7, paper), over(heading, 0.7, paper)]) {
+      expect(contrast(fg, paper), `${fg} on ${paper}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it('preserves the map filter and form control boundaries', () => {
+    expect(contrast(over(heading, 0.55, paper), paper)).toBeGreaterThanOrEqual(3);
+    expect(contrast(accent, paper)).toBeGreaterThanOrEqual(3);
+  });
+  it('preserves the opaque stamp paper and navy caption plate', () => {
+    for (const fg of STAMP_INKS) expect(contrast(fg, token('paper', scheme))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(over('#ffffff', 0.7, navy), navy)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe.each(['light', 'dark'] as const)('%s studio materials', (scheme) => {
+  const desk = (name: string) => color(ADMIN_CSS, name, scheme);
+  it.each([
+    ['ink', 'canvas'], ['ink', 'surface'], ['ink', 'input-well'],
+    ['muted', 'surface'], ['muted', 'input-well'], ['studio-accent', 'studio-accent-soft'],
+    ['red-ink', 'surface'], ['warn-ink', 'warn-bg'],
+    ['status-ok-ink', 'status-ok-bg'], ['status-idle-ink', 'status-idle-bg'], ['status-warn-ink', 'status-warn-bg'],
+    ['on-action', 'red'], ['on-action', 'navy'], ['on-action', 'studio-action'],
+  ])('%s on %s clears text AA', (fg, bg) => {
+    expect(contrast(desk(fg), desk(bg))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps the focus ring and control edges distinct from the field and panel', () => {
+    for (const fg of ['line-control', 'studio-accent']) {
+      for (const bg of ['input-well', 'surface', 'canvas']) {
+        expect(contrast(desk(fg), desk(bg)), `${fg} on ${bg}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+});
 
 describe('brand token contrast', () => {
   /**

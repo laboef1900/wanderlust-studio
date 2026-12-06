@@ -72,13 +72,36 @@ window.Auth = (function () {
   // A closed menu's items are not focusable; its <summary> trigger always is.
   function drawerFocusables(sidebar) {
     return Array.from(sidebar.querySelectorAll(
-      'a[href], button:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+      'a[href], button:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
     )).filter((el) => {
       const menu = el.closest('details');
       return !menu || menu.open || el.tagName === 'SUMMARY';
     });
   }
 
+  // The blocking appearance asset supplies Studio chrome copy from ui.ts.
+  // Its listener mounts either the initial login control or the async shell.
+  function mountAppearance(parent) {
+    const labels = window.studioAppearanceLabels;
+    if (!labels || !parent) return;
+    const label = document.createElement('label');
+    label.className = 'appearance-control';
+    label.hidden = true;
+    label.dataset.appearanceControl = '';
+    label.textContent = labels.label;
+    const select = document.createElement('select');
+    select.dataset.appearanceSelect = '';
+    for (const mode of ['system', 'light', 'dark']) {
+      select.add(new Option(labels[mode], mode));
+    }
+    label.append(select);
+    parent.prepend(label);
+    label.dispatchEvent(new Event('appearance:mount', { bubbles: true }));
+  }
+
+  if (window.studioAppearanceLabels && document.body.classList.contains('login-page')) {
+    mountAppearance(document.querySelector('.login-appearance'));
+  }
   function currentNavHref() {
     const p = location.pathname;
     if (p === '/admin' || p === '/admin/index.html') return '/admin/';
@@ -263,6 +286,7 @@ window.Auth = (function () {
     }
     contentArea.appendChild(main);
     body.appendChild(shell);
+    mountAppearance(shell.querySelector('.cms-account-menu__panel'));
 
     document.getElementById('cmsLogoutBtn').addEventListener('click', (e) => {
       e.preventDefault();
