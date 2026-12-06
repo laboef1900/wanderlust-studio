@@ -1662,7 +1662,10 @@ describe('settings endpoints', () => {
     await b.app.close();
   });
 
-  it('GET /settings is admin-only: 401 unauthenticated, 403 for authors', async () => {
+  it('only admins can read image metadata, and a settings save cannot overwrite it', async ({ onTestFinished }) => {
+    vi.stubEnv('RELEASE_TAG', 'v1.2.3');
+    vi.stubEnv('SOURCE_REVISION', '0123456789abcdef0123456789abcdef01234567');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const b = build();
     expect((await b.app.inject({ method: 'GET', url: '/settings' })).statusCode).toBe(401);
     const author = await authed(b, { isAdmin: false, username: 'author' });
@@ -1674,7 +1677,14 @@ describe('settings endpoints', () => {
       ...SETTINGS, aiProviders: SETTINGS.aiProviders.map((p) => ({ ...p, hasApiKey: false })),
       translationPromptDefault: DEFAULT_TRANSLATION_PROMPT, draftingPromptDefault: DEFAULT_DRAFTING_PROMPT,
       reviewUpdatePromptDefault: DEFAULT_REVIEW_UPDATE_PROMPT,
+      appInfo: { version: 'v1.2.3', build: '0123456789' },
     });
+    const saved = await b.app.inject({ method: 'POST', url: '/settings', cookies: admin.cookie,
+      payload: { backupRetention: 5, appInfo: { version: 'v9.9.9', build: 'fake' } } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).not.toHaveProperty('appInfo');
+    const after = await b.app.inject({ url: '/settings', cookies: admin.cookie });
+    expect(after.json()).toMatchObject({ backupRetention: 5, appInfo: res.json().appInfo });
   });
 
   it('POST /settings is admin-only: authors cannot mutate image conversion fields', async () => {

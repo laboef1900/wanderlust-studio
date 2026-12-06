@@ -152,6 +152,9 @@ COPY --from=uploader-build /app/LICENSE /app/NOTICE /app/source-release.json /ap
 COPY --from=uploader-build /app/docs /app/docs
 # Basemap + glyph fonts baked in; the app serves them at /map/ (MAP_DIR=/map-assets).
 COPY --from=mapfetch --chown=1000:1000 /map /map-assets
+ARG RELEASE_TAG=
+ARG SOURCE_REVISION=
+ENV RELEASE_TAG=${RELEASE_TAG} SOURCE_REVISION=${SOURCE_REVISION}
 WORKDIR /app/uploader
 VOLUME ["/data"]
 EXPOSE 3000
