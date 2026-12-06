@@ -88,6 +88,8 @@ docker compose up -d
 
 Open **http://localhost:3000/login** to create your first admin account and walk through the first-run checklist. Street routing automatically downloads and prepares only the countries your multi-stop stories use.
 
+To identify the running Studio image for a bug report, copy **Studio version** and **Build** from **Settings → Site & backups**. Release images show the release tag and the first ten characters of the Git commit. Builds without a valid release pair show `dev` and `unknown`.
+
 ### Build from source
 
 To run your own changes with `IMAGE_TAG=local` (requires access to the `dhi.io/node` hardened base images used in `Dockerfile`):

@@ -75,9 +75,10 @@ const HERO_SIZES = '(max-width: 639px) 100vw, max(100vw, min(120vh, 1080px), 720
         "Geschichte lesen") are the accepted cost: 4.61:1 on opaque canvas,
         down to 3.25:1 over a black frame. Never lower the alpha, and never
         move type off the plate onto the photograph. Below `sm` the panel
-        sits in flow under the photo on the canvas page, so it stays opaque.
+        sits in flow under the photo on the canvas page. Dark mode uses
+        opaque canvas even above the photo; the light exception is not shared.
       */}
-      <div class="max-w-2xl bg-canvas sm:rounded-xl sm:bg-canvas/85 sm:p-6 sm:shadow-2xl">
+      <div class="max-w-2xl bg-canvas sm:rounded-xl sm:bg-canvas/85 sm:p-6 sm:shadow-2xl sm:dark:bg-canvas">
         {/*
           Visually hidden, not removed: it is the page's only <h1> (see the
           @ai-note above). The wordmark in the header already names the site.
@@ -94,11 +95,11 @@ const HERO_SIZES = '(max-width: 639px) 100vw, max(100vw, min(120vh, 1080px), 720
         <a
           href={pathOf(trip)}
           aria-labelledby={titleId}
-          class="group/entry block rounded-lg focus-visible:outline-brand-red"
+          class="group/entry block rounded-lg focus-visible:outline-accent"
         >
           <p class="flex flex-wrap items-center gap-x-2 font-mono text-xs font-semibold tracking-log uppercase">
-            {number !== undefined && <span class="text-brand-red">{entryLabel(number)}</span>}
-            <span class="text-navy/70">{meta}</span>
+            {number !== undefined && <span class="text-accent">{entryLabel(number)}</span>}
+            <span class="text-heading/70">{meta}</span>
           </p>
           {/*
             @ai-warning `break-words` is not cosmetic. A 30-character German
@@ -117,11 +118,11 @@ const HERO_SIZES = '(max-width: 639px) 100vw, max(100vw, min(120vh, 1080px), 720
           */}
           <h2
             id={titleId}
-            class="mt-1.5 text-2xl leading-[1.12] font-extrabold text-balance break-words hyphens-auto text-navy transition-[color] group-hover/entry:text-brand-red sm:text-3xl sm:hyphens-none md:text-4xl"
+            class="mt-1.5 text-2xl leading-[1.12] font-extrabold text-balance break-words hyphens-auto text-heading transition-[color] group-hover/entry:text-accent sm:text-3xl sm:hyphens-none md:text-4xl"
           >
             {trip.data.title}
           </h2>
-          <p class="mt-2 font-mono text-xs tracking-log text-navy/70">
+          <p class="mt-2 font-mono text-xs tracking-log text-heading/70">
             {coordsLabel(trip.data.coordinates)}
           </p>
           {/*
@@ -131,7 +132,7 @@ const HERO_SIZES = '(max-width: 639px) 100vw, max(100vw, min(120vh, 1080px), 720
             phone that says what the story is ABOUT rather than where it was.
           */}
           <p class="mt-3 line-clamp-2 text-sm text-ink/80">{trip.data.excerpt}</p>
-          <span class="mt-4 inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-brand-red">
+          <span class="mt-4 inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-accent">
             <span>{t('home.readStory')}</span>
             <svg
               aria-hidden="true"

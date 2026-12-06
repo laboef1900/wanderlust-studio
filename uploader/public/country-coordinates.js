@@ -120,7 +120,8 @@
       const code = blank(codeInput) || ownsCode() ? '' : codeText();
       if (!problem && found.size === 1) {
         const iso = [...found][0];
-        return { kind: 'found', iso, via: 'name', mismatch: code && code !== iso ? code : '' };
+        const currentCode = codeText();
+        return { kind: 'found', iso, via: 'name', mismatch: currentCode && currentCode !== iso ? currentCode : '' };
       }
       if (code && center(code) && (found.size === 0 || found.has(code))) return { kind: 'found', iso: code, via: 'code', mismatch: '' };
       if (problem) return { kind: problem.kind, name: problem.name };
@@ -171,7 +172,7 @@
         const values = { country: displayName(resolution.iso), code: resolution.via === 'code' ? resolution.iso : resolution.mismatch };
         const atCenter = !blank(latInput) && !blank(lngInput)
           && Number(latInput.value) === point.lat && Number(lngInput.value) === point.lng;
-        if (ownsCoords() || atCenter) text = format(resolution.via === 'code' ? 'countryCenterFromCode' : 'countryCenterFilled', values);
+        if (atCenter) text = format(resolution.via === 'code' ? 'countryCenterFromCode' : 'countryCenterFilled', values);
         else if (blank(latInput) && blank(lngInput)) offer = true;
         else if (blank(latInput) || blank(lngInput)) { text = format('countryCoordsPartial', values); offer = true; }
         else { text = format('countryCoordsKept', values); offer = true; }
@@ -228,7 +229,7 @@
     }
 
     reset();
-    return { reset, setCopy };
+    return { reset, setCopy, refresh: () => render(resolve()) };
   }
 
   root.CountryCoordinates = { wire, lookup, center, normalize };

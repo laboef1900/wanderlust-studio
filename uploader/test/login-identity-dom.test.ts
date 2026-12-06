@@ -15,7 +15,7 @@ const reply = (status: number, body: unknown): Reply => ({ ok: status >= 200 && 
 async function settle() { for (let index = 0; index < 12; index++) await Promise.resolve(); }
 
 function login(siteName: string, descriptor?: string, options: { needsSetup?: boolean; post?: () => Reply } = {}) {
-  const dom = editorDocument(html.slice(0, html.indexOf('<script')));
+  const dom = editorDocument(html);
   const document = Object.assign(dom.document, { title: dom.document.querySelector('title')!.textContent, documentElement: { lang: 'en' } });
   const posts: { url: string; body: string }[] = [];
   const context: Record<string, unknown> = {

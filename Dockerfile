@@ -60,6 +60,7 @@ COPY uploader/ .
 COPY LICENSE NOTICE /app/
 COPY docs/third-party-inventory.json docs/third-party-evidence.json docs/third-party-image-evidence.json /app/docs/
 COPY site/src/i18n/ui.ts /app/site/src/i18n/
+COPY site/public/appearance.js /app/site/public/
 RUN node scripts/copy-fonts.mjs && node scripts/copy-easymde.mjs && node scripts/copy-vendor.mjs && node scripts/copy-legal.mjs uploader "$SOURCE_REPOSITORY" "$SOURCE_REVISION"
 # The build driver and descriptor-test subprocesses are not runtime inputs.
 RUN ["node", "-e", "const fs = require('node:fs'); fs.rmSync('scripts/build-native.mjs'); fs.rmSync('test', { recursive: true, force: true });"]
@@ -152,6 +153,9 @@ COPY --from=uploader-build /app/LICENSE /app/NOTICE /app/source-release.json /ap
 COPY --from=uploader-build /app/docs /app/docs
 # Basemap + glyph fonts baked in; the app serves them at /map/ (MAP_DIR=/map-assets).
 COPY --from=mapfetch --chown=1000:1000 /map /map-assets
+ARG RELEASE_TAG=
+ARG SOURCE_REVISION=
+ENV RELEASE_TAG=${RELEASE_TAG} SOURCE_REVISION=${SOURCE_REVISION}
 WORKDIR /app/uploader
 VOLUME ["/data"]
 EXPOSE 3000

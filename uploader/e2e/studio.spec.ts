@@ -12,6 +12,41 @@ test.beforeEach(async ({ context }) => {
   });
 });
 
+test('Site & backups identifies the running Studio only after Settings loads', async ({ page }, info) => {
+  const path = '/admin/settings.html';
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(path));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  const loading = page.waitForResponse(response => response.url() === studio.base + '/settings');
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const response = await loading;
+  expect(response.ok()).toBe(true);
+  const { version, build } = (await response.json()).appInfo;
+  const tab = page.getByRole('tab', { name: 'Site & backups' });
+  await tab.click();
+  const infoLine = page.locator('#appInfo');
+  await expect(infoLine).toBeVisible();
+  await expect(infoLine).toContainText('Studio version');
+  await expect(infoLine.getByRole('definition')).toHaveText([version, build]);
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(infoLine).toBeInViewport();
+    await infoLine.getByText(build, { exact: true }).dblclick();
+    expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe(build);
+    expect(await infoLine.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`settings-build-${width}.png`) });
+  }
+  await tab.focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Publishing', exact: true })).toBeFocused();
+
+  // A failed read is not evidence that this is a development build.
+  await page.route(studio.base + '/settings', route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.locator('#settingsLoadStatus')).toContainText('Could not load settings');
+  await expect(infoLine).toBeHidden();
+});
+
 test('sign in, save/reload, recover an expired session, and publish through a keyboard-safe dialog', async ({ page, context }, info) => {
   const editor = `/admin/editor.html?tk=${studio.tk}`;
   await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
@@ -162,4 +197,30 @@ test('rendered admin fields have nonempty accessible names after initialization'
     const fields = page.locator('input:not([type="hidden"]):visible, textarea:visible, select:visible');
     for (const field of await fields.all()) await expect(field, `${name}: ${await field.getAttribute('id')}`).toHaveAccessibleName(/\S/);
   }
+});
+
+test('the Studio account menu controls the Markdown writing surface as well as shell chrome', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  const editor = `/admin/editor.html?tk=${studio.tk}`;
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
+  const appearance = page.getByRole('combobox', { name: 'Appearance', exact: true });
+  await appearance.selectOption('dark');
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  await expect(page).toHaveURL(studio.base + editor);
+  await page.locator('#deMarkdownMode').click();
+  const manuscript = page.locator('#deMarkdownBody .CodeMirror');
+  const workspace = page.locator('.cms-workspace');
+  const darkPaper = await workspace.evaluate(el => getComputedStyle(el).backgroundColor);
+  await expect(manuscript).toHaveCSS('background-color', darkPaper);
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await page.locator('#cmsAccountMenu summary').press('Enter');
+  await expect(appearance).toHaveValue('dark');
+  await page.keyboard.press('Tab');
+  await expect(appearance).toBeFocused();
+  await appearance.press('s');
+  await expect(appearance).toHaveValue('system');
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+  await expect(manuscript).not.toHaveCSS('background-color', darkPaper);
 });

@@ -76,7 +76,7 @@ const alt = heroAltOf(trip);
     // `scale-[1.04]` on the <RemoteImage> below never had this bug. Never
     // widen this to `transition-all` or `transition-colors` — both interpolate
     // `outline-color` and turn the focus ring into a 1.5px smudge (global.css).
-    'group relative grid h-full min-w-0 overflow-hidden rounded-xl bg-navy shadow-sm transition-[transform,translate,box-shadow] duration-500 hover:shadow-xl hover:ring-2 hover:ring-brand-red active:shadow-xl active:ring-2 active:ring-brand-red motion-safe:hover:-translate-y-1 sm:block',
+    'group relative grid h-full min-w-0 overflow-hidden rounded-xl bg-navy shadow-sm transition-[transform,translate,box-shadow] duration-500 hover:shadow-xl hover:ring-2 hover:ring-accent active:shadow-xl active:ring-2 active:ring-accent motion-safe:hover:-translate-y-1 sm:block',
     cover ? 'min-h-28 grid-cols-[6rem_minmax(0,1fr)] sm:min-h-0' : 'grid-cols-1',
   ]}
 >
@@ -101,8 +101,8 @@ const alt = heroAltOf(trip);
       so a 280px tile keeps most of its photograph clear. Below sm the caption
       sits on solid navy under the photograph. */}
   <div class="relative self-center sm:absolute sm:inset-x-0 sm:bottom-0">
-    <div class:list={['hidden bg-gradient-to-t from-navy/92 to-transparent sm:block', lead ? 'h-10 lg:h-18' : 'h-10']}></div>
-    <div class:list={['bg-navy p-4 text-white sm:bg-navy/92 sm:pt-0.5', lead && 'lg:px-5 lg:pb-5']}>
+    <div class:list={['hidden bg-gradient-to-t from-navy/92 to-transparent sm:block dark:from-navy', lead ? 'h-10 lg:h-18' : 'h-10']}></div>
+    <div class:list={['bg-navy p-4 text-white sm:bg-navy/92 sm:pt-0.5 sm:dark:bg-navy', lead && 'lg:px-5 lg:pb-5']}>
       {/* Mobile captions grow with the title; only fixed desktop tiles clamp. */}
       <h3
         id={titleId}

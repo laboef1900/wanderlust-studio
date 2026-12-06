@@ -1270,9 +1270,12 @@ acceptance, and never save/publish automatically. A draft/locale/post change inv
 and presented results; acceptance checks the snapshot again. `/ai-config` has a separate
 15-second abortable read deadline. Suggestions and keys are not persisted.
 
-Article translation (#550) sends only bounded, opaque article-local text slots and locale
-codes as its user message. Image URLs, binaries, EXIF/GPS, shared fields, routes and unrelated
-metadata never enter its inference payload. Authenticated, no-store `POST /translation/prepare` and
+Article translation sends bounded, opaque article-local text slots and locale codes as its user
+message. Author-entered words can identify places. Structured image references, binaries,
+EXIF/GPS, shared waypoint names, routes and unrelated metadata are excluded. For country, key
+facts and hero/title alt text, literal ranges (file references, numbers, dates and supported
+units) are retained outside the model; ambiguous inputs and model-injected literals are
+refused. Authenticated, no-store `POST /translation/prepare` and
 `/translation/validate` perform source analysis only: no model calls or writes. Their handler
 sets an explicit `application/json` content type before every send it makes, so echoed
 article text is never served as HTML (#614). The compiler reconstructs from the source,

@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>New post</title>
+    <script src="/admin/vendor/appearance.js"></script>
     <link rel="stylesheet" href="/admin/admin.css" />
     <link rel="stylesheet" href="/admin/editor-gpx.css" />
     <link rel="stylesheet" href="/admin/editor-stop-route.css" />
@@ -321,6 +322,7 @@
                 <input id="deHeroFormat" type="hidden" />
               </div>
             </details>
+            <details class="editor-inspector-group editor-image-section title-image-editor" id="deTitleImage"></details>
             <div class="editor-inspector-group" id="deStoryDetails">
               <label for="deExcerpt">Excerpt (DE)</label>
               <textarea id="deExcerpt" class="editor-autofit" rows="3" placeholder="Eine kurze Zusammenfassung des Reiseberichts…"></textarea>
@@ -342,8 +344,6 @@
                 <button type="button" id="deAddKeyFact" class="btn-secondary">Add key fact</button>
               </details>
             </div>
-
-            <details class="editor-inspector-group editor-image-section title-image-editor" id="deTitleImage"></details>
           </section>
 
           <section class="editor-inspector-locale" data-inspector-locale="en" aria-labelledby="enStoryDetailsHeading" hidden>
@@ -389,6 +389,7 @@
                 <input id="enHeroFormat" type="hidden" />
               </div>
             </details>
+            <details class="editor-inspector-group editor-image-section title-image-editor" id="enTitleImage"></details>
             <div class="editor-inspector-group" id="enStoryDetails">
               <label for="enExcerpt">Excerpt (EN)</label>
               <textarea id="enExcerpt" class="editor-autofit" rows="3" placeholder="A short summary of the story…"></textarea>
@@ -410,8 +411,6 @@
                 <button type="button" id="enAddKeyFact" class="btn-secondary">Add key fact</button>
               </details>
             </div>
-
-            <details class="editor-inspector-group editor-image-section title-image-editor" id="enTitleImage"></details>
           </section>
 
           <!-- Closed by default: its summary line carries date, code, region and
@@ -601,6 +600,8 @@
           <textarea id="translationBody" class="article-translation__source" rows="16" readonly></textarea>
           <label id="translationImagesLabel" for="translationImages"></label>
           <textarea id="translationImages" class="article-translation__source" rows="6" readonly></textarea>
+          <h3 id="translationDetailsLabel"></h3>
+          <dl id="translationDetails" aria-labelledby="translationDetailsLabel"></dl>
           <label id="translationReplaceRow" class="check-field" hidden>
             <input id="translationReplace" type="checkbox" />
             <span id="translationReplaceLabel"></span>
@@ -2577,11 +2578,28 @@
         }
       }
 
+      const heroControlNames = ['Src', 'Width', 'Height', 'Format', 'FocusX', 'FocusY', 'Alt'];
+      function translationDetails(locale) {
+        const hero = Object.fromEntries(heroControlNames.map(key => [key, String($(locale + 'Hero' + key).value)]));
+        const titleImage = titleImages[locale].get() || null;
+        return { hero, titleImage, titleAlt: $(locale + 'TitleImageAlt').value, country: $(locale + 'Country').value,
+          facts: Array.from($(locale + 'KeyFactsList').querySelectorAll('.keyfact-row'), row =>
+            [row.querySelector('.keyfact-label').value, row.querySelector('.keyfact-value').value]) };
+      }
+      function assignTranslationDetails(locale, value) {
+        $(locale + 'Country').value = value.country;
+        populateKeyFacts(locale, undefined, value.facts);
+        for (const key of heroControlNames) $(locale + 'Hero' + key).value = value.hero[key];
+        HeroFocus.sync(locale);
+        titleImages[locale].set(value.titleImage && { ...value.titleImage, alt: value.titleAlt });
+      }
+
       function translationSnapshot() {
         const draft = buildPayload();
         for (const locale of ['de', 'en']) {
           draft[locale].title = $(locale + 'Title').value;
           draft[locale].excerpt = $(locale + 'Excerpt').value;
+          draft[locale].details = translationDetails(locale);
         }
         return {
           identity: currentTk, formVersion, base: loadedUpdatedAt, generation: guard.snapshot(),
@@ -2610,9 +2628,11 @@
         const images = locale === 'de' ? deImages : enImages;
         const withImages = Object.hasOwn(patch, 'images');
         const before = { title: title.value, excerpt: excerpt.value, bodyMarkdown: cm.getValue(), images: structuredClone(images) };
+        if (patch.details) before.details = translationDetails(locale);
         const assignFields = (value) => {
           title.value = value.title;
           excerpt.value = value.excerpt;
+          if (patch.details) assignTranslationDetails(locale, value.details);
           if (!withImages) return;
           for (const key of Object.keys(images)) delete images[key];
           Object.assign(images, value.images);
@@ -2633,6 +2653,7 @@
         linkMap: (sourceLocale) => linkDialog.map(sourceLocale),
         availability: () => ({ locales: language?.locales || [], blocked: loadBlocked || pendingSaves > 0 || writeRecovery.unresolved() }),
         didCommit: (locale) => {
+          countryCoords.refresh();
           storyReview?.invalidate();
           excerptAssist?.invalidate();
           galleryEditors[locale].refresh();
@@ -2641,6 +2662,7 @@
           tabsApi.select(locale);
           activateLocale(locale);
           fitTextarea($(locale + 'Title'));
+          $(locale + 'HeroStatus').textContent = '';
           fitTextarea($(locale + 'Excerpt'));
           updateLocaleChip();
           return backedUp;

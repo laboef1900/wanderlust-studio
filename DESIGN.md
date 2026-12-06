@@ -253,6 +253,27 @@ stops sampling whatever coastline passes behind it.
 
 ### Named Rules
 
+**Appearance: System, Light, Dark.** System follows the device, including changes
+while a page is open; Light and Dark are explicit browser preferences. Returning
+to System removes the override. The journal and Studio share a choice only when
+they share an origin. There is no reader profile or server setting.
+
+| Material or role | Journal in dark mode | Editorial Desk in dark mode |
+|---|---|---|
+| Canvas | `--color-canvas` `#111e2b` | `--canvas` `#141b22` |
+| Reading ink | `--color-ink` `#dbe4ed` | `--ink` `#edf1f5`; `--muted` `#b5c0cc` |
+| Heading / secondary accent | `--color-heading` `#eef3f8` | `--studio-accent` `#a2c8ec` |
+| Signal red on dark | `--color-accent` `#ff5a4e` | `--red-ink` `#ff5a4e` |
+| Physical surfaces | Photo captions retain navy `#142a42`; stamp paper stays `#fbfbfd` | `--surface` `#202932`; `--input-well` `#19212a` |
+
+Dark paper does not invert a photograph, a map, a syntax-highlighted code
+block or an action button. The journal's dark hero text has an opaque plate.
+Studio keeps white on the physical navy/red fills and uses lighter ink for
+links, focus and destructive text. Its desktop background retains the same
+radial cloud and diagonal gradient: `#10161c` → `#18212a` → `#212c36` →
+`#29343f` → `#303d49`. Both language editions of the standalone software
+notices use an opaque reading panel and the same appearance control.
+
 **The Opaque Plate Rule.** Type never reads against a photograph through a
 scrim. Where text must sit on an image it gets its own plate — navy for
 white type, canvas for dark ink — and the scrim is then free to stay light so
@@ -1137,7 +1158,7 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   language appends the code in parentheses — Excerpt (DE), Permalink (EN), Tagline (DE) —
   never the language name; only the locale tabs spell the language out.
 - **Story details section titles are the one uppercase register** (owner decision,
-  2026-11-10). Every section title in the inspector — Hero image, Key facts, Title image,
+  2026-11-10). Every section title in the inspector — Hero image, Title image, Key facts,
   Expedition details, Route along stops, GPX route, Taxonomy, Revisions — and the locale
   heading above them is uppercase, 13px/700, tracked 0.05em, in the body face. The status
   line under a title ("1 Oct 2026 · RO · Europe · 1 stop", "Missing date") stays sentence
@@ -1436,8 +1457,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   technology) and kept on one line at every width. It also works for a language that is not
   selected for publication; the dialog then says the result stays a private draft. Its native dialog
   names the direction and provider/endpoint/model before an explicit inference action, then
-  shows readonly title, excerpt, complete Markdown and article-local image text for review.
-  Existing target content requires a separate unchecked replacement confirmation. Apply and
+  shows readonly title, excerpt, complete Markdown, article-local image text, hero and title
+  image references, framing, alt text, country and ordered key facts for review. Missing source
+  values identify removals. Even a metadata-only target needs unchecked replacement consent. Apply and
   Discard remain distinct; cancellation never applies partial output. The dialog traps focus,
   returns it to the trigger, and scrolls within a narrow phone viewport without horizontal
   overflow. A nearby **Undo translation** restores the complete applied patch until intervening
@@ -1471,9 +1493,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   Story details uses the shared **Tinted Paper & Capsules (3B)** control vocabulary, tuning
   its input wells to `rgb(255 255 255 / 0.76)` against the tinted rail (`#f6f8fa` inside
   the hero/title cards) and keeping `--radius-lg` on multi-line waypoint lookup results.
-- Within each locale, Story details leads with the hero thumbnail and excerpt, followed by
-  country and permalink. Key facts fold behind a live row count without removing their values
-  from the draft. The optional title image and expedition/route sections remain available.
+- Within each locale, Story details starts with the hero image, then the optional title
+  image. Excerpt, country, permalink and key facts follow. Key facts fold behind a live
+  row count without removing their values from the draft. Expedition and route details stay below.
   The phone title uses a smaller display scale and tighter spacing to expose the manuscript sooner.
   Below 52rem the audit-to-title gap, title-field margin and title-to-body gap are reduced
   without shrinking the touch targets or changing the manuscript's reading size.

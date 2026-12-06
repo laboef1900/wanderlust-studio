@@ -11,7 +11,7 @@ const script = readFileSync('public/country-coordinates.js', 'utf8');
 
 type Lookup = { kind: 'found'; iso: string } | { kind: 'empty' | 'unknown' | 'ambiguous' };
 type Row = [string, number, number, ...string[]];
-interface Wired { reset(): void; setCopy(copy: Record<string, string>, lang?: string): void }
+interface Wired { reset(): void; refresh(): void; setCopy(copy: Record<string, string>, lang?: string): void }
 interface Api {
   lookup(text: string): Lookup;
   center(iso: string): { lat: number; lng: number } | null;
@@ -286,6 +286,25 @@ describe('automatic coordinates in the editor', () => {
     expect(page.coords()).toEqual(['', '']);
     expect(page.code.value).toBe('');
     expect(page.status.textContent).toBe('');
+  });
+
+  it('refreshes guidance for a programmatic country edit without claiming the old centre or rewriting shared fields', () => {
+    const page = editor();
+    page.commit('en', 'Greece');
+    const previous = page.coords();
+    page.written.length = 0;
+    page.en.value = 'Italy';
+    page.wired.refresh();
+    expect(page.status.textContent).toBe('kept mismatch GR');
+    expect(page.button.hidden).toBe(false);
+    expect(page.coords()).toEqual(previous);
+    expect(page.code.value).toBe('GR');
+    expect(page.written).toEqual([]);
+    page.en.value = 'Greece';
+    page.wired.refresh();
+    expect(page.status.textContent).toBe('filled Greece');
+    expect(page.button.hidden).toBe(true);
+    expect(page.written).toEqual([]);
   });
 
   it('refuses to choose when the German and English names disagree', () => {
