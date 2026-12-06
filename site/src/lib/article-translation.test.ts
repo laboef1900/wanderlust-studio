@@ -283,6 +283,131 @@ describe('article translation protected source compiler', () => {
     expect(prepared.slots).toEqual([]);
     expect(await validateTranslation(source, { translations: [] })).toEqual(source.source);
   });
+
+  it('refuses ambiguous source details, unsafe keys, collisions and oversize fields before inference', async () => {
+    const input = fixture();
+    for (const facts of [[['Tag', 'A12B']], [['Tag', '10 unknownunits']], [['Neue\nZeile', 'Berg']],
+      [['A', 'B'], [' Ａ ', 'C']], [['__proto__', 'X']], [['', 'Wert']], [['Schlüssel', '  ']]]) {
+      await rejectInput({ ...input, source: { ...input.source, details: { country: '', heroAlt: '', titleAlt: '', facts } } }, 'translation_details_invalid');
+    }
+    for (const facts of [Array.from({ length: 101 }, (_, i) => ['Label' + i, 'value']), [['A', 'X'.repeat(2001)]],
+      Array.from({ length: 9 }, (_, i) => ['Label' + i, 'X'.repeat(1999)])]) {
+      await rejectInput({ ...input, source: { ...input.source, details: { country: '', heroAlt: '', titleAlt: '', facts } } }, 'translation_input_limit');
+    }
+  });
+
+  it.each(['/tmp/Private Summer Photos/boat.jpg', '/tmp/Private.v2 Summer Photos/boat.jpg', 'Weg (privat)/Boot.jpg',
+    'Weg (privat) /Boot.jpg', 'Blick /Private(Gruppe)/Weg.jpg', 'Foto „Private Tour.jpg', 'Foto "Private Tour.jpg“',
+    'Private Camp.jpg', 'Private Trips/boat.jpg', 'Foto Düsseldorf–Köln.jpg', 'Private Archiv.001',
+    'boat.jpg Private Camp', '(Private Tour.jpg )', '[Archiv (privat)/Mein Foto.jpg]', 'Info /Private Camp',
+    '1. Unbekannt 2026', '10 km (per fortnight)', '10 km (pro unbekanntem Tag)',
+    'Datei „Private 5 km/h“', 'Archiv "Private 01/02/2026"', 'Kosten XYZ 15',
+    '10–15 Knoten', '10-15-unknown', '2 Millionen Knoten', '2 million km per fortnight',
+    '08:30 XYZ', '08:30 (unknown)', '08:30 Private/Camp Summer', '5° unbekannt'])(
+    'refuses the ambiguous detail %s during both preparation and validation', async value => {
+      const base = fixture('');
+      const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Info', value]] } } };
+      await rejectInput(input, 'translation_details_invalid');
+      await rejectOutput(input, { translations: [] }, 'translation_details_invalid');
+    });
+
+  it('keeps parentheses outside translated leaves and refuses provider-inserted delimiters', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: 'Nord (oberer Gipfel)', titleAlt: '', facts: [] } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(['Nord', 'oberer Gipfel']);
+    const translations = slots.map(s => ({ id: s.id, text: s.text === 'Nord' ? 'North' : 'upper summit' }));
+    expect((await validateTranslation(input, { translations })).details?.heroAlt).toBe('North (upper summit)');
+    await rejectOutput(input, { translations: translations.map(s => ({ ...s, text: '(' + s.text + ')' })) });
+  });
+
+  it.each([
+    ['Archiv.001', [], 'Archiv.001'],
+    ['Private/Archiv.001', [], 'Private/Archiv.001'],
+    ['Die Wanderung (wir liefen mit 5 km/h zum Gipfel)', ['Die Wanderung', 'wir liefen mit', 'zum Gipfel'],
+      'The hike (we walked at 5 km/h to the summit)'],
+    ['Fahrt um 08:30 UTC zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 UTC to the summit'],
+    ['Fahrt um 08:30 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 to the summit'],
+    ['Lookout at +47.3769, +8.5417 above the lake', ['Lookout at', 'above the lake'], 'Aussicht bei +47.3769, +8.5417 über dem See'],
+    ['Fahrt um 08:30 Europe/Kyiv zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 Europe/Kyiv to the summit'],
+    ['Fahrt um 08:30 Etc/GMT+1 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 Etc/GMT+1 to the summit'],
+    ['James’ photo from "boat.jpg"', ['James', 'photo from'], 'James’ Foto aus "boat.jpg"'],
+    ["Hikers' photo from 'boat.jpg'", ['Hikers', 'photo from'], "Wanderer' Foto aus 'boat.jpg'"],
+    ['May I try 15 km', ['May I try'], 'Darf ich versuchen 15 km'],
+    ['Reise um 08:30 Uhr', ['Reise um'], 'Journey at 08:30 Uhr'],
+    ['Abfahrt am 1. Mai 2026 um 3:45 PM zum Gipfel', ['Abfahrt am', 'um', 'zum Gipfel'],
+      'Depart on 1. Mai 2026 at 3:45 PM to the summit'],
+  ] as const)('round-trips every literal and translates surrounding prose in %s', async (value, expected, result) => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: value, titleAlt: '', facts: [] } } };
+    const words: Record<string, string> = { 'Die Wanderung': 'The hike', 'wir liefen mit': 'we walked at',
+      'zum Gipfel': 'to the summit', 'Fahrt um': 'Ride at', 'Reise um': 'Journey at', 'Abfahrt am': 'Depart on', um: 'at',
+      James: 'James', Hikers: 'Wanderer', 'photo from': 'Foto aus', 'May I try': 'Darf ich versuchen',
+      'Lookout at': 'Aussicht bei', 'above the lake': 'über dem See' };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(expected);
+    const patch = await validateTranslation(input, { translations: slots.map(s => ({ id: s.id, text: words[s.text] })) });
+    expect(patch.details?.heroAlt).toBe(result);
+  });
+
+  it.each([
+    ['quantity', ['10 km', 'USD 15', '20 EUR', '5 million miles per hour']],
+    ['instant', ['2026-12-06', '08.12.2026', 'UTC 08:30', '08:30 Europe/Kyiv']],
+    ['coordinate', ['+47.3769, +8.5417', '-12.5; +71.25']],
+  ] as const)('binds complete %s atoms and their range operators outside all prose slots', async (_, ends) => {
+    const base = fixture('');
+    const ranges = ends.flatMap(left => ends.flatMap(right => [' bis ', ' to ', '–', ' through '].map(op => left + op + right)));
+    const facts = ranges.map((range, i) => [`Info ${i}`, `From: ${range}; beyond`]);
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(ranges.flatMap(() => ['Info', 'From', 'beyond']));
+    const translations = slots.map(({ id, text }) => ({ id, text: text === 'From' ? 'Start' : text === 'beyond' ? 'weiter' : 'Fakt' }));
+    expect((await validateTranslation(input, { translations })).details?.facts)
+      .toEqual(ranges.map((range, i) => [`Fakt ${i}`, `Start: ${range}; weiter`]));
+    await rejectOutput(input, { translations: translations.map(s => s.text === 'weiter' ? { ...s, text: 'plus USD 10' } : s) });
+  });
+
+  it('translates complete recognized country aliases only in the country field', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '  U.S. Virgin Is.  ', heroAlt: 'Gipfel', titleAlt: 'U.S.A.', facts: [] } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(['U.S. Virgin Is.', 'Gipfel']);
+    const translated = slots.map(s => ({ id: s.id, text: s.text === 'Gipfel' ? 'Peak' : 'U.S.A.' }));
+    expect((await validateTranslation(input, { translations: translated })).details)
+      .toEqual({ country: '  U.S.A.  ', heroAlt: 'Peak', titleAlt: 'U.S.A.', facts: [] });
+    for (const [i, replacement] of [[0, 'Private U.S. Virgin Is.'], [0, 'photo.jpg'], [1, 'U.S.A.']] as const) {
+      await rejectOutput(input, { translations: translated.map((s, n) => n === i ? { ...s, text: replacement } : s) });
+    }
+    await rejectInput({ ...input, source: { ...input.source, details: { ...input.source.details, heroAlt: 'U.S. Virgin Is.' } } }, 'translation_details_invalid');
+  });
+
+  it.each(['miles', 'Kilometer', 'km per h', 'million km', 'Nordost'])(
+    'rejects a replacement that turns a standalone fact into a protected unit: %s', async unit => {
+      const base = fixture('');
+      const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Typ', 'Berg'], ['Maß', unit]] } } };
+      const { slots } = await prepareTranslation(input);
+      expect(slots.map(s => s.text)).toEqual(['Typ', 'Berg', 'Maß']);
+      await rejectOutput(input, { translations: slots.map(s => ({ id: s.id, text: s.text === 'Berg' ? unit : s.text })) });
+    });
+
+  it('rejects prose that would join an adjacent literal after reconstruction', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: 'Fast 5 km', titleAlt: '', facts: [] } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(['Fast']);
+    await rejectOutput(input, { translations: [{ id: slots[0]!.id, text: 'North' }] });
+  });
+
+  it('refuses injected literals, non-round-trippable output, unsafe or colliding labels without a partial patch', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Name', 'Berg'], ['Weg', '15 km']] } } };
+    const { slots } = await prepareTranslation(input);
+    for (const replacement of ['Berg +45.12', 'Berg photo.jpg', '13 miles', 'Berg https://host.test', 'Berg .env', 'line\nbreak',
+      'line\rbreak', 'line\tbreak', 'line\u2028break', '__proto__', 'constructor', ' ＷＥＧ ', 'Weg', 'x'.repeat(257)]) {
+      const translations = slots.map(({ id, text }) => ({ id, text: text === 'Name' ? replacement : text }));
+      await rejectOutput(input, { translations });
+    }
+  });
 });
 
 describe('article translation renderer-backed metadata authority and fragments', () => {

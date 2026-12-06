@@ -3,7 +3,26 @@
 window.EditorTranslation = (function () {
   'use strict';
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const fields = (draft) => ({ title: draft.title, excerpt: draft.excerpt, bodyMarkdown: draft.bodyMarkdown, images: structuredClone(draft.images) });
+  const bodyFields = ({ title, excerpt, bodyMarkdown, images }) => ({ title, excerpt, bodyMarkdown, images });
+  const affected = draft => ({ ...bodyFields(draft), details: draft.details });
+  const textDetails = ({ country, hero, titleAlt, facts }) => ({ country, heroAlt: hero.Alt, titleAlt, facts });
+  const validRows = rows => {
+    const seen = new Set();
+    return Array.isArray(rows) && rows.every(row => {
+      if (!Array.isArray(row) || row.length !== 2 || !row.every(v => typeof v === 'string' && v.trim() && !/[\r\n]/.test(v))) return false;
+      const key = row[0].trim().normalize('NFKC').toLowerCase();
+      if (seen.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  function complete({ hero, titleImage, titleAlt, facts }) {
+    const dimension = v => /^[1-9]\d*$/.test(v) && Number.isSafeInteger(Number(v));
+    const focus = v => /^(?:100|[1-9]?\d)$/.test(v);
+    return validRows(facts) && (titleImage || !titleAlt) && (hero.Src
+      ? dimension(hero.Width) && dimension(hero.Height) && ['', 'jpeg'].includes(hero.Format) && focus(hero.FocusX) && focus(hero.FocusY)
+      : !hero.Alt && !hero.Width && !hero.Height && !hero.Format && Number(hero.FocusX || 50) === 50 && Number(hero.FocusY || 50) === 50);
+  }
   const describe = (config) => {
     if (!config || typeof config.providerId !== 'string' || !config.providerId ||
         typeof config.providerName !== 'string' || !config.providerName ||
@@ -40,13 +59,14 @@ window.EditorTranslation = (function () {
     let undoRecord = null;
     let applying = false;
     let queuedCloseEvents = 0;
-    const text = (key, values = {}) => Object.entries(values).reduce((value, [name, replacement]) => value.replaceAll('{' + name + '}', replacement), copy[key]);
+    const text = (key, values = {}) => copy[key].replace(/\{(\w+)\}/g, (match, name) => values[name] ?? match);
     const localeName = (locale) => copy[locale === 'de' ? 'translationGerman' : 'translationEnglish'];
 
     for (const [id, key] of Object.entries({ translationUndo: 'translationUndo',
       translationClose: 'translationDiscard', translationData: 'translationData', translationLibrary: 'translationLibrary',
       translationTitleLabel: 'translationTitle', translationExcerptLabel: 'translationExcerpt',
-      translationBodyLabel: 'translationBody', translationImagesLabel: 'translationImages', translationSettings: 'translationSettings' })) $(id).textContent = copy[key];
+      translationBodyLabel: 'translationBody', translationImagesLabel: 'translationImages', translationDetailsLabel: 'translationDetails',
+      translationSettings: 'translationSettings' })) $(id).textContent = copy[key];
     // The visible word leads the accessible name (WCAG 2.5.3); the icon is decoration.
     const triggerLabel = document.createElement('span');
     triggerLabel.className = 'btn-icon__label';
@@ -90,6 +110,7 @@ window.EditorTranslation = (function () {
     function clearResult() {
       result.hidden = true;
       for (const id of ['translationTitle', 'translationExcerpt', 'translationBody', 'translationImages']) $(id).value = '';
+      $('translationDetails').replaceChildren();
       consent.checked = false;
       $('translationReplaceRow').hidden = true;
       apply.hidden = true;
@@ -104,7 +125,7 @@ window.EditorTranslation = (function () {
       trigger.hidden = snapshot.locales.length !== 2;
       trigger.disabled = snapshot.blocked;
       if (undoRecord && (!same(undoRecord.context, undoContext(snapshot)) ||
-          !same(fields(snapshot.draft[undoRecord.locale]), undoRecord.after))) undoRecord = null;
+          !same(affected(snapshot.draft[undoRecord.locale]), undoRecord.after))) undoRecord = null;
       undo.hidden = !undoRecord;
     }
     function invalidate() {
@@ -150,6 +171,7 @@ window.EditorTranslation = (function () {
       if (error.name === 'TimeoutError') return copy.translationTimedOut;
       if (error.name === 'AbortError') return copy.translationCancelled;
       if (stage === 'links') return copy.translationLinksFailed;
+      if (error.code === 'translation_details_invalid') return copy.translationDetailsInvalid;
       if (error.code === 'translation_invalid_input' && withLinks) return copy.translationLinksInvalid;
       if (error.code === 'translation_input_limit') return copy.translationLimit;
       if (error.code === 'translation_unsupported_source') return copy.translationUnsupported;
@@ -191,6 +213,11 @@ window.EditorTranslation = (function () {
       if (!dialog.open) dialog.showModal();
       run.disabled = true;
       if (!eligible(snapshot)) { say(copy.translationUnavailable, 'unavailable'); return; }
+      if (![snapshot.sourceLocale, snapshot.targetLocale].every(loc => complete(snapshot.draft[loc].details))) {
+        runLabel.textContent = copy.translationPrepare;
+        say(copy.translationDetailsInvalid, 'error');
+        return;
+      }
       const request = { epoch, snapshot, controller: new AbortController(), prepared: null, output: null, flushing: true };
       active = request;
       let config = null;
@@ -209,8 +236,10 @@ window.EditorTranslation = (function () {
         if (!current(request)) return;
         withLinks = Array.isArray(links);
         stage = 'prepare';
+        const source = request.snapshot.draft[request.snapshot.sourceLocale];
+        const target = request.snapshot.draft[request.snapshot.targetLocale];
         const input = { sourceLocale: request.snapshot.sourceLocale, targetLocale: request.snapshot.targetLocale,
-          source: fields(request.snapshot.draft[request.snapshot.sourceLocale]), ...(links ? { links } : {}) };
+          source: { ...bodyFields(source), details: textDetails(source.details) }, ...(links ? { links } : {}) };
         const plan = await json('/translation/prepare', request, input);
         if (!current(request)) return;
         if (!plan || !Array.isArray(plan.slots) || !Array.isArray(plan.warnings)) throw new Error('Article translation source request failed');
@@ -233,9 +262,9 @@ window.EditorTranslation = (function () {
         config.apiKey = null;
         stage = 'inference';
         say(text('translationRunning', { target: localeName(input.targetLocale) }), 'translating');
-        const output = await window.LLM.translateArticle({ baseUrl: prepared.baseUrl, model: prepared.model,
+        const output = plan.slots.length ? await window.LLM.translateArticle({ baseUrl: prepared.baseUrl, model: prepared.model,
           timeoutMs: prepared.timeoutMs, apiKey, sourceLocale: input.sourceLocale, targetLocale: input.targetLocale,
-          prompt: prepared.prompt, slots: plan.slots, signal: request.controller.signal });
+          prompt: prepared.prompt, slots: plan.slots, signal: request.controller.signal }) : { translations: [] };
         if (!current(request)) return;
         apiKey = null;
         say(copy.translationValidating, 'validating');
@@ -243,16 +272,71 @@ window.EditorTranslation = (function () {
         if (!current(request)) return;
         // Server validation is authoritative; still reject an accidental contract
         // drift rather than letting extra response keys reach the form.
-        if (!patch || Object.keys(patch).sort().join(',') !== 'bodyMarkdown,excerpt,images,title' ||
+        if (!patch || Object.keys(patch).sort().join(',') !== 'bodyMarkdown,details,excerpt,images,title' ||
             !['title', 'excerpt', 'bodyMarkdown'].every((key) => typeof patch[key] === 'string') ||
-            !patch.images || typeof patch.images !== 'object' || Array.isArray(patch.images)) throw new Error('Invalid article translation response');
-        request.output = fields(patch);
-        const target = request.snapshot.draft[request.snapshot.targetLocale];
-        request.replace = !!(target.title || target.excerpt || target.bodyMarkdown || Object.keys(target.images).length);
+            !patch.images || typeof patch.images !== 'object' || Array.isArray(patch.images) ||
+            !patch.details || Object.keys(patch.details).sort().join(',') !== 'country,facts,heroAlt,titleAlt' ||
+            !['country', 'heroAlt', 'titleAlt'].every(k => typeof patch.details[k] === 'string' && !/[\r\n]/.test(patch.details[k])) ||
+            !validRows(patch.details.facts) || patch.details.facts.length !== source.details.facts.length ||
+            (!source.details.hero.Src && patch.details.heroAlt) || (!source.details.titleImage && patch.details.titleAlt)) throw new Error('Invalid article translation response');
+        const details = { ...source.details, hero: { ...source.details.hero, Alt: patch.details.heroAlt },
+          titleAlt: patch.details.titleAlt, country: patch.details.country, facts: patch.details.facts };
+        request.output = { ...bodyFields(patch), details };
+        request.replace = !!(target.title || target.excerpt || target.bodyMarkdown || Object.keys(target.images).length ||
+          target.details.country || target.details.facts.length || target.details.hero.Src || target.details.titleImage);
         $('translationTitle').value = patch.title;
         $('translationExcerpt').value = patch.excerpt;
         $('translationBody').value = patch.bodyMarkdown;
         $('translationImages').value = JSON.stringify(patch.images, null, 2);
+        $('translationImages').rows = Object.keys(patch.images).length ? 6 : 1;
+        const absent = existing => existing ? copy.translationClear : copy.translationNone;
+        const row = label => {
+          const term = document.createElement('dt'), description = document.createElement('dd');
+          term.textContent = label;
+          $('translationDetails').appendChild(term);
+          $('translationDetails').appendChild(description);
+          return description;
+        };
+        const reviewText = (element, value, fallback) => {
+          const present = value.trim() !== '';
+          element.textContent = present ? value : fallback;
+          if (present) element.setAttribute('lang', input.targetLocale);
+        };
+        const imageReview = (label, image, existing, existingAlt) => {
+          const description = row(label);
+          if (!image) { description.textContent = absent(existing); return; }
+          description.textContent = text('translationImageReview', {
+            src: image.src, width: String(image.width), height: String(image.height), format: image.format || 'AVIF / WebP',
+            x: String(image.focus?.x ?? 50), y: String(image.focus?.y ?? 50),
+          }) + '\n' + copy.mediaViewerAltLabel + ': ';
+          const alt = document.createElement('span');
+          reviewText(alt, image.alt, absent(existingAlt.trim()));
+          description.appendChild(alt);
+        };
+        const hero = details.hero;
+        imageReview(copy.translationHeroReview, hero.Src && { src: hero.Src, width: hero.Width, height: hero.Height,
+          format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src, target.details.hero.Alt);
+        imageReview(copy.translationTitleImageReview, details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage, target.details.titleAlt);
+        reviewText(row(copy.translationCountryReview), details.country, absent(target.details.country.trim()));
+        const factsReview = row(copy.translationFactsReview);
+        if (!details.facts.length) factsReview.textContent = absent(target.details.facts.length);
+        else {
+          const list = document.createElement('ol');
+          for (const [key, value] of details.facts) {
+            const item = document.createElement('li'), fields = document.createElement('dl');
+            for (const [label, content] of [[copy.translationFactLabel, key], [copy.translationFactValue, value]]) {
+              const term = document.createElement('dt'), description = document.createElement('dd');
+              term.textContent = label;
+              description.textContent = content;
+              description.setAttribute('lang', input.targetLocale);
+              fields.appendChild(term);
+              fields.appendChild(description);
+            }
+            item.appendChild(fields);
+            list.appendChild(item);
+          }
+          factsReview.appendChild(list);
+        }
         for (const id of ['translationTitle', 'translationExcerpt', 'translationBody', 'translationImages']) $(id).lang = input.targetLocale;
         result.hidden = false;
         $('translationReplaceRow').hidden = !request.replace;
@@ -295,7 +379,8 @@ window.EditorTranslation = (function () {
       const patch = { ...request.output, images: { ...request.snapshot.draft[locale].images, ...request.output.images } };
       try {
         const { before, backedUp } = finishCommit(locale, patch);
-        undoRecord = { locale, before, after: fields(patch), context: undoContext(options.capture()) };
+        const snapshot = options.capture();
+        undoRecord = { locale, before, after: affected(snapshot.draft[locale]), context: undoContext(snapshot) };
         closeDialog();
         refresh();
         options.notice(backedUp ? copy.translationApplied : copy.translationBackupFailed);

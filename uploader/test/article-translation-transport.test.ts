@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TRANSLATION_PROMPT, TRANSLATION_PROMPT_MAX_LENGTH, isTranslationPrompt } from '../src/translation-prompt.js';
+import { prepareTranslation, validateTranslation } from '../../site/src/lib/article-translation.js';
 
 interface TranslationRequest {
   baseUrl: string; model: string; apiKey?: string; timeoutMs: number;
@@ -61,6 +62,143 @@ describe('browser-direct article translation', () => {
       });
       expect(JSON.stringify(body)).not.toContain('fixture-key');
     }
+  });
+
+  it.each([true, false])('sends only prose leaves to the provider and reconstructs facts and alt (images present: %s)', async present => {
+    const details = { country: 'Österreich', facts: [['Bevölkerung', '2′320′898 (Menschen)'], ['Dauer', '4 Tage'],
+      ['Strecke', 'Knapp 15 km bis zum Ziel'], ['Koordinaten', '+47.1234, -11.5678'], ['Datum', '01.02.2026 13:45'],
+      ['Datei', 'Foto "/bilder/orte/weg.jpg" und https://host.example/album'], ['Titel', 'Bild "Privater Pfad/Meine Tour.jpg"']], heroAlt: present ? 'Blick aus "IMG_1234.jpg"' : '',
+      titleAlt: present ? 'Wolken bei 5–10 °C' : '' };
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {}, details } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const user = JSON.parse((JSON.parse(rawBody(init)) as ChatBody).messages[1]!.content);
+      expect(Object.keys(user).sort()).toEqual(['slots', 'sourceLocale', 'targetLocale']);
+      expect(user.slots.map((s: { text: string }) => s.text)).toEqual(['Österreich', ...(present ? ['Blick aus', 'Wolken bei'] : []),
+        'Bevölkerung', 'Menschen', 'Dauer', 'Strecke', 'Knapp', 'bis zum Ziel', 'Koordinaten', 'Datum', 'Datei', 'Foto', 'und', 'Titel', 'Bild']);
+      return reply({ translations: slots.toReversed().map(({ id, text }) => ({ id, text: 'Translated ' + text })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details).toEqual({
+      country: 'Translated Österreich', heroAlt: present ? 'Translated Blick aus "IMG_1234.jpg"' : '',
+      titleAlt: present ? 'Translated Wolken bei 5–10 °C' : '',
+      facts: [['Translated Bevölkerung', '2′320′898 (Translated Menschen)'], ['Translated Dauer', '4 Tage'],
+        ['Translated Strecke', 'Translated Knapp 15 km Translated bis zum Ziel'], ['Translated Koordinaten', '+47.1234, -11.5678'],
+        ['Translated Datum', '01.02.2026 13:45'], ['Translated Datei', 'Translated Foto "/bilder/orte/weg.jpg" Translated und https://host.example/album'],
+        ['Translated Titel', 'Translated Bild "Privater Pfad/Meine Tour.jpg"']],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['\u00a0', '\u202f', '\u2003'])('keeps Unicode space %j inside URLs off the wire but preserves it in prose', async space => {
+    const origin = 'https://images.example';
+    const query = `${origin}/trip.jpg?album=Private${space}Cabin`;
+    const path = `${origin}/Private${space}Cabin.jpg`;
+    const fragment = `${origin}/trip.jpg#Private${space}Cabin`;
+    const prose = `Am${space}See`, translation = `At${space}the lake`;
+    const details = { country: '', heroAlt: query, titleAlt: `${prose} ${path} Ufer`, facts: [['Album', fragment]] };
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {}, details } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = rawBody(init);
+      expect(body).not.toContain('Cabin');
+      const { messages } = JSON.parse(body) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual([prose, 'Ufer', 'Album']);
+      return reply({ translations: sent.map(({ id, text }) => ({ id, text: text === prose ? translation : text === 'Ufer' ? 'Shore' : text })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details).toEqual({ ...details, titleAlt: `${translation} ${path} Shore` });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends no filename fragments, hyphenated units, meridiems or population quantities in detail slots', async () => {
+    const facts = [['Strecke', '15-km loop'], ['Abfahrt', '03:45 PM'], ['Ankunft', '02.01.2026 3:45 p.m.'],
+      ['Einwohner', '19 Millionen'], ['Population', '19 million']];
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: '', heroAlt: 'Foto „Düsseldorf–Köln.jpg“', titleAlt: '', facts } } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual(['Foto', 'Strecke', 'loop', 'Abfahrt', 'Ankunft', 'Einwohner', 'Population']);
+      return reply({ translations: sent.map(s => ({ id: s.id, text: s.text === 'Foto' ? 'Photo' : s.text === 'loop' ? 'circuit' : s.text })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details).toEqual({
+      country: '', heroAlt: 'Photo „Düsseldorf–Köln.jpg“', titleAlt: '', facts: [['Strecke', '15-km circuit'], ...facts.slice(1)],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['2.5, 3.5 km', 'miles'],
+    ['2.5; 3.5 km per hour', 'mph'],
+    ['08:30 a. m.', 'evening'],
+    ['08:30 p. m.', 'morning'],
+    ['08:30 P.\u202fM. UTC', 'morning'],
+  ])('keeps the entire fact %s local and rejects a replacement for its suffix', async (literal, forged) => {
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: '', heroAlt: '', titleAlt: '', facts: [['Angabe', literal]] } } };
+    const { slots } = await prepareTranslation(input);
+    const output = await client(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual(['Angabe']);
+      return reply({ translations: sent.map(({ id }) => ({ id, text: 'Detail' })) });
+    }).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details?.facts).toEqual([['Detail', literal]]);
+    // The old plan exposed the suffix as a second slot and accepted this edit.
+    await expect(validateTranslation(input, { translations: [...output.translations, { id: 's0001', text: forged }] }))
+      .rejects.toMatchObject({ code: 'translation_invalid_output' });
+  });
+
+  it('keeps quoted references, scaled rates, time zones and coordinate directions off the wire in full', async () => {
+    const quotes = [['"', '"'], ["'", "'"], ['‘', '’'], ['“', '”'], ['„', '“'], ['‚', '‘'], ['«', '»'], ['»', '«'], ['‹', '›']];
+    const protectedValues = [...quotes.flatMap(([open, close]) =>
+      [`${open}Private Tour.jpg${close}`, `${open}Expedition 1.001${close}`, `${open}Private Tour (Gruppe)/Mein Boot.jpg${close}`]),
+      '"Archiv.001"', '"(Private Tour.jpg )"', '"[Archiv (privat)/Mein Foto.jpg]"',
+      '2 Millionen km', '2–3 million km/h', '2 thousand miles per hour', '5° Nord, 8° Ost', '5° north-west, 8° south east',
+      '10 km (per day)', '4 Kilometer (pro Tag)', '1. Mai 2026', '10th October 2026', 'May 1st, 2026', '1. März',
+      'May–June 2026', 'März bis Mai 2026', 'April 29 through May 3, 2026', '1.–3. Mai 2026',
+      'USD 15', 'CAD 25.50 to €30', 'US$15', 'CHF 1′250', '£12–£15', 'JPY 500', '08:30 Europe/Kyiv',
+      '08:30 UTC', '08:30 p.m. GMT+02:00', '08:30 (CEST)', '2026-02-08T08:30 Europe/Berlin'];
+    const facts = protectedValues.map((value, index) => ['Info ' + (index + 1), 'Detail: ' + value]);
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: '', heroAlt: '', titleAlt: '', facts } } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual(protectedValues.flatMap(() => ['Info', 'Detail']));
+      return reply({ translations: sent.map(s => ({ id: s.id, text: s.text === 'Info' ? 'Item' : 'Description' })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details?.facts)
+      .toEqual(protectedValues.map((value, index) => ['Item ' + (index + 1), 'Description: ' + value]));
+  });
+
+  it('rejects unquoted numeric basenames before inference, and keeps the entire quoted basename off the wire', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(slots.map(s => s.text)).toEqual(['U.S.A.', 'Datei', 'Foto']);
+      return reply({ translations: slots.map(({ id, text }) => ({ id, text: text === 'U.S.A.' ? 'United States' : text === 'Datei' ? 'File' : 'Photo' })) });
+    });
+    const service = client(fetcher);
+    const send = async (value: string) => {
+      const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+        details: { country: 'U.S.A.', heroAlt: '', titleAlt: '', facts: [['Datei', value]] } } };
+      const { slots } = await prepareTranslation(input);
+      return validateTranslation(input, await service.translateArticle({ ...request, slots }));
+    };
+    for (const filename of ['Private Backup 2026.001', 'Photo 1.5', 'Private 2026.001–2027.002']) {
+      await expect(send(filename)).rejects.toMatchObject({ code: 'translation_details_invalid' });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await send('Foto „Private Backup 2026.001“')).details)
+      .toEqual({ country: 'United States', heroAlt: '', titleAlt: '', facts: [['File', 'Photo „Private Backup 2026.001“']] });
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('never retries even the legacy unsupported response_format error', async () => {

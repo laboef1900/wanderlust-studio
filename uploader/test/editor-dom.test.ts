@@ -7681,7 +7681,8 @@ describe('explicit article translation of the current unsaved pair', () => {
     inference.resolve({ translations: [] }); await flush();
     expectProgress(h, true);
     expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationValidating']);
-    validation.resolve(response({ title: 'Reviewed', excerpt: '', bodyMarkdown: '', images: {} })); await flush();
+    validation.resolve(response({ title: 'Reviewed', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: 'Romania', heroAlt: 'A', titleAlt: '', facts: [['Duration', '4 Tage']] } })); await flush();
     expectProgress(h, false);
     expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationReview']);
   });
@@ -7735,6 +7736,22 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(h.el('translationResult').hidden).toBe(false);
     expect(h.el('translationTitle').value).toBe(target.toUpperCase() + ' Latest unsaved title');
     expect(h.el('translationBody').value).toContain('Unsaved start');
+    const review = h.el('translationDetails');
+    const [hero, titleImage, country, facts] = review.querySelectorAll('dd');
+    expect(review.querySelectorAll('dt').every(n => !n.getAttribute('lang'))).toBe(true);
+    expect(hero!.getAttribute('lang')).toBeNull();
+    expect(hero!.querySelector('span')!.getAttribute('lang')).toBe(target);
+    expect(titleImage!.getAttribute('lang')).toBeNull();
+    if (locale === 'en') expect(titleImage!.querySelector('span')!.getAttribute('lang')).toBe(target);
+    expect(country!.getAttribute('lang')).toBe(target);
+    expect(facts!.getAttribute('lang')).toBeNull();
+    const fields = facts!.querySelectorAll('li')[0]!;
+    expect(fields.querySelectorAll('dt').map(n => n.textContent)).toEqual(['Label', 'Value']);
+    expect(fields.querySelectorAll('dd').map(n => [n.getAttribute('lang'), n.textContent])).toEqual([
+      [target, target.toUpperCase() + ' Dauer'], [target, '4 Tage'],
+    ]);
+    const reviewedBody = h.el('translationBody').value;
+    const reviewedImages = JSON.parse(String(h.el('translationImages').value));
     expect(h.el('translationApply').disabled).toBe(true);
     h.el('translationApply').click();
     expect(h.api.buildPayload()).toEqual(before);
@@ -7745,9 +7762,13 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(after.shared).toEqual(before.shared);
     expect(after.translationKey).toEqual(before.translationKey);
     expect(after.updatedAt).toEqual(before.updatedAt);
-    const { title: _title, excerpt: _excerpt, bodyMarkdown: _body, images: _images, ...unrelated } = after[target];
-    const { title: _oldTitle, excerpt: _oldExcerpt, bodyMarkdown: _oldBody, images: _oldImages, ...oldUnrelated } = before[target];
-    expect(unrelated).toEqual(oldUnrelated);
+    expect(after[target]).toEqual({ ...before[target], title: target.toUpperCase() + ' Latest unsaved title',
+      excerpt: target.toUpperCase() + ' Latest unsaved excerpt', bodyMarkdown: reviewedBody,
+      images: { ...before[target].images, ...reviewedImages }, country: target.toUpperCase() + ' ' + before[locale].country,
+      heroImage: { ...before[locale].heroImage, alt: target.toUpperCase() + ' a' },
+      keyFacts: { [target.toUpperCase() + ' Dauer']: '4 Tage' },
+      ...(before[locale].titleImage ? { titleImage: { ...before[locale].titleImage, alt: target.toUpperCase() + ' Existing title image' } } : { titleImage: undefined }),
+    });
     expect(after[target].images).toMatchObject(before[target].images);
     expect(h.el('tabbtn-' + target).getAttribute('aria-selected')).toBe('true');
     expect(h.richEditors[target === 'de' ? 0 : 1]!.getMarkdown()).toBe(after[target].bodyMarkdown);
@@ -7757,6 +7778,144 @@ describe('explicit article translation of the current unsaved pair', () => {
     h.el('translationUndo').click();
     expect(h.api.buildPayload()).toEqual(before);
     expect(h.el('translationUndo').hidden).toBe(true);
+  });
+
+  it('rejects an ambiguous filename before inference and tells the author how to delimit it', async () => {
+    const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+    const h = await loadEditor({ fetch: network(), translate });
+    const pair = editablePair();
+    pair.de.keyFacts = { Datei: 'Private Camp.jpg' };
+    h.api.populateForm(pair);
+    const before = h.api.buildPayload();
+    h.el('translateArticle').click();
+    await flush();
+    expect(h.el('translationStatus').textContent).toContain('filenames and paths in quotes');
+    expect(translate).not.toHaveBeenCalled();
+    expect(h.api.buildPayload()).toEqual(before);
+  });
+
+  it('refreshes country guidance on translation Apply and Undo without filling empty shared coordinates', async () => {
+    const h = await loadEditor({ fetch: network(), translate: async request => ({
+      translations: request.slots.map(({ id, text }) => ({ id, text: text === 'Rumänien' ? 'Romania' : text })),
+    }) });
+    const pair = editablePair();
+    pair.en.country = 'Germany';
+    h.api.populateForm(pair);
+    for (const id of ['fmLat', 'fmLng']) {
+      h.el(id).value = '';
+      h.el(id).fire('input');
+    }
+    const before = h.api.buildPayload();
+    const status = h.el('countryCoordinatesStatus'), center = h.el('useCountryCenter');
+    expect(status.textContent).toBe(ui.en['editor.chrome.countryConflict']);
+    expect(center.hidden).toBe(true);
+    await start(h);
+    consent(h); h.el('translationApply').click();
+    expect(status.textContent).toBe('');
+    expect(center.hidden).toBe(false);
+    expect([h.el('fmLat').value, h.el('fmLng').value]).toEqual(['', '']);
+    expect(h.api.buildPayload().shared).toEqual(before.shared);
+    h.el('translationUndo').click();
+    expect(status.textContent).toBe(ui.en['editor.chrome.countryConflict']);
+    expect(center.hidden).toBe(true);
+    expect(h.api.buildPayload()).toEqual(before);
+  });
+
+  it.each([true, false])('previews blank image descriptions as removals only for nonblank targets (hero: %s)', async heroHasAlt => {
+    const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
+    const pair = editablePair();
+    pair.de.titleImage = pair.en.titleImage;
+    h.api.populateForm(pair);
+    h.el('deHeroAlt').value = '   ';
+    h.el('deTitleImageAlt').value = '';
+    h.el('enHeroAlt').value = heroHasAlt ? 'Owner hero' : ' ';
+    h.el('enTitleImageAlt').value = heroHasAlt ? ' ' : 'Owner title image';
+    await start(h);
+    const [hero, title] = h.el('translationDetails').querySelectorAll('dd');
+    const clear = ui.en['editor.chrome.translationClear'], none = ui.en['editor.chrome.translationNone'];
+    for (const [description, notice] of [[hero!, heroHasAlt ? clear : none], [title!, heroHasAlt ? none : clear]] as const) {
+      const alt = description.querySelector('span')!;
+      expect(alt.textContent).toBe(notice);
+      expect(alt.getAttribute('lang')).toBeNull();
+    }
+    expect(h.el('translationApply').disabled).toBe(true);
+    consent(h); h.el('translationApply').click();
+    expect(h.el('enHeroAlt').value).toBe('   ');
+    expect(h.el('enTitleImageAlt').value).toBe('');
+    h.el('translationUndo').click();
+    expect(h.el('enHeroAlt').value).toBe(heroHasAlt ? 'Owner hero' : ' ');
+    expect(h.el('enTitleImageAlt').value).toBe(heroHasAlt ? ' ' : 'Owner title image');
+  });
+
+  it('reviews removal of metadata on an otherwise empty target, and restores raw spellings on Undo', async () => {
+    const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
+    const pair = editablePair();
+    pair.de.heroImage = { src: '', width: 0, height: 0, alt: '' };
+    pair.de.country = '   '; delete pair.de.keyFacts;
+    Object.assign(pair.en, { title: '', excerpt: '', bodyMarkdown: '', images: {} });
+    h.api.populateForm(pair);
+    h.el('enCountry').value = '  Owner spelling  ';
+    h.el('enTitleImageAlt').value += '  ';
+    h.el('enKeyFactsList').querySelector('.keyfact-label')!.value = ' Duration  ';
+    const before = h.api.buildPayload();
+    await start(h);
+    expect(h.el('translationDetails').querySelectorAll('dt').map(n => n.textContent)).toEqual(['Hero image', 'Title image', 'Country', 'Key facts']);
+    expect(h.el('translationDetails').querySelectorAll('dd').map(n => n.textContent)).toEqual(Array(4).fill(ui.en['editor.chrome.translationClear']));
+    expect(h.el('translationDetails').querySelectorAll('dd').every(n => !n.getAttribute('lang'))).toBe(true);
+    expect(h.el('translationReplace').checked).toBe(false);
+    h.el('translationApply').click();
+    expect(h.api.buildPayload()).toEqual(before);
+    consent(h); h.el('translationApply').click();
+    const target = h.api.buildPayload().en;
+    expect(target.country).toBe('');
+    expect(h.el('deCountry').value).toBe('   ');
+    for (const key of ['heroImage', 'titleImage', 'keyFacts']) expect(target).not.toHaveProperty(key);
+    h.el('translationUndo').click();
+    expect(h.api.buildPayload()).toEqual(before);
+    expect(h.el('enCountry').value).toBe('  Owner spelling  ');
+    expect(h.el('enTitleImageAlt').value).toBe('Existing title image  ');
+    expect(h.el('enKeyFactsList').querySelector('.keyfact-label')!.value).toBe(' Duration  ');
+  });
+
+  it.each(['source row', 'target row', 'duplicate label', 'unattached alt'] as const)('blocks %s before inference without erasing unsaved controls', async kind => {
+    const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+    const h = await loadEditor({ fetch: network(), translate });
+    h.api.populateForm(editablePair());
+    const locale = kind === 'source row' ? 'de' : 'en';
+    if (kind === 'unattached alt') {
+      h.el('enHeroSrc').value = ''; h.el('enHeroAlt').value = '  My description  ';
+    } else {
+      h.el(locale + 'AddKeyFact').click();
+      const row = h.el(locale + 'KeyFactsList').querySelectorAll('.keyfact-row').at(-1)!;
+      row.querySelector('.keyfact-label')!.value = kind === 'duplicate label' ? ' Dauer  ' : 'Unfinished';
+      if (kind === 'duplicate label') row.querySelector('.keyfact-value')!.value = 'Different';
+    }
+    const before = vm.runInContext(`JSON.stringify(translationDetails('${locale}'))`, h.ctx);
+    h.el('translateArticle').click(); await flush(); h.el('translationRun').click(); await flush();
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationDetailsInvalid']);
+    expect(translate).not.toHaveBeenCalled();
+    expect(vm.runInContext(`JSON.stringify(translationDetails('${locale}'))`, h.ctx)).toBe(before);
+  });
+
+  it('restores partial metadata assignment and refuses Undo after an otherwise invisible whitespace edit', async () => {
+    const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
+    h.api.populateForm(editablePair());
+    h.el('enTitleImageAlt').value += ' ';
+    const capture = () => vm.runInContext("JSON.stringify(translationDetails('en'))", h.ctx);
+    const before = capture();
+    await start(h); consent(h);
+    vm.runInContext(`const setTitleImage = titleImages.en.set; titleImages.en.set = value => {
+      titleImages.en.set = setTitleImage; throw Error('injected after setting country, facts and hero'); };`, h.ctx);
+    h.el('translationApply').click();
+    expect(h.el('translationStatus').textContent).toBe(ui.en['editor.chrome.translationApplyFailed']);
+    expect(capture()).toBe(before);
+    h.el('translationApply').click();
+    expect(h.el('translationUndo').hidden).toBe(false);
+    h.el('enKeyFactsList').querySelector('.keyfact-value')!.value += ' ';
+    const newer = capture();
+    h.el('translationUndo').click();
+    expect(h.el('translationUndo').hidden).toBe(true);
+    expect(capture()).toBe(newer);
   });
 
   it.each(['visual', 'markdown', 'unavailable'] as const)('keeps normal body history and dedicated whole-field undo in %s mode', async (mode) => {
@@ -8128,7 +8287,8 @@ describe('explicit article translation of the current unsaved pair', () => {
   });
 
   it('renders hostile-looking title text inertly and rejects extra patch fields', async () => {
-    const patch = { title: '<img src=x onerror=alert(1)>', excerpt: '<script>example</script>', bodyMarkdown: 'Plain body', images: {} };
+    const patch = { title: '<img src=x onerror=alert(1)>', excerpt: '<script>example</script>', bodyMarkdown: 'Plain body', images: {},
+      details: { country: 'Romania', heroAlt: 'A', titleAlt: '', facts: [['Duration', '4 Tage']] } };
     for (const extra of [false, true]) {
       const h = await loadEditor({ fetch: network({ validate: async () => response(extra ? { ...patch, slug: 'never-apply' } : patch) }),
         translate: async (request) => translated(request) });
