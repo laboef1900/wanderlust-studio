@@ -7,7 +7,9 @@ test.beforeAll(async ({ request }) => {
   studio = await startStudio();
   const login = await request.post(studio.base + '/login', { data: { username: studio.username, password: studio.password } });
   expect(login.ok()).toBe(true);
-  expect((await request.post(studio.base + '/rebuild', { timeout: 120_000 })).ok()).toBe(true);
+  const rebuild = await request.post(studio.base + '/rebuild', { timeout: 120_000 });
+  expect(rebuild.ok()).toBe(true);
+  expect(await rebuild.json()).toMatchObject({ ok: true });
 });
 test.afterAll(async () => { await studio?.close(); });
 

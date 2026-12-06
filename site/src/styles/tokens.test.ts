@@ -83,6 +83,17 @@ describe.each(['light', 'dark'] as const)('%s journal materials', (scheme) => {
     expect(contrast(over(heading, 0.55, paper), paper)).toBeGreaterThanOrEqual(3);
     expect(contrast(accent, paper)).toBeGreaterThanOrEqual(3);
   });
+  it('keeps the keyboard pin outline visible on the fixed land and water fills', () => {
+    const rule = /\.travel-map-pin:focus-visible\s*\{([^}]*)\}/.exec(CSS)?.[1];
+    const ring = /outline:\s*[\d.]+px solid var\(--color-([\w-]+)\)/.exec(rule ?? '')?.[1];
+    if (!ring) throw new Error('Missing map-pin focus outline token');
+    const map = readFileSync(new URL('../scripts/travel-map.ts', import.meta.url), 'utf8');
+    for (const layer of ['earth', 'water']) {
+      const fill = new RegExp(`^\\s*${layer}: '(#[\\da-f]{6})'`, 'm').exec(map)?.[1];
+      if (!fill) throw new Error(`Missing basemap ${layer} fill`);
+      expect(contrast(token(ring, scheme), fill), `${scheme} pin on ${layer}`).toBeGreaterThanOrEqual(3);
+    }
+  });
   it('preserves the opaque stamp paper and navy caption plate', () => {
     for (const fg of STAMP_INKS) expect(contrast(fg, token('paper', scheme))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(over('#ffffff', 0.7, navy), navy)).toBeGreaterThanOrEqual(4.5);

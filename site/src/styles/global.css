@@ -383,6 +383,13 @@
   display: none;
 }
 
+/* The map stays light in both appearances. Leave the ring outside the
+ * enlarged badge (and the cluster's stack), on the cartographic surface. */
+.travel-map-pin:focus-visible {
+  outline: 2px solid var(--color-navy);
+  outline-offset: 5px;
+}
+
 .travel-map-pin__badge {
   display: inline-flex;
   align-items: center;
