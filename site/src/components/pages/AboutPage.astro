@@ -38,10 +38,10 @@ const description = entry?.data.description || t('about.title');
   <section class="mx-auto max-w-6xl px-5 py-14">
     <div class="grid gap-12 lg:grid-cols-[1fr_2.2fr] lg:items-start">
       <!-- Author Profile Card -->
-      <div class="min-w-0 rounded-md border border-navy/10 bg-canvas p-6 shadow-sm [overflow-wrap:anywhere]">
+      <div class="min-w-0 rounded-md border border-heading/10 bg-canvas p-6 shadow-sm [overflow-wrap:anywhere]">
         <div class={portrait ? 'flex flex-col gap-4' : 'flex items-center gap-4'}>
           {portrait ? <RemoteImage image={portrait} sizes={ABOUT_PORTRAIT_SIZES} loading="eager"
-            class="aspect-square w-full max-w-xs rounded border border-navy/10 object-cover" /> :
+            class="aspect-square w-full max-w-xs rounded border border-heading/10 object-cover" /> :
           <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-navy text-white shadow-md">
             <svg aria-hidden="true" focusable="false" class="h-7 w-7 text-brand-red-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <circle cx="12" cy="12" r="10" />
@@ -49,30 +49,30 @@ const description = entry?.data.description || t('about.title');
             </svg>
           </div>}
           <div class="min-w-0">
-            {identity.authorName && <h2 class="text-xl font-extrabold text-navy">{identity.authorName}</h2>}
-            {identity.aboutRole[locale] && <p class="font-mono text-xs font-semibold tracking-widest text-brand-red uppercase">
+            {identity.authorName && <h2 class="text-xl font-extrabold text-heading">{identity.authorName}</h2>}
+            {identity.aboutRole[locale] && <p class="font-mono text-xs font-semibold tracking-widest text-accent uppercase">
               {identity.aboutRole[locale]}
             </p>}
           </div>
         </div>
 
-        <div class="mt-6 border-t border-navy/10 pt-4 space-y-3 font-mono text-xs text-ink/80">
+        <div class="mt-6 border-t border-heading/10 pt-4 space-y-3 font-mono text-xs text-ink/80">
           <div class="flex justify-between">
-            <span class="text-navy/70 uppercase tracking-wider">{countLabel(stats.trips, t('stats.trip'), t('stats.trips'))}</span>
-            <span class="font-bold text-navy">{stats.trips}</span>
+            <span class="text-heading/70 uppercase tracking-wider">{countLabel(stats.trips, t('stats.trip'), t('stats.trips'))}</span>
+            <span class="font-bold text-heading">{stats.trips}</span>
           </div>
           <div class="flex justify-between">
-            <span class="text-navy/70 uppercase tracking-wider">{countLabel(stats.countries, t('stats.country'), t('stats.countries'))}</span>
-            <span class="font-bold text-navy">{stats.countries}</span>
+            <span class="text-heading/70 uppercase tracking-wider">{countLabel(stats.countries, t('stats.country'), t('stats.countries'))}</span>
+            <span class="font-bold text-heading">{stats.countries}</span>
           </div>
           <div class="flex justify-between">
-            <span class="text-navy/70 uppercase tracking-wider">{countLabel(stats.continents, t('stats.continent'), t('stats.continents'))}</span>
-            <span class="font-bold text-navy">{stats.continents}</span>
+            <span class="text-heading/70 uppercase tracking-wider">{countLabel(stats.continents, t('stats.continent'), t('stats.continents'))}</span>
+            <span class="font-bold text-heading">{stats.continents}</span>
           </div>
         </div>
 
-        {identity.aboutGear[locale] && <div class="mt-6 rounded border border-navy/10 bg-navy/5 p-4 text-xs text-ink/75">
-          <p class="font-mono font-semibold uppercase tracking-wider text-navy">
+        {identity.aboutGear[locale] && <div class="mt-6 rounded border border-heading/10 bg-heading/5 p-4 text-xs text-ink/75">
+          <p class="font-mono font-semibold uppercase tracking-wider text-heading">
             {t('about.equipment')}
           </p>
           <p class="mt-1">{identity.aboutGear[locale]}</p>
@@ -81,8 +81,8 @@ const description = entry?.data.description || t('about.title');
 
       <!-- Main Content Block -->
       <div>
-        <h1 class="text-3xl font-extrabold text-navy md:text-4xl">{heading}</h1>
-        <article class="prose prose-lg mt-6 max-w-none prose-headings:font-extrabold prose-headings:text-navy prose-a:font-semibold prose-a:text-brand-red prose-blockquote:border-l-2 prose-blockquote:border-brand-red/60 prose-blockquote:italic [&>p:first-of-type]:first-letter:float-left [&>p:first-of-type]:first-letter:mr-3 [&>p:first-of-type]:first-letter:text-5xl [&>p:first-of-type]:first-letter:font-extrabold [&>p:first-of-type]:first-letter:text-brand-red">
+        <h1 class="text-3xl font-extrabold text-heading md:text-4xl">{heading}</h1>
+        <article class="prose prose-lg dark:prose-invert mt-6 max-w-none prose-headings:font-extrabold prose-headings:text-heading prose-a:font-semibold prose-a:text-accent prose-blockquote:border-l-2 prose-blockquote:border-accent/60 prose-blockquote:italic [&>p:first-of-type]:first-letter:float-left [&>p:first-of-type]:first-letter:mr-3 [&>p:first-of-type]:first-letter:text-5xl [&>p:first-of-type]:first-letter:font-extrabold [&>p:first-of-type]:first-letter:text-accent">
           {Content ? <Content /> : null}
         </article>
         <GalleryIsland locale={locale} />

@@ -43,11 +43,11 @@ const sizes = `(max-width: 639px) 100vw, max(100vw, clamp(${240 * aspect}px, ${3
       entry number here: it only ever said "sixth story published", which no
       reader navigates by; the homepage hero keeps it. */}
   <div class="mx-auto grid max-w-3xl grid-cols-[minmax(0,1fr)_auto] gap-x-4 px-5 pt-6 pb-4 sm:pt-8 lg:max-w-[calc(var(--container-story-wide)+2.5rem)] lg:gap-x-12">
-    <p class="col-span-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-xs tracking-log text-navy/70 uppercase lg:col-span-1">
+    <p class="col-span-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-xs tracking-log text-heading/70 uppercase lg:col-span-1">
       <span class="break-words font-semibold">{dateLabel(trip.data.date, locale)} · {trip.data.country}</span>
       <span class="whitespace-nowrap">{coordsLabel(trip.data.coordinates)}</span>
     </p>
-    <h1 class="col-span-2 mt-2 text-2xl leading-[1.12] font-extrabold text-balance break-words hyphens-auto text-navy sm:text-3xl sm:hyphens-none md:text-4xl lg:col-span-1">
+    <h1 class="col-span-2 mt-2 text-2xl leading-[1.12] font-extrabold text-balance break-words hyphens-auto text-heading sm:text-3xl sm:hyphens-none md:text-4xl lg:col-span-1">
       {trip.data.title}
     </h1>
     <div class="mt-4 min-w-0 self-center">
@@ -57,7 +57,7 @@ const sizes = `(max-width: 639px) 100vw, max(100vw, clamp(${240 * aspect}px, ${3
             href={otherHref}
             lang={otherLocale}
             hreflang={otherLocale}
-            class="inline-flex min-h-[44px] items-center gap-2 rounded-sm py-2 text-sm font-medium text-navy underline-offset-4 transition-[color] hover:text-brand-red hover:underline active:text-brand-red focus-visible:outline-2 focus-visible:outline-brand-red focus-visible:outline-offset-2"
+            class="inline-flex min-h-[44px] items-center gap-2 rounded-sm py-2 text-sm font-medium text-heading underline-offset-4 transition-[color] hover:text-accent hover:underline active:text-accent focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
           >
             <span>{t('story.otherLang')}</span>
             <svg aria-hidden="true" focusable="false" class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
@@ -67,7 +67,7 @@ const sizes = `(max-width: 639px) 100vw, max(100vw, clamp(${240 * aspect}px, ${3
         )
       }
     </div>
-    <div class="mt-4 shrink-0 self-center p-2 lg:col-start-2 lg:row-start-1 lg:row-span-3 lg:mt-0 lg:self-start lg:justify-self-end">
+    <div class="isolate mt-4 shrink-0 self-center rounded-sm bg-paper p-2 lg:col-start-2 lg:row-start-1 lg:row-span-3 lg:mt-0 lg:self-start lg:justify-self-end">
       <Stamp
         countryCode={trip.data.countryCode}
         country={trip.data.country}

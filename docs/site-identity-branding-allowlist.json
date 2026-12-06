@@ -4,6 +4,13 @@
   "flags": "gi",
   "entries": [
     {
+      "surface": "site",
+      "path": "^appearance\\.js$",
+      "text": "const key = 'wanderlust.appearance';",
+      "owner": "#686",
+      "reason": "Shared software preference namespace required by the appearance contract, not configurable site identity or visible copy."
+    },
+    {
       "surface": "admin",
       "path": "^/admin/admin\\.css$",
       "text": "Wanderlust Studio",

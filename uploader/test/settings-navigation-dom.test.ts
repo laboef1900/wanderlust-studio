@@ -16,7 +16,7 @@ const failedBuild = { ok: false, attemptId: '1793000001000-1-0002', code: 'build
 type Request = { url: string; method: string; body?: string };
 async function settle() { for (let i = 0; i < 24; i++) await Promise.resolve(); }
 async function page(options: { primary?: 'de' | 'en'; locales?: ('de' | 'en')[]; save?: (request: Request) => Response | Promise<Response>; confirm?: boolean } = {}) {
-  const dom = editorDocument(html.slice(0, html.indexOf('<script')));
+  const dom = editorDocument(html);
   const document = Object.assign(dom.document, { documentElement: { lang: 'en' } });
   const initial = { config: structuredClone(DEFAULT_NAVIGATION), updatedAt: '2026-01-01T00:00:00.000Z',
     language: { primary: options.primary ?? 'de', locales: options.locales ?? ['de', 'en'] }, socialLinks: [{ label: '<img onerror=x>', url: 'https://social.example/' }] };

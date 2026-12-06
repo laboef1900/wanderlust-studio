@@ -17,16 +17,16 @@ const straightLegs = geometry.stopRoute?.runs.some((run) => run.kind === 'straig
     intersection, which a closed <details> never reports — so opening it is
     what triggers the mount, and MapLibre's own ResizeObserver handles a later
     close/re-open. */}
-<details class="mb-6 border-b border-navy/15 bg-canvas">
-  <summary class="min-h-[44px] cursor-pointer py-3 text-sm font-semibold text-navy marker:text-brand-red hover:text-brand-red focus-visible:outline-2 focus-visible:outline-brand-red focus-visible:outline-offset-2">
+<details class="mb-6 border-b border-heading/15 bg-canvas">
+  <summary class="min-h-[44px] cursor-pointer py-3 text-sm font-semibold text-heading marker:text-accent hover:text-accent focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2">
     {t('map.miniLabel')}
   </summary>
-  <div id="mini-map" class="mt-2 mb-5 h-64 w-full rounded-lg bg-navy/5" data-geometry={JSON.stringify(geometry)} data-route-attribution={t('map.routeAttribution')}>
-    {!geometry.track && <a class="block p-4 text-brand-red hover:underline" href={mapPath(locale)}>{t('map.viewOnMap')}</a>}
+  <div id="mini-map" class="mt-2 mb-5 h-64 w-full rounded-lg bg-heading/5" data-geometry={JSON.stringify(geometry)} data-route-attribution={t('map.routeAttribution')}>
+    {!geometry.track && <a class="block p-4 text-accent hover:underline" href={mapPath(locale)}>{t('map.viewOnMap')}</a>}
   </div>
   {geometry.track && (
     <section class="mb-5 text-sm text-ink" aria-labelledby="public-route-heading">
-      <h3 id="public-route-heading" class="font-semibold text-navy">{t('map.trackHeading')}</h3>
+      <h3 id="public-route-heading" class="font-semibold text-heading">{t('map.trackHeading')}</h3>
       {trip.data.route && <p class="mt-2 break-words">{trip.data.route}</p>}
       <ol class="mt-3 space-y-4">
         {routeRuns.map((run, index) => (
@@ -46,14 +46,14 @@ const straightLegs = geometry.stopRoute?.runs.some((run) => run.kind === 'straig
           {geometry.stops.map((stop) => <li class="break-words">{stop.properties.name}</li>)}
         </ul>
       )}
-      <a class="mt-3 inline-flex min-h-[44px] items-center text-brand-red underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-brand-red focus-visible:outline-offset-2" href={mapPath(locale)}>{t('map.viewOnMap')}</a>
+      <a class="mt-3 inline-flex min-h-[44px] items-center text-accent underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2" href={mapPath(locale)}>{t('map.viewOnMap')}</a>
     </section>
   )}
   {/* #513: without a GPX track the ordered stops stay readable (via points are
       already gone from `geometry`); the Route caption remains GPX-only (#512). */}
   {!geometry.track && geometry.stops.length > 0 && (
     <section class="mb-5 text-sm text-ink" aria-labelledby="public-stops-heading">
-      <h3 id="public-stops-heading" class="font-semibold text-navy">{t('map.stopsHeading')}</h3>
+      <h3 id="public-stops-heading" class="font-semibold text-heading">{t('map.stopsHeading')}</h3>
       {geometry.stopRoute && (
         <p class="mt-2 text-xs leading-relaxed">
           {t('map.stopRouteNote')}{straightLegs && ` ${t('map.stopRouteStraightNote')}`}

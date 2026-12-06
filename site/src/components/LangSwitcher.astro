@@ -39,16 +39,16 @@ const target = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-cente
 // needs most. `/70` composites to 5.97:1, and the state signal is the active
 // item's brand underline above, not this one being faded, so the alpha is
 // free to rise. `tokens.test.ts` pins the composite.
-const inactive = 'text-ink/70 transition-[color] hover:text-brand-red';
+const inactive = 'text-ink/70 transition-[color] hover:text-accent';
 ---
 
 {locales.length > 1 && <div class="flex items-center text-xs font-semibold tracking-wide uppercase">
   {
     locales.map((code, i) => (
       <>
-        {i > 0 && <span aria-hidden="true" class="h-3 w-px bg-navy/20"></span>}
+        {i > 0 && <span aria-hidden="true" class="h-3 w-px bg-heading/20"></span>}
         {code === locale ? (
-          <span aria-current="true" class={`${target} border-b-2 border-brand-red text-navy`}>
+          <span aria-current="true" class={`${target} border-b-2 border-accent text-heading`}>
             {code.toUpperCase()}
           </span>
         ) : (

@@ -70,9 +70,9 @@ const featured = trips[coverIndex];
     featured ? (
       <FeaturedHero trip={featured} number={entryNumberOf(featured, trips)} />
     ) : (
-      <section class="border-b border-navy/10 bg-canvas">
+      <section class="border-b border-heading/10 bg-canvas">
         <div class="mx-auto max-w-6xl px-5 py-16">
-          <h1 class="text-2xl font-extrabold text-navy [overflow-wrap:anywhere] sm:text-3xl">{identityTagline(locale)}</h1>
+          <h1 class="text-2xl font-extrabold text-heading [overflow-wrap:anywhere] sm:text-3xl">{identityTagline(locale)}</h1>
         </div>
       </section>
     )
@@ -101,7 +101,7 @@ const featured = trips[coverIndex];
     */}
   <section id="stories" class="mx-auto max-w-6xl px-5 py-12 sm:py-16">
     <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-      <h2 class="text-2xl font-extrabold text-navy sm:text-3xl">{t('home.allStories')}</h2>
+      <h2 class="text-2xl font-extrabold text-heading sm:text-3xl">{t('home.allStories')}</h2>
       {trips.length > 0 && <RegionFilter locale={locale} />}
     </div>
     <div class="mt-8">

@@ -34,14 +34,14 @@ const alternates = !region
 ---
 
 <Base title={title} description={`${title} – ${identityTagline(locale)}`} locale={locale} alternates={alternates}>
-  <section class="border-b border-navy/10 bg-canvas py-10">
+  <section class="border-b border-heading/10 bg-canvas py-10">
     <div class="mx-auto max-w-6xl px-5">
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p class="font-mono text-xs font-semibold tracking-log text-brand-red uppercase">
+          <p class="font-mono text-xs font-semibold tracking-log text-accent uppercase">
             {trips.length} {countLabel(trips.length, t('stats.trip'), t('stats.trips'))}
           </p>
-          <h1 class="mt-1 text-3xl font-extrabold text-navy md:text-4xl">{title}</h1>
+          <h1 class="mt-1 text-3xl font-extrabold text-heading md:text-4xl">{title}</h1>
         </div>
         <RegionFilter locale={locale} active={region} />
       </div>

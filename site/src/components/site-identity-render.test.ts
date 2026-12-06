@@ -66,18 +66,17 @@ describe('About portrait plate', () => {
   const image = { src: 'https://restored.example/photos/author', width: 1600, height: 2000,
     alt: 'Author"><img src=x onerror=alert(1)>', focus: { x: 65, y: 25 } };
 
-  it.each(modes)('keeps the original compass bytes for each enabled locale in $primary / $locales', async mode => {
+  it.each(modes)('keeps the compass when the current locale has no portrait in $primary / $locales', async mode => {
     vi.stubEnv('SITE_LANGUAGE_JSON', JSON.stringify(mode));
-    // Captured from the pre-portrait profile with author A and role B.
-    const compassHeader = '<div class="flex items-center gap-4"> <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-navy text-white shadow-md"> '
-      + '<svg aria-hidden="true" focusable="false" class="h-7 w-7 text-brand-red-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"> '
-      + '<circle cx="12" cy="12" r="10"></circle> <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon> </svg> </div> '
-      + '<div class="min-w-0"> <h2 class="text-xl font-extrabold text-navy">A</h2> <p class="font-mono text-xs font-semibold tracking-widest text-brand-red uppercase"> B </p> </div> </div>';
     for (const locale of mode.locales) {
       const saved = { ...neutralIdentity(), authorName: 'A', aboutRole: { [locale]: 'B' } };
       Object.assign(identity, toIdentitySnapshot(saved, mode.locales));
       const original = await aboutHtml(locale);
-      expect(original.replace(/ data-astro-source-(?:file|loc)="[^"]*"/g, '')).toContain(compassHeader);
+      const heading = documentOf(original).querySelector('main h2')!;
+      const profile = heading.parentElement!.parentElement!;
+      expect(profile.querySelector('svg[aria-hidden="true"] polygon')).not.toBeNull();
+      expect(heading.textContent).toBe('A');
+      expect(heading.nextElementSibling?.textContent.trim()).toBe('B');
       const other = locale === 'de' ? 'en' : 'de';
       Object.assign(identity, toIdentitySnapshot({ ...saved, aboutPortrait: { [other]: image } }, mode.locales));
       expect(await aboutHtml(locale)).toBe(original);

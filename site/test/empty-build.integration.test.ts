@@ -90,6 +90,9 @@ describe.skipIf(!databaseUrl)('real zero-content Astro builds', () => {
       env,
       timeout: 120_000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
     });
+    // Every locale links the same pre-paint asset. A missing script must not
+    // pass simply because the branding scan had no file to inspect.
+    expect(await readFile(join(outDir, 'appearance.js'))).toEqual(await readFile(join(siteRoot, 'public', 'appearance.js')));
     const window = new Window();
     try {
       const parse = (text: string, xml = false) => new window.DOMParser().parseFromString(text, xml ? 'application/xml' : 'text/html');
