@@ -6068,6 +6068,16 @@ describe('story images come from the library; body photos keep upload and Sugges
   const landed = { src: 'https://img/uploaded', key: 'trips/bukarest/cenote-ik-kil-12345678', width: 800, height: 600, status: 'processing' };
   const pickImage = { src: 'https://img/library-pick', width: 1600, height: 900, alt: { de: 'Bergsee am Morgen', en: 'Mountain lake at dawn' } };
 
+  it('leads each locale inspector with the hero and optional title image before the excerpt', async () => {
+    const { el } = await loadEditor();
+    for (const locale of ['de', 'en']) {
+      const inspector = el('editorInspector').querySelector(`[data-inspector-locale="${locale}"]`)!;
+      expect(inspector.children.slice(0, 4).map((child) => child.id)).toEqual([
+        locale + 'StoryDetailsHeading', locale + 'HeroDetails', locale + 'TitleImage', locale + 'StoryDetails',
+      ]);
+    }
+  });
+
   it('offers no file input, upload or suggest action for hero and title images, in both locales', async () => {
     const h = await loadEditor({ pickImage });
     h.api.populateForm(minimalPair());
