@@ -298,10 +298,11 @@ window.EditorTranslation = (function () {
           return description;
         };
         const reviewText = (element, value, fallback) => {
-          element.textContent = value || fallback;
-          if (value) element.setAttribute('lang', input.targetLocale);
+          const present = value.trim() !== '';
+          element.textContent = present ? value : fallback;
+          if (present) element.setAttribute('lang', input.targetLocale);
         };
-        const imageReview = (label, image, existing) => {
+        const imageReview = (label, image, existing, existingAlt) => {
           const description = row(label);
           if (!image) { description.textContent = absent(existing); return; }
           description.textContent = text('translationImageReview', {
@@ -309,14 +310,14 @@ window.EditorTranslation = (function () {
             x: String(image.focus?.x ?? 50), y: String(image.focus?.y ?? 50),
           }) + '\n' + copy.mediaViewerAltLabel + ': ';
           const alt = document.createElement('span');
-          reviewText(alt, image.alt, copy.translationNone);
+          reviewText(alt, image.alt, absent(existingAlt.trim()));
           description.appendChild(alt);
         };
         const hero = details.hero;
         imageReview(copy.translationHeroReview, hero.Src && { src: hero.Src, width: hero.Width, height: hero.Height,
-          format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src);
-        imageReview(copy.translationTitleImageReview, details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage);
-        reviewText(row(copy.translationCountryReview), details.country.trim() && details.country, absent(target.details.country.trim()));
+          format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src, target.details.hero.Alt);
+        imageReview(copy.translationTitleImageReview, details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage, target.details.titleAlt);
+        reviewText(row(copy.translationCountryReview), details.country, absent(target.details.country.trim()));
         reviewText(row(copy.translationFactsReview), details.facts.map(([k, v]) => `${k}: ${v}`).join('\n'), absent(target.details.facts.length));
         for (const id of ['translationTitle', 'translationExcerpt', 'translationBody', 'translationImages']) $(id).lang = input.targetLocale;
         result.hidden = false;

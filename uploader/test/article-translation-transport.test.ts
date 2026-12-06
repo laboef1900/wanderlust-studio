@@ -112,10 +112,12 @@ describe('browser-direct article translation', () => {
   it('keeps quoted references, scaled rates, time zones and coordinate directions off the wire in full', async () => {
     const quotes = [['"', '"'], ["'", "'"], ['‘', '’'], ['“', '”'], ['„', '“'], ['‚', '‘'], ['«', '»'], ['»', '«'], ['‹', '›']];
     const protectedValues = [...quotes.flatMap(([open, close]) =>
-      [`${open}Private Tour.jpg${close}`, `${open}Private Tour (Gruppe)/Mein Boot.jpg${close}`]),
+      [`${open}Private Tour.jpg${close}`, `${open}Expedition 1.001${close}`, `${open}Private Tour (Gruppe)/Mein Boot.jpg${close}`]),
       '"Archiv.001"', '"(Private Tour.jpg )"', '"[Archiv (privat)/Mein Foto.jpg]"',
       '2 Millionen km', '2–3 million km/h', '2 thousand miles per hour', '5° Nord, 8° Ost', '5° north-west, 8° south east',
       '10 km (per day)', '4 Kilometer (pro Tag)', '1. Mai 2026', '10th October 2026', 'May 1st, 2026', '1. März',
+      'May–June 2026', 'März bis Mai 2026', 'April 29 through May 3, 2026', '1.–3. Mai 2026',
+      'USD 15', 'CAD 25.50 to €30', 'US$15', 'CHF 1′250', '£12–£15', 'JPY 500', '08:30 Europe/Kyiv',
       '08:30 UTC', '08:30 p.m. GMT+02:00', '08:30 (CEST)', '2026-02-08T08:30 Europe/Berlin'];
     const facts = protectedValues.map((value, index) => ['Info ' + (index + 1), 'Detail: ' + value]);
     const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},

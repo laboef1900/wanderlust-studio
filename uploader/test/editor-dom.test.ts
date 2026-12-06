@@ -7816,6 +7816,32 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(h.api.buildPayload()).toEqual(before);
   });
 
+  it.each([true, false])('previews blank image descriptions as removals only for nonblank targets (hero: %s)', async heroHasAlt => {
+    const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
+    const pair = editablePair();
+    pair.de.titleImage = pair.en.titleImage;
+    h.api.populateForm(pair);
+    h.el('deHeroAlt').value = '   ';
+    h.el('deTitleImageAlt').value = '';
+    h.el('enHeroAlt').value = heroHasAlt ? 'Owner hero' : ' ';
+    h.el('enTitleImageAlt').value = heroHasAlt ? ' ' : 'Owner title image';
+    await start(h);
+    const [hero, title] = h.el('translationDetails').querySelectorAll('dd');
+    const clear = ui.en['editor.chrome.translationClear'], none = ui.en['editor.chrome.translationNone'];
+    for (const [description, notice] of [[hero!, heroHasAlt ? clear : none], [title!, heroHasAlt ? none : clear]] as const) {
+      const alt = description.querySelector('span')!;
+      expect(alt.textContent).toBe(notice);
+      expect(alt.getAttribute('lang')).toBeNull();
+    }
+    expect(h.el('translationApply').disabled).toBe(true);
+    consent(h); h.el('translationApply').click();
+    expect(h.el('enHeroAlt').value).toBe('   ');
+    expect(h.el('enTitleImageAlt').value).toBe('');
+    h.el('translationUndo').click();
+    expect(h.el('enHeroAlt').value).toBe(heroHasAlt ? 'Owner hero' : ' ');
+    expect(h.el('enTitleImageAlt').value).toBe(heroHasAlt ? ' ' : 'Owner title image');
+  });
+
   it('reviews removal of metadata on an otherwise empty target, and restores raw spellings on Undo', async () => {
     const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
     const pair = editablePair();

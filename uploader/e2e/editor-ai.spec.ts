@@ -187,6 +187,26 @@ test('translation exposes preparation, live inference and validation; abort, reo
   net.check(1, [503]);
 });
 
+test('translation discloses which image description will be cleared before consent', async ({ page }) => {
+  const photo = (await rows())[0].hero_image;
+  for (const [locale, heroAlt, titleAlt] of [['de', ' ', ''], ['en', 'Owner description', '']]) {
+    await studio.pool.query('UPDATE posts SET hero_image=$1, title_image=$2 WHERE translation_key=$3 AND locale=$4',
+      [{ ...photo, alt: heroAlt }, { ...photo, alt: titleAlt }, studio.tk, locale]);
+  }
+  await page.reload();
+  await expect(page.locator('#enHeroAlt')).toHaveValue('Owner description');
+  await page.locator('#translateArticle').press('Enter');
+  await expect(page.locator('#translationDestination')).toContainText(baseUrl('first'));
+  await page.locator('#translationRun').press('Enter');
+  const call = await provider.call(1);
+  call.reply(JSON.stringify({ translations: call.input.slots }));
+  const descriptions = page.locator('#translationDetails dd span');
+  await expect(descriptions).toHaveText(['None — the existing value will be removed.', 'None']);
+  await expect(page.locator('#translationApply')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#enHeroAlt')).toHaveValue('Owner description');
+});
+
 test('translation reviews copied photos and details, then saves and reopens only the target draft', async ({ page }, info) => {
   const facts = { Dauer: '4 Tage', Strecke: 'Fast 15 km', Bevölkerung: '2′320′898', Lage: '+47.1234, -11.5678' };
   await studio.pool.query(`UPDATE posts SET title_image = hero_image || $2::jsonb, key_facts=$3,

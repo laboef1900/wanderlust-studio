@@ -2,26 +2,43 @@
 // Ambiguous identifiers, unsupported numeric notation and unknown units fail closed.
 const number = String.raw`[+−-]?\d+(?:[.,'’′\u202f\u00a0 ]\d{3}(?!\d))*(?:[.,]\d+)?`;
 const direction = String.raw`(?:(?:north|south)(?:[- ]?(?:east|west))?|(?:nord|süd)(?:[- ]?(?:ost|west))?|east|west|ost|[NS][EWO]|[NSEWO])`;
-const measure = String.raw`(?:km²|m²|km|cm|mm|mi|ft|in|m|kg|mg|g|ml|l|°[CF]?|%|€|EUR|USD|CHF|h|min|s|Stunden?|Std\.?|hours?|Minuten?|minutes?|Sekunden?|seconds?|Tagen?|Tag|days?|Nächten?|Nacht|nights?|Wochen?|weeks?|Kilometern?|miles?|Metern?|met(?:er|re)s?|mph)`;
+// ISO codes are uppercase: English words such as "try" are not currency.
+// Keep accepting the three case-insensitive codes already used in measurements.
+const currencyCode = `(?:USD|EUR|CHF|(?-i:${Intl.supportedValuesOf('currency').join('|')}))`;
+const currency = String.raw`(?:${currencyCode}(?:\s*\p{Sc})?|(?:(?-i:[A-Z]{1,2})\s*)?\p{Sc})`;
+const measure = String.raw`(?:km²|m²|km|cm|mm|mi|ft|in|m|kg|mg|g|ml|l|°[CF]?|%|${currency}|h|min|s|Stunden?|Std\.?|hours?|Minuten?|minutes?|Sekunden?|seconds?|Tagen?|Tag|days?|Nächten?|Nacht|nights?|Wochen?|weeks?|Kilometern?|miles?|Metern?|met(?:er|re)s?|mph)`;
 const denominator = String.raw`(?:/|\b(?:per|pro)\b)\s*${measure}`;
 const rate = `${measure}(?:\\s*(?:${denominator}|\\(\\s*${denominator}\\s*\\)))?`;
 const unit = `(?:°\\s*${direction}|${rate}|${direction})`;
-const amount = `${number}(?:\\s*[-–—]\\s*${number})?`;
+const between = String.raw`(?:\s*[-‑–—]\s*|\s+(?:bis|to|through|until)\s+)`;
+const pricedNumber = String.raw`(?:${currency}\s*)?${number}`;
+const amount = `${pricedNumber}(?:${between}${pricedNumber})?`;
 const scale = String.raw`(?:thousand|tausend|million(?:en|s)?|billion(?:s)?|milliarden?)`;
 const unitJoin = String.raw`(?:\s*[-‑–]\s*|\s*)`;
 const boundary = String.raw`(?![\p{L}\p{N}])`;
 const quantity = `${amount}(?:${unitJoin}${scale}${boundary})?(?:${unitJoin}${unit}${boundary})?`;
 const offset = String.raw`[+−-]\d{1,2}(?::?\d{2})?`;
-const regionZone = String.raw`[A-Za-z_]+(?:/[A-Za-z_+-]+)+`;
+const regionZone = String.raw`[A-Za-z_][A-Za-z_0-9+-]*(?:/[A-Za-z_][A-Za-z_0-9+-]*)+`;
 const zone = `(?:UTC|GMT)(?:\\s*${offset})?|[ECMP][DS]T|CEST|CET|MEZ|MESZ|BST|JST|Z|${offset}|${regionZone}`;
 const regionZoneSuffix = new RegExp(`(${regionZone})\\s*\\)?$`, 'u');
-let regionZones: Set<string> | undefined;
+function validRegionZone(timeZone: string): boolean {
+  // The parser accepts historical aliases omitted by supportedValuesOf.
+  try { new Intl.DateTimeFormat('en', { timeZone }); return true; }
+  catch (error) { if (error instanceof RangeError) return false; throw error; }
+}
 const timeMarker = String.raw`(?:[ap]\.?m\.?|Uhr)${boundary}`;
 const timeZone = String.raw`(?:\(\s*(?:${zone})\s*\)|(?:${zone})${boundary})`;
 const clock = String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:\s*${timeMarker})?(?:\s*${timeZone})?`;
 const month = String.raw`(?:jan(?:uary|uar)?|feb(?:ruary|ruar)?|märz|mär|mrz|mar(?:ch)?|apr(?:il)?|may|mai|jun(?:e|i)?|jul(?:y|i)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|okt(?:ober)?|nov(?:ember)?|dec(?:ember)?|dez(?:ember)?)\.?`;
 const day = String.raw`\d{1,2}(?:st|nd|rd|th|\.)?`;
-const namedDate = String.raw`(?:${day}\s+${month}(?:\s+\d{4})?|${month}\s+(?:\d{4}|${day}(?:,?\s+\d{4})?))${boundary}`;
+const year = String.raw`\d{4}`;
+const monthFirst = String.raw`${month}(?:\s+(?:${year}|${day}(?:,?\s+${year})?))?`;
+const dayFirst = String.raw`${day}\s+${month}(?:\s+${year})?`;
+const namedEndpoint = `(?:${dayFirst}|${monthFirst})`;
+// A bare month/day is an endpoint only in a range. Outside a range, "May"
+// can be ordinary prose. A year or month shared by two endpoints stays local.
+const namedRange = `${namedEndpoint}${between}(?:${namedEndpoint}|${day}(?:,?\\s+${year})?)|${day}${between}${dayFirst}`;
+const namedDate = String.raw`(?:${namedRange}|${dayFirst}|${month}\s+(?:${year}|${day}(?:,?\s+${year})?))${boundary}`;
 const date = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}(?<separator>[./-])\d{1,2}\k<separator>\d{2,4}|${namedDate})`;
 // A whole non-space path/URL/filename token, including its extension and query. Keep
 // punctuation attached to the identifier on the source side rather than guessing its end.
@@ -29,7 +46,7 @@ const token = String.raw`[^\s"'“”„‚‘’«»‹›()\[\]{}<>]`;
 const referenceMarker = /[/\\]|\.[\p{L}\p{N}]/u;
 const identifier = `${token}*(?:${referenceMarker.source})${token}*`;
 const literal = new RegExp(`(?<instant>${date}(?:[T ]${clock})?|${clock})|(?<quantity>(?:(?<!\\p{L})${direction}\\s+)?${quantity})|(?<reference>${identifier})|\\(\\s*${unit}\\s*\\)`, 'giu');
-const unsuffixed = new RegExp(`^${amount}(?:${unitJoin}${scale})?$`, 'iu');
+const unsuffixed = new RegExp(`^${number}(?:${between}${number})?(?:${unitJoin}${scale})?$`, 'iu');
 const unitOnly = new RegExp(`^\\s*(?:${scale}(?:${unitJoin}${unit})?|${unit})\\s*$`, 'iu');
 const proseOnly = /^[\p{L}\p{M}\p{Zs}.,;:!?()“”„«»‘’'"&–—-]*$/u;
 const containsIdentifier = /[\p{L}\p{M}]\.[\p{L}\p{M}]|\p{L}:\S/u;
@@ -42,7 +59,7 @@ export interface DetailLeaf { start: number; end: number }
 // Parentheses are sentence punctuation, not authority to withhold a clause.
 const pairs: Record<string, string> = { '"': '"', "'": "'",
   '„': '“', '“': '”', '‚': '‘', '‘': '’', '«': '»', '»': '«', '‹': '›', '›': '‹' };
-function containsReference(text: string): boolean {
+function hasReferenceToken(text: string): boolean {
   for (const match of text.matchAll(literal)) if (match.groups?.reference) return true;
   return false;
 }
@@ -59,12 +76,19 @@ function delimitedReferences(value: string): DetailLeaf[] | null {
       if (closers.length) continue;
       const end = match.index + mark.length;
       const contents = value.slice(start + 1, match.index);
-      if (containsReference(contents)) {
+      if (referenceMarker.test(contents)) {
+        // Classify the whole quotation before creating slots. A numeric
+        // extension can also lex as a number; a date/rate can look like a
+        // spaced path. Never expose a partial name in the ambiguous case.
+        if (!/\.\p{N}+\s*$/u.test(contents) && !hasReferenceToken(contents)) return null;
         // An attached group may be just one component of an unquoted path.
         if (/[^\s(:,;]/u.test(value[start - 1] ?? '') || /[^\s).,;:!?]/u.test(value[end] ?? '')) return null;
         ranges.push({ start, end });
       }
     } else {
+      // After a word, an apostrophe that does not close the active quote
+      // belongs to the author (James’ photo, the hikers' route).
+      if ((mark === "'" || mark === '’') && /[\p{L}\p{M}\p{N}]$/u.test(value.slice(0, match.index))) continue;
       if (!Object.hasOwn(pairs, mark)) return null;
       if (!closers.length) start = match.index;
       closers.push(pairs[mark]!);
@@ -103,6 +127,7 @@ export function detailLeaves(value: string, standaloneUnit: boolean): DetailLeaf
       const rest = value.slice(end, to), groups = match.groups!;
       const nextWord = /^(?:\s*[-‑–—]\s*|\s+)\p{L}/u;
       if (groups.quantity) {
+        if (/(?<!\p{L})[A-Z]{3}\s*$/u.test(value.slice(from, start))) return false; // unknown currency-like prefix
         if (nextWord.test(rest) && (unsuffixed.test(groups.quantity) || groups.quantity.endsWith('°'))) return false;
         if (/^\.\s*\p{L}/u.test(rest) && unsuffixed.test(groups.quantity)) return false; // unrecognized ordinal/date
         if (/^(?:\s*(?:\(\s*)?(?:\/|(?:pro|per)\b)|[-‑–—]\p{L})/iu.test(rest)) return false;
@@ -111,7 +136,7 @@ export function detailLeaves(value: string, standaloneUnit: boolean): DetailLeaf
         // An arbitrary relative path is not an IANA time zone. Do not use a
         // supposed zone to split an otherwise ambiguous, unquoted filename.
         const region = regionZoneSuffix.exec(groups.instant)?.[1];
-        if (region && !(regionZones ??= new Set(Intl.supportedValuesOf('timeZone'))).has(region)) return false;
+        if (region && !validRegionZone(region)) return false;
         // Known zones and Uhr/AM/PM are already consumed. A remaining zone
         // abbreviation, parenthesized zone or offset cannot become a prose slot.
         if (/^\s*(?:[A-Z]{2,}\b|\(\s*[\p{L}_/+-]+\s*\)|["'„“‘«+−-])/u.test(rest)) return false;

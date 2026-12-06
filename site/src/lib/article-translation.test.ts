@@ -301,6 +301,7 @@ describe('article translation protected source compiler', () => {
     'Private Camp.jpg', 'Private Trips/boat.jpg', 'Foto Düsseldorf–Köln.jpg', 'Private Archiv.001',
     'boat.jpg Private Camp', '(Private Tour.jpg )', '[Archiv (privat)/Mein Foto.jpg]', 'Info /Private Camp',
     '1. Unbekannt 2026', '10 km (per fortnight)', '10 km (pro unbekanntem Tag)',
+    'Datei „Private 5 km/h“', 'Archiv "Private 01/02/2026"', 'Kosten XYZ 15',
     '10–15 Knoten', '10-15-unknown', '2 Millionen Knoten', '2 million km per fortnight',
     '08:30 XYZ', '08:30 (unknown)', '08:30 Private/Camp Summer', '5° unbekannt'])(
     'refuses the ambiguous detail %s during both preparation and validation', async value => {
@@ -327,6 +328,11 @@ describe('article translation protected source compiler', () => {
       'The hike (we walked at 5 km/h to the summit)'],
     ['Fahrt um 08:30 UTC zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 UTC to the summit'],
     ['Fahrt um 08:30 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 to the summit'],
+    ['Fahrt um 08:30 Europe/Kyiv zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 Europe/Kyiv to the summit'],
+    ['Fahrt um 08:30 Etc/GMT+1 zum Gipfel', ['Fahrt um', 'zum Gipfel'], 'Ride at 08:30 Etc/GMT+1 to the summit'],
+    ['James’ photo from "boat.jpg"', ['James', 'photo from'], 'James’ Foto aus "boat.jpg"'],
+    ["Hikers' photo from 'boat.jpg'", ['Hikers', 'photo from'], "Wanderer' Foto aus 'boat.jpg'"],
+    ['May I try 15 km', ['May I try'], 'Darf ich versuchen 15 km'],
     ['Reise um 08:30 Uhr', ['Reise um'], 'Journey at 08:30 Uhr'],
     ['Abfahrt am 1. Mai 2026 um 3:45 PM zum Gipfel', ['Abfahrt am', 'um', 'zum Gipfel'],
       'Depart on 1. Mai 2026 at 3:45 PM to the summit'],
@@ -334,7 +340,8 @@ describe('article translation protected source compiler', () => {
     const base = fixture('');
     const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: value, titleAlt: '', facts: [] } } };
     const words: Record<string, string> = { 'Die Wanderung': 'The hike', 'wir liefen mit': 'we walked at',
-      'zum Gipfel': 'to the summit', 'Fahrt um': 'Ride at', 'Reise um': 'Journey at', 'Abfahrt am': 'Depart on', um: 'at' };
+      'zum Gipfel': 'to the summit', 'Fahrt um': 'Ride at', 'Reise um': 'Journey at', 'Abfahrt am': 'Depart on', um: 'at',
+      James: 'James', Hikers: 'Wanderer', 'photo from': 'Foto aus', 'May I try': 'Darf ich versuchen' };
     const { slots } = await prepareTranslation(input);
     expect(slots.map(s => s.text)).toEqual(expected);
     const patch = await validateTranslation(input, { translations: slots.map(s => ({ id: s.id, text: words[s.text] })) });
