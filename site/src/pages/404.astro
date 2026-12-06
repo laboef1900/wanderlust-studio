@@ -15,14 +15,14 @@ const title = language.locales.map((locale) => useTranslations(locale)('notFound
   locale={language.primary}
 >
   <section class="mx-auto max-w-3xl px-5 py-24 text-center">
-    <p class="text-6xl font-extrabold text-navy">404</p>
+    <p class="text-6xl font-extrabold text-heading">404</p>
     <h1 lang={language.primary} class="mt-4 text-2xl font-extrabold">{useTranslations(language.primary)('notFound.title')}</h1>
     {language.locales.filter((locale) => locale !== language.primary).map((locale) => (
       <p lang={locale} class="mt-1 text-ink/60">{useTranslations(locale)('notFound.title')}</p>
     ))}
     <p class="mt-6 flex justify-center gap-6 text-sm">
       {language.locales.map((locale) => (
-        <a lang={locale} href={homePath(locale)} class="font-medium text-brand-red hover:underline">{useTranslations(locale)('notFound.home')}</a>
+        <a lang={locale} href={homePath(locale)} class="font-medium text-accent hover:underline">{useTranslations(locale)('notFound.home')}</a>
       ))}
     </p>
   </section>

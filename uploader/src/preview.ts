@@ -80,7 +80,8 @@ function keyFactsHtml(facts: Record<string, string> | undefined): string {
 // is fully standalone (no site CSS is built for drafts).
 const STYLE = `
   * { box-sizing: border-box; }
-  body { margin: 0; background: #fbfbfd; color: #16212e; font: 16px/1.7 ui-sans-serif, system-ui, sans-serif; }
+  :root { color-scheme: light dark; }
+  body { margin: 0; background: light-dark(#fbfbfd, #141b22); color: light-dark(#16212e, #edf1f5); font: 16px/1.7 ui-sans-serif, system-ui, sans-serif; }
   .banner { position: sticky; top: 0; z-index: 10; background: #d23b30; color: #fff; padding: 0.7rem 1rem; text-align: center; font-family: ui-monospace, monospace; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.25em; text-transform: uppercase; }
   .hero img { display: block; width: 100%; height: auto; max-height: 55vh; object-fit: cover; }
   main { max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
@@ -135,6 +136,14 @@ const STYLE = `
   }
   @media (prefers-reduced-motion: reduce) {
     .jgal__track { scroll-behavior: auto; }
+  }
+  @media (prefers-color-scheme: dark) {
+    .meta, article a { color: #ff5a4e; }
+    h1, article h2, article h3, article h4, .keyfacts dd { color: #edf1f5; }
+    .coords, .keyfacts dt, .lede, .jgal__cap, article blockquote { color: #b5c0cc; }
+    .keyfacts { border-color: #4d5966; }
+    article blockquote { border-color: #ff5a4e; }
+    .jgal__item a:focus-visible, .jgal__track:focus-visible { outline-color: #ff5a4e; }
   }
   /* Code-block palette, generated from the Shiki theme (#124): the sanitizer
      allows no inline style, so highlighting arrives as classes. */

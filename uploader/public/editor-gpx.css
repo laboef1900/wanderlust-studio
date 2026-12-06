@@ -3,7 +3,7 @@
 .gpx-route__caption .notice-warn { margin-top: .5rem; }
 .gpx-dialog { width: min(74rem, calc(100vw - 2rem)); max-width: none; max-height: min(92dvh, 58rem); padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-xl); color: var(--ink); background: var(--surface); box-shadow: 0 24px 48px -12px rgb(20 42 66 / 28%); }
 .gpx-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
-.gpx-dialog::backdrop { background: rgb(20 42 66 / 45%); }
+.gpx-dialog::backdrop { background: var(--scrim); }
 .gpx-dialog__header, .gpx-dialog__footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; background: var(--canvas); }
 .gpx-dialog__header { border-bottom: 1px solid var(--line); }
 .gpx-dialog__header h2 { margin: 0; font-size: 1.125rem; font-weight: 650; }

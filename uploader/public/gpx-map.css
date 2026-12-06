@@ -9,7 +9,7 @@
 .gpx-map__waypoint { fill: var(--navy); stroke: #fff; stroke-width: 2; }
 .gpx-map__legend { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; padding: .55rem 0; font-size: .875rem; }
 .gpx-map__legend span { display: inline-flex; align-items: center; gap: .45rem; }
-.gpx-map__swatch { width: 1.2rem; border-top: 3px solid var(--red); }
+.gpx-map__swatch { width: 1.2rem; border-top: 3px solid var(--red-ink); }
 .gpx-map__swatch.is-removed { border-top: 3px dashed var(--muted); }
 .gpx-map__swatch.is-waypoint { width: .65rem; height: .65rem; border: 2px solid #fff; border-radius: 50%; background: var(--navy); }
 .gpx-map__status { min-height: 1.5em; color: var(--muted); font-size: .875rem; }

@@ -32,6 +32,15 @@ if (process.argv.length === 5) {
   validateSource(source);
 } else throw new Error('Expected tree and optional repository/full revision pair');
 await mkdir(out, { recursive: true });
+// The login screen has no authenticated dictionary request. Ship its English
+// chrome copy with the same pre-paint script the static journal serves.
+if (tree === 'uploader') {
+  const script = await readFile(join(root, 'site/public/appearance.js'), 'utf8');
+  const labels = Object.fromEntries(['label', 'system', 'light', 'dark'].map(key => [key, ui.en[`theme.${key}`]]));
+  const vendor = join(treeRoot, 'public/vendor');
+  await mkdir(vendor, { recursive: true });
+  await writeFile(join(vendor, 'appearance.js'), `window.studioAppearanceLabels = ${JSON.stringify(labels)};\n${script}`);
+}
 for (const [source, destination] of [
   ['LICENSE', 'LICENSE.txt'], ['NOTICE', 'NOTICE.txt'],
   ['docs/third-party-inventory.json', 'third-party-inventory.json'],
@@ -63,31 +72,34 @@ for (const locale of ['de', 'en']) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${text('softwareNotices')}</title>
+<script src="${tree === 'site' ? '../appearance.js' : '../vendor/appearance.js'}"></script>
 <style>
   :root {
-    --ink: #202630; --muted: #626974; --navy: #263b51; --accent: #416486;
-    --accent-hover: #2f5273; --accent-soft: #eaf0f6;
+    color-scheme: light dark;
+    --ink: light-dark(#202630, #edf1f5); --muted: light-dark(#626974, #b9c6d3);
+    --accent: light-dark(#416486, #9fc8ee); --accent-hover: light-dark(#2f5273, #c8e1f8);
+    --accent-soft: light-dark(#eaf0f6, #263b51); --panel: light-dark(#fff, #182330);
+    --rule: light-dark(#d4dae0, #455260);
     --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
     --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
+  :root[data-appearance="light"] { color-scheme: light; }
+  :root[data-appearance="dark"] { color-scheme: dark; }
   * { box-sizing: border-box; }
   body {
     margin: 0; min-height: 100dvh; padding: clamp(1.25rem, 4vw, 3rem) 1rem;
     font-family: var(--sans); font-size: 0.9375rem; line-height: 1.6; color: var(--ink);
-    background-color: #fbfbfd;
+    background-color: light-dark(#fbfbfd, #111b26);
     background-image:
-      radial-gradient(64% 58% at 17% 83%, rgb(196 201 208 / 0.56) 0%, rgb(206 211 217 / 0.24) 46%, transparent 82%),
-      linear-gradient(to top right, #d0d4da 0%, #dbdfe4 33.333%, #eceef1 62%, #f6f7f9 84%, #fbfbfd 100%);
+      radial-gradient(64% 58% at 17% 83%, light-dark(rgb(196 201 208 / 0.56), rgb(62 82 103 / 0.56)) 0%, light-dark(rgb(206 211 217 / 0.24), rgb(40 55 73 / 0.24)) 46%, transparent 82%),
+      linear-gradient(to top right, light-dark(#d0d4da, #0f1822) 0%, light-dark(#dbdfe4, #15202c) 33.333%, light-dark(#eceef1, #1a2938) 62%, light-dark(#f6f7f9, #1e3041) 84%, light-dark(#fbfbfd, #223649) 100%);
     background-attachment: fixed;
     -webkit-font-smoothing: antialiased;
   }
   main {
     max-width: 46rem; margin: 0 auto; padding: clamp(1.5rem, 4vw, 2.5rem);
     border-radius: 0.75rem;
-    background: rgb(255 255 255 / 0.78);
-    backdrop-filter: blur(16px) saturate(112%); -webkit-backdrop-filter: blur(16px) saturate(112%);
-    border: 1px solid rgb(255 255 255 / 0.72);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.8), 0 1px 3px rgb(20 42 66 / 7%), 0 12px 28px -8px rgb(20 42 66 / 10%);
+    background: var(--panel); border: 1px solid var(--rule);
   }
   .badge {
     display: inline-block; margin-bottom: 0.75rem; padding: 0.2rem 0.65rem;
@@ -96,22 +108,21 @@ for (const locale of ['de', 'en']) {
   }
   h1 { margin: 0; font-size: clamp(1.375rem, 3vw, 1.75rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
   .lead { margin: 0.625rem 0 0; color: var(--ink); font-size: 0.9375rem; }
-  ul { list-style: none; margin: 1.5rem 0; padding: 0; border-top: 1px solid rgb(38 59 81 / 0.12); }
-  li { border-bottom: 1px solid rgb(38 59 81 / 0.10); }
+  ul { list-style: none; margin: 1.5rem 0; padding: 0; border-top: 1px solid var(--rule); }
+  li { border-bottom: 1px solid var(--rule); }
   li a {
     display: flex; align-items: center; justify-content: space-between; gap: 1rem;
     padding: 0.75rem 0.25rem; color: var(--ink); font-size: 0.875rem; font-weight: 600;
     text-decoration: none; transition: color 140ms ease;
   }
   li a::after {
-    content: 'Open'; flex: none; padding: 0.2rem 0.7rem;
-    border: 1px solid rgb(65 100 134 / 0.34); border-radius: 999px;
-    background: #fff; color: var(--accent-hover); font-size: 0.75rem; font-weight: 600;
-    box-shadow: 0 1px 2px rgb(20 42 66 / 0.05);
+    content: ''; flex: none; width: 0.45rem; height: 0.45rem; margin-inline-end: 0.5rem;
+    border-block-start: 2px solid; border-inline-end: 2px solid; transform: rotate(45deg);
   }
   li a:hover { color: var(--accent-hover); }
-  li a:hover::after { border-color: var(--accent); background: var(--accent-soft); }
-  li a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 0.375rem; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 0.375rem; }
+  [data-appearance-control]:not([hidden]) { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 1.5rem; }
+  select { color: var(--ink); background: var(--panel); border: 1px solid var(--muted); border-radius: 0.25rem; padding-inline: 0.5rem; min-height: 44px; font: inherit; }
   .note { margin: 0.75rem 0 0; color: var(--muted); font-size: 0.8125rem; line-height: 1.55; }
 </style>
 </head>
@@ -123,6 +134,8 @@ for (const locale of ['de', 'en']) {
 <ul>${links.map(([href, key]) => `<li><a href="${escapeHtml(href)}">${text(key)}</a></li>`).join('\n')}</ul>
 <p class="note">${text(source ? 'sourceRecorded' : 'sourceUnknown')}</p>
 <p class="note">${text('sourceCaveat')}</p>
+<label data-appearance-control hidden>${escapeHtml(ui[locale]['theme.label'])}
+<select data-appearance-select>${['system', 'light', 'dark'].map(value => `<option value="${value}">${escapeHtml(ui[locale][`theme.${value}`])}</option>`).join('')}</select></label>
 </main>
 </body>
 </html>\n`);

@@ -617,7 +617,7 @@ describe('admin page wiring', () => {
  */
 describe('settings.html AI provider registry', () => {
   const html = readFileSync('public/settings.html', 'utf8');
-  const markup = html.slice(0, html.indexOf('<script'));
+  const markup = html.slice(html.indexOf('<body'), html.indexOf('</main>'));
 
   it('has no legacy shared-key controls left', () => {
     for (const id of ['aiApiKey', 'removeAiKey', 'aiProvider', 'captionProvider', 'aiCustomBaseUrl', 'captionCustomBaseUrl', 'baseUrl', 'model', 'modelManual', 'aiKeyStatus', 'saveReview']) {

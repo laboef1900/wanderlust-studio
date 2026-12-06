@@ -66,6 +66,7 @@ const shikiStyle = `<style>${SHIKI_CSS}</style>`;
 <html lang={locale} data-site-primary={language.primary} data-site-locales={language.locales.join(',')}>
   <head>
     <meta charset="utf-8" />
+    <script is:inline src="/appearance.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title} – {identitySiteName(locale)}</title>
     <meta name="description" content={description} />

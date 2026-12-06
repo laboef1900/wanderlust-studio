@@ -41,7 +41,7 @@ const newer = index > 0 ? siblings[index - 1] : undefined;
 const older = index < siblings.length - 1 ? siblings[index + 1] : undefined;
 
 const PROSE =
-  'story-body prose prose-lg max-w-none prose-headings:font-extrabold prose-headings:text-navy prose-headings:break-words prose-p:break-words prose-li:break-words prose-a:font-semibold prose-a:text-brand-red prose-a:no-underline hover:prose-a:underline prose-blockquote:border-l-2 prose-blockquote:border-brand-red/60 prose-blockquote:bg-navy/[0.02] prose-blockquote:py-3 prose-blockquote:px-5 prose-blockquote:italic prose-blockquote:text-navy';
+  'story-body prose prose-lg dark:prose-invert max-w-none prose-headings:font-extrabold prose-headings:text-heading prose-headings:break-words prose-p:break-words prose-li:break-words prose-a:font-semibold prose-a:text-accent prose-a:no-underline hover:prose-a:underline prose-blockquote:border-l-2 prose-blockquote:border-accent/60 prose-blockquote:bg-heading/[0.02] prose-blockquote:py-3 prose-blockquote:px-5 prose-blockquote:italic prose-blockquote:text-heading';
 
 const alternates = other
   ? locale === 'de'
@@ -117,7 +117,7 @@ const jsonLd = serializeJsonLd(
         <article
           class:list={[
             PROSE,
-            'lg:w-story-column [&>p:first-of-type]:first-letter:float-left [&>p:first-of-type]:first-letter:mr-3 [&>p:first-of-type]:first-letter:text-5xl [&>p:first-of-type]:first-letter:font-extrabold [&>p:first-of-type]:first-letter:text-brand-red',
+            'lg:w-story-column [&>p:first-of-type]:first-letter:float-left [&>p:first-of-type]:first-letter:mr-3 [&>p:first-of-type]:first-letter:text-5xl [&>p:first-of-type]:first-letter:font-extrabold [&>p:first-of-type]:first-letter:text-accent',
           ]}
           set:html={opening}
         />

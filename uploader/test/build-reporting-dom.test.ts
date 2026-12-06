@@ -150,7 +150,7 @@ it('reads as plain outcomes in English: what was done, what the live site does n
 async function settle() { for (let i = 0; i < 60; i++) await Promise.resolve(); }
 async function desk(isAdmin: boolean) {
   const html = readFileSync('public/index.html', 'utf8');
-  const dom = editorDocument(html);
+  const dom = editorDocument(html.slice(html.indexOf('<body')));
   const requests: string[] = [];
   let failing = true;
   const window = new EventTarget();

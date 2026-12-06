@@ -19,6 +19,8 @@ async function fixture() {
   await copyFile(new URL('../scripts/copy-legal.mjs', import.meta.url), join(root, 'uploader/scripts/copy-legal.mjs'));
   await mkdir(join(root, 'site/src/i18n'), { recursive: true });
   await copyFile(new URL('../../site/src/i18n/ui.ts', import.meta.url), join(root, 'site/src/i18n/ui.ts'));
+  await mkdir(join(root, 'site/public'), { recursive: true });
+  await copyFile(new URL('../../site/public/appearance.js', import.meta.url), join(root, 'site/public/appearance.js'));
   await put('LICENSE', 'First-party license\n');
   await put('NOTICE', 'First-party rights exclusions\n');
   await put('docs/third-party-inventory.json', '{"inventory":true}\n');

@@ -16,6 +16,8 @@ const { locale, items, legal } = Astro.props;
 const t = useTranslations(locale);
 const latest = byLocale(await getCollection('trips'), locale).slice(0, 3);
 
+// Accent text clears AA on solid navy, but not on a bright contour ridge.
+const linkClass = 'inline-flex min-h-[44px] items-center rounded underline-offset-4 transition-[color] hover:bg-navy hover:text-brand-red-light hover:underline active:bg-navy active:text-brand-red-light focus-visible:outline-brand-red-light';
 // @ai-note `contain-intrinsic-size` below uses the `auto` keyword form, so the
 // browser reuses the last-rendered height instead of trusting the placeholder
 // forever; the fixed part is the measured stacked (mobile) height, not a guess
@@ -63,6 +65,16 @@ const latest = byLocale(await getCollection('trips'), locale).slice(0, 3);
           {identity.aboutGear[locale]}
         </p>}
       </div>
+      <div data-appearance-control hidden class="mt-4">
+        <label class="inline-flex items-center gap-3 text-sm text-white">
+          {t('theme.label')}
+          <select data-appearance-select class="min-h-11 cursor-pointer rounded border border-white/60 bg-navy px-2 text-white [color-scheme:dark] focus-visible:outline-brand-red-light">
+            <option value="system">{t('theme.system')}</option>
+            <option value="light">{t('theme.light')}</option>
+            <option value="dark">{t('theme.dark')}</option>
+          </select>
+        </label>
+      </div>
     </div>
     <div>
       <p class="text-xs font-semibold tracking-log text-white/70 uppercase">
@@ -77,7 +89,7 @@ const latest = byLocale(await getCollection('trips'), locale).slice(0, 3);
             <li>
               <a
                 href={pathOf(trip)}
-                class="inline-flex min-h-[44px] items-center rounded transition-[color] hover:text-brand-red-light focus-visible:outline-brand-red-light"
+                class={linkClass}
               >
                 {trip.data.title}
               </a>
@@ -94,7 +106,7 @@ const latest = byLocale(await getCollection('trips'), locale).slice(0, 3);
         {items.map((item) => <li>
           <a href={item.href} aria-current={item.current ? 'page' : undefined}
             target={item.external ? '_blank' : undefined} rel={item.external ? 'noopener noreferrer' : undefined}
-            class="inline-flex min-h-[44px] items-center rounded transition-[color] hover:text-brand-red-light active:text-brand-red-light focus-visible:outline-brand-red-light"
+            class={linkClass}
           ><span>{item.label}{item.external && <> ↗<span class="sr-only"> {t('nav.newTab')}</span></>}</span></a>
         </li>)}
       </ul>
@@ -104,15 +116,15 @@ const latest = byLocale(await getCollection('trips'), locale).slice(0, 3);
             href={url}
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex min-h-[44px] items-center rounded transition-[color] hover:text-brand-red-light focus-visible:outline-brand-red-light"
+            class={linkClass}
             >{label} ↗</a
           >
         </li>)}
         <li>
-          <a href={`/legal/${locale}.html`} class="inline-flex min-h-[44px] items-center rounded transition-[color] hover:text-brand-red-light focus-visible:outline-brand-red-light">{t('editor.chrome.softwareNotices')}</a>
+          <a href={`/legal/${locale}.html`} class={linkClass}>{t('editor.chrome.softwareNotices')}</a>
         </li>
         <li>
-          <a href="/legal/THIRD-PARTY-NOTICES.txt" class="inline-flex min-h-[44px] items-center rounded transition-[color] hover:text-brand-red-light focus-visible:outline-brand-red-light">{t('editor.chrome.thirdPartyNotices')}</a>
+          <a href="/legal/THIRD-PARTY-NOTICES.txt" class={linkClass}>{t('editor.chrome.thirdPartyNotices')}</a>
         </li>
       </ul>
     </div>
@@ -122,7 +134,7 @@ const latest = byLocale(await getCollection('trips'), locale).slice(0, 3);
       {legal.map((item) => <li class="min-w-0 max-w-full">
         <a href={item.href} aria-current={item.current ? 'page' : undefined}
           target={item.external ? '_blank' : undefined} rel={item.external ? 'noopener noreferrer' : undefined}
-          class="inline-flex min-h-[44px] items-center rounded transition-[color] hover:text-brand-red-light active:text-brand-red-light focus-visible:outline-brand-red-light"
+          class={linkClass}
         ><span>{item.label}{item.external && <> ↗<span class="sr-only"> {t('nav.newTab')}</span></>}</span></a>
       </li>)}
     </ul>

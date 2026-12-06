@@ -253,6 +253,27 @@ stops sampling whatever coastline passes behind it.
 
 ### Named Rules
 
+**Appearance: System, Light, Dark.** System follows the device, including changes
+while a page is open; Light and Dark are explicit browser preferences. Returning
+to System removes the override. The journal and Studio share a choice only when
+they share an origin. There is no reader profile or server setting.
+
+| Material or role | Journal in dark mode | Editorial Desk in dark mode |
+|---|---|---|
+| Canvas | `--color-canvas` `#111e2b` | `--canvas` `#141b22` |
+| Reading ink | `--color-ink` `#dbe4ed` | `--ink` `#edf1f5`; `--muted` `#b5c0cc` |
+| Heading / secondary accent | `--color-heading` `#eef3f8` | `--studio-accent` `#a2c8ec` |
+| Signal red on dark | `--color-accent` `#ff5a4e` | `--red-ink` `#ff5a4e` |
+| Physical surfaces | Photo captions retain navy `#142a42`; stamp paper stays `#fbfbfd` | `--surface` `#202932`; `--input-well` `#19212a` |
+
+Dark paper does not invert a photograph, a map, a syntax-highlighted code
+block or an action button. The journal's dark hero text has an opaque plate.
+Studio keeps white on the physical navy/red fills and uses lighter ink for
+links, focus and destructive text. Its desktop background retains the same
+radial cloud and diagonal gradient: `#10161c` → `#18212a` → `#212c36` →
+`#29343f` → `#303d49`. Both language editions of the standalone software
+notices use an opaque reading panel and the same appearance control.
+
 **The Opaque Plate Rule.** Type never reads against a photograph through a
 scrim. Where text must sit on an image it gets its own plate — navy for
 white type, canvas for dark ink — and the scrim is then free to stay light so

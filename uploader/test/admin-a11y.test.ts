@@ -12,7 +12,6 @@ import { computeAccessibleName } from 'dom-accessibility-api';
 
 const PAGES = ['editor', 'about', 'settings', 'posts', 'media', 'login', 'users', 'import', 'index'] as const;
 const html = Object.fromEntries(PAGES.map((p) => [p, readFileSync(`public/${p}.html`, 'utf8')])) as Record<typeof PAGES[number], string>;
-const markupOf = (page: string): string => page.slice(0, page.indexOf('<script'));
 
 const windows: Window[] = [];
 afterEach(async () => { await Promise.all(windows.splice(0).map(window => window.happyDOM.close())); });
@@ -30,7 +29,7 @@ describe('accessible form names', () => {
   // Other admin pages populate translated labels at runtime. Their actual visible
   // controls are checked in e2e/studio.spec.ts, rather than accepting empty markup.
   it('names the real sign-in fields', () => {
-    expect(controlNames(markupOf(html.login))).toEqual([
+    expect(controlNames(html.login)).toEqual([
       { id: 'username', name: 'Username' }, { id: 'password', name: 'Password' },
     ]);
   });

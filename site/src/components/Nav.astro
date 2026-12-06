@@ -29,17 +29,17 @@ const t = useTranslations(locale);
 // Mobile has no vertical shell padding: its two 44px target rows are the
 // irreducible height without overlapping controls.
 const link = 'inline-flex min-h-[44px] max-w-full items-center rounded px-2 transition-[color] [overflow-wrap:anywhere]';
-const active = 'font-semibold text-brand-red';
-const idle = 'text-ink/80 hover:text-brand-red active:text-brand-red';
+const active = 'font-semibold text-accent';
+const idle = 'text-ink/80 hover:text-accent active:text-accent';
 ---
 
-<header class="border-b border-navy/10 bg-canvas">
+<header class="border-b border-heading/10 bg-canvas">
   <div
     class="mx-auto flex max-w-6xl flex-col px-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:py-2"
   >
     <a
       href={homePath(locale)}
-      class={`${link} -ml-2 min-w-0 max-w-full self-start text-sm font-extrabold tracking-wide text-navy uppercase hover:text-brand-red sm:self-auto`}
+      class={`${link} -ml-2 min-w-0 max-w-full self-start text-sm font-extrabold tracking-wide text-heading uppercase hover:text-accent sm:self-auto`}
     >
       {identity.assets.logo ? (
         <img
@@ -47,7 +47,7 @@ const idle = 'text-ink/80 hover:text-brand-red active:text-brand-red';
           width={identity.assets.logo.width}
           height={identity.assets.logo.height}
           alt={identitySiteName(locale)}
-          class="h-8 w-auto min-w-0 max-w-full object-contain object-left"
+          class="h-8 w-auto min-w-0 max-w-full rounded-sm bg-paper object-contain object-left dark:px-1"
         />
       ) : (
         <span class="min-w-0 [overflow-wrap:anywhere]">{identitySiteName(locale)}</span>
