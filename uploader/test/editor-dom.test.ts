@@ -7760,7 +7760,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     const h = await loadEditor({ fetch: network(), translate: async request => translated(request) });
     const pair = editablePair();
     pair.de.heroImage = { src: '', width: 0, height: 0, alt: '' };
-    pair.de.country = ''; delete pair.de.keyFacts;
+    pair.de.country = '   '; delete pair.de.keyFacts;
     Object.assign(pair.en, { title: '', excerpt: '', bodyMarkdown: '', images: {} });
     h.api.populateForm(pair);
     h.el('enCountry').value = '  Owner spelling  ';
@@ -7776,6 +7776,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     consent(h); h.el('translationApply').click();
     const target = h.api.buildPayload().en;
     expect(target.country).toBe('');
+    expect(h.el('deCountry').value).toBe('   ');
     for (const key of ['heroImage', 'titleImage', 'keyFacts']) expect(target).not.toHaveProperty(key);
     h.el('translationUndo').click();
     expect(h.api.buildPayload()).toEqual(before);

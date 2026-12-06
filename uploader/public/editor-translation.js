@@ -299,7 +299,7 @@ window.EditorTranslation = (function () {
           [copy.translationHeroReview, imageReview(hero.Src && { src: hero.Src, width: hero.Width, height: hero.Height,
             format: hero.Format, focus: { x: hero.FocusX, y: hero.FocusY }, alt: hero.Alt }, target.details.hero.Src)],
           [copy.translationTitleImageReview, imageReview(details.titleImage && { ...details.titleImage, alt: details.titleAlt }, target.details.titleImage)],
-          [copy.translationCountryReview, details.country || absent(target.details.country)],
+          [copy.translationCountryReview, details.country.trim() || absent(target.details.country.trim())],
           [copy.translationFactsReview, details.facts.length ? details.facts.map(([k, v]) => `${k}: ${v}`).join('\n') : absent(target.details.facts.length)],
         ]) {
           const term = document.createElement('dt'), description = document.createElement('dd');

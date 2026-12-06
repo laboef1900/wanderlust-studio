@@ -90,6 +90,25 @@ describe('browser-direct article translation', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it('sends no filename fragments, hyphenated units, meridiems or population quantities in detail slots', async () => {
+    const facts = [['Strecke', '15-km loop'], ['Abfahrt', '03:45 PM'], ['Ankunft', '02.01.2026 3:45 p.m.'],
+      ['Einwohner', '19 Millionen'], ['Population', '19 million']];
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {},
+      details: { country: '', heroAlt: 'Foto Düsseldorf–Köln.jpg', titleAlt: '', facts } } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const { messages } = JSON.parse(rawBody(init)) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual(['Foto', 'Strecke', 'loop', 'Abfahrt', 'Ankunft', 'Einwohner', 'Population']);
+      return reply({ translations: sent.map(s => ({ id: s.id, text: s.text === 'Foto' ? 'Photo' : s.text === 'loop' ? 'circuit' : s.text })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details).toEqual({
+      country: '', heroAlt: 'Photo Düsseldorf–Köln.jpg', titleAlt: '', facts: [['Strecke', '15-km circuit'], ...facts.slice(1)],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('never retries even the legacy unsupported response_format error', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => Response.json({ error: {
       param: 'response_format', code: 'unsupported_parameter', message: 'fixture-key private article',

@@ -296,6 +296,24 @@ describe('article translation protected source compiler', () => {
     }
   });
 
+  it.each(['/tmp/Private Summer Photos/boat.jpg', '/tmp/Private.v2 Summer Photos/boat.jpg', '10–15 Knoten', '10-15-unknown'])(
+    'refuses the ambiguous detail %s during both preparation and validation', async value => {
+      const base = fixture('');
+      const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Info', value]] } } };
+      await rejectInput(input, 'translation_details_invalid');
+      await rejectOutput(input, { translations: [] }, 'translation_details_invalid');
+    });
+
+  it('keeps parentheses outside translated leaves and refuses provider-inserted delimiters', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: 'Nord (oberer Gipfel)', titleAlt: '', facts: [] } } };
+    const { slots } = await prepareTranslation(input);
+    expect(slots.map(s => s.text)).toEqual(['Nord', 'oberer Gipfel']);
+    const translations = slots.map(s => ({ id: s.id, text: s.text === 'Nord' ? 'North' : 'upper summit' }));
+    expect((await validateTranslation(input, { translations })).details?.heroAlt).toBe('North (upper summit)');
+    await rejectOutput(input, { translations: translations.map(s => ({ ...s, text: '(' + s.text + ')' })) });
+  });
+
   it('refuses injected literals, non-round-trippable output, unsafe or colliding labels without a partial patch', async () => {
     const base = fixture('');
     const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Name', 'Berg'], ['Weg', '15 km']] } } };
