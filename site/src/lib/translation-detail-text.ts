@@ -45,11 +45,14 @@ const year = String.raw`\d{4}`;
 const dayFirst = String.raw`${day}\s+${month}(?:\s+${year})?`;
 const namedDate = String.raw`(?:${dayFirst}|${month}\s+(?:${year}|${day}(?:,?\s+${year})?))${boundary}`;
 const date = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}(?<separator>[./-])\d{1,2}\k<separator>\d{2,4}|${namedDate})`;
-// A whole non-space path/URL/filename token, including its extension and query. Keep
-// punctuation attached to the identifier on the source side rather than guessing its end.
-const token = String.raw`[^\s"'“”„‚‘’«»‹›()\[\]{}<>]`;
+// Controls and line separators are rejected before scanning. In an HTTP URL
+// a non-ASCII space is data (percent-encoded on serialization), not a boundary.
+// Keep the source spelling, including those spaces, rather than serializing it.
+const referenceDelimiters = String.raw`"'“”„‚‘’«»‹›()\[\]{}<>`;
+const url = `https?://[^ ${referenceDelimiters}]*`;
+const token = String.raw`[^\s${referenceDelimiters}]`;
 const referenceMarker = /[/\\]|\.[\p{L}\p{N}]/u;
-const identifier = `${token}*(?:${referenceMarker.source})${token}*`;
+const identifier = `(?:${url}|${token}*(?:${referenceMarker.source})${token}*)`;
 // Strong atoms win before reference ambiguity; the ambiguous dotted-number
 // branch wins before bare numerical interpretation. Only contextual range
 // endpoints (e.g. May or 1.) can match without being protected by themselves.

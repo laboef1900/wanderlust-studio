@@ -90,6 +90,28 @@ describe('browser-direct article translation', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['\u00a0', '\u202f', '\u2003'])('keeps Unicode space %j inside URLs off the wire but preserves it in prose', async space => {
+    const origin = 'https://images.example';
+    const query = `${origin}/trip.jpg?album=Private${space}Cabin`;
+    const path = `${origin}/Private${space}Cabin.jpg`;
+    const fragment = `${origin}/trip.jpg#Private${space}Cabin`;
+    const prose = `Am${space}See`, translation = `At${space}the lake`;
+    const details = { country: '', heroAlt: query, titleAlt: `${prose} ${path} Ufer`, facts: [['Album', fragment]] };
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {}, details } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = rawBody(init);
+      expect(body).not.toContain('Cabin');
+      const { messages } = JSON.parse(body) as ChatBody;
+      const { slots: sent } = JSON.parse(messages[1]!.content) as Pick<TranslationRequest, 'slots'>;
+      expect(sent.map(s => s.text)).toEqual([prose, 'Ufer', 'Album']);
+      return reply({ translations: sent.map(({ id, text }) => ({ id, text: text === prose ? translation : text === 'Ufer' ? 'Shore' : text })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details).toEqual({ ...details, titleAlt: `${translation} ${path} Shore` });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('sends no filename fragments, hyphenated units, meridiems or population quantities in detail slots', async () => {
     const facts = [['Strecke', '15-km loop'], ['Abfahrt', '03:45 PM'], ['Ankunft', '02.01.2026 3:45 p.m.'],
       ['Einwohner', '19 Millionen'], ['Population', '19 million']];
