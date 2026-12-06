@@ -6,6 +6,16 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.29.0 — appearance, story images, and build information**
+
+- Readers and editors can follow the system appearance or choose light or dark mode (#688).
+- An optional title image appears directly after the hero (#689). Article translation
+  preserves story images and expedition details (#691).
+- Studio Settings shows the running version and build (#690).
+- **Upgrade:** Once published, set `IMAGE_TAG=0.29.0` and follow the
+  [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery). Rebuild
+  the public site to publish the appearance and article layout changes.
+
 **v0.28.2 — security and dependency maintenance** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.28.2`).
 Includes the changes tagged `v0.28.1`, whose tag did not produce a package or GitHub
