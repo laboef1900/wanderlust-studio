@@ -1137,7 +1137,7 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   language appends the code in parentheses — Excerpt (DE), Permalink (EN), Tagline (DE) —
   never the language name; only the locale tabs spell the language out.
 - **Story details section titles are the one uppercase register** (owner decision,
-  2026-11-10). Every section title in the inspector — Hero image, Key facts, Title image,
+  2026-11-10). Every section title in the inspector — Hero image, Title image, Key facts,
   Expedition details, Route along stops, GPX route, Taxonomy, Revisions — and the locale
   heading above them is uppercase, 13px/700, tracked 0.05em, in the body face. The status
   line under a title ("1 Oct 2026 · RO · Europe · 1 stop", "Missing date") stays sentence
@@ -1471,9 +1471,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   Story details uses the shared **Tinted Paper & Capsules (3B)** control vocabulary, tuning
   its input wells to `rgb(255 255 255 / 0.76)` against the tinted rail (`#f6f8fa` inside
   the hero/title cards) and keeping `--radius-lg` on multi-line waypoint lookup results.
-- Within each locale, Story details leads with the hero thumbnail and excerpt, followed by
-  country and permalink. Key facts fold behind a live row count without removing their values
-  from the draft. The optional title image and expedition/route sections remain available.
+- Within each locale, Story details starts with the hero image, then the optional title
+  image. Excerpt, country, permalink and key facts follow. Key facts fold behind a live
+  row count without removing their values from the draft. Expedition and route details stay below.
   The phone title uses a smaller display scale and tighter spacing to expose the manuscript sooner.
   Below 52rem the audit-to-title gap, title-field margin and title-to-body gap are reduced
   without shrinking the touch targets or changing the manuscript's reading size.
