@@ -12,6 +12,41 @@ test.beforeEach(async ({ context }) => {
   });
 });
 
+test('Site & backups identifies the running Studio only after Settings loads', async ({ page }, info) => {
+  const path = '/admin/settings.html';
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent(path));
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  await page.getByLabel('Password', { exact: true }).fill(studio.password);
+  const loading = page.waitForResponse(response => response.url() === studio.base + '/settings');
+  await page.getByLabel('Password', { exact: true }).press('Enter');
+  const response = await loading;
+  expect(response.ok()).toBe(true);
+  const { version, build } = (await response.json()).appInfo;
+  const tab = page.getByRole('tab', { name: 'Site & backups' });
+  await tab.click();
+  const infoLine = page.locator('#appInfo');
+  await expect(infoLine).toBeVisible();
+  await expect(infoLine).toContainText('Studio version');
+  await expect(infoLine.getByRole('definition')).toHaveText([version, build]);
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(infoLine).toBeInViewport();
+    await infoLine.getByText(build, { exact: true }).dblclick();
+    expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe(build);
+    expect(await infoLine.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`settings-build-${width}.png`) });
+  }
+  await tab.focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Publishing', exact: true })).toBeFocused();
+
+  // A failed read is not evidence that this is a development build.
+  await page.route(studio.base + '/settings', route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.locator('#settingsLoadStatus')).toContainText('Could not load settings');
+  await expect(infoLine).toBeHidden();
+});
+
 test('sign in, save/reload, recover an expired session, and publish through a keyboard-safe dialog', async ({ page, context }, info) => {
   const editor = `/admin/editor.html?tk=${studio.tk}`;
   await page.goto(studio.base + '/login?next=' + encodeURIComponent(editor));
