@@ -1436,8 +1436,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   technology) and kept on one line at every width. It also works for a language that is not
   selected for publication; the dialog then says the result stays a private draft. Its native dialog
   names the direction and provider/endpoint/model before an explicit inference action, then
-  shows readonly title, excerpt, complete Markdown and article-local image text for review.
-  Existing target content requires a separate unchecked replacement confirmation. Apply and
+  shows readonly title, excerpt, complete Markdown, article-local image text, hero and title
+  image references, framing, alt text, country and ordered key facts for review. Missing source
+  values identify removals. Even a metadata-only target needs unchecked replacement consent. Apply and
   Discard remain distinct; cancellation never applies partial output. The dialog traps focus,
   returns it to the trigger, and scrolls within a narrow phone viewport without horizontal
   overflow. A nearby **Undo translation** restores the complete applied patch until intervening

@@ -834,6 +834,10 @@ untrusted-input guard and the JSON slot contract. The prompt is part of the cons
 so a change requires a new explicit click. Application uses a deferred-sync source transaction in
 `editor-rich-bridge.js`, updates only the target allowlist, and preserves failed-commit
 histories. Whole-field Undo and existing dirty/recovery/optimistic-save paths are reused.
+For [#684](docs/superpowers/specs/2026-12-06-issue-684-translation-details.md), the editor copies hero/title
+image references and framing locally. The compiler binds country, ordered key fact pairs and
+image descriptions by source position, retaining literal spans and rejecting colliding labels.
+Undo compares the exact affected controls, not the normalized save payload.
 No new persistence model, autosave, publication, Media write or upload is introduced.
 See the [issue design](docs/superpowers/specs/2026-11-07-issue-550-ai-article-translation.md)
 and the [prompt design](docs/superpowers/specs/2026-11-11-issue-567-translation-prompt.md).

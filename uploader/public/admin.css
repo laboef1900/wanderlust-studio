@@ -5337,6 +5337,10 @@ dialog.article-translation {
 .article-translation__body textarea { width: 100%; resize: vertical; color: var(--ink); }
 .article-translation__source { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 0.8125rem; }
 .article-translation__body #translationResult { margin-top: 1.5rem; }
+#translationDetailsLabel { font-size: 1rem; margin: 1.5rem 0 0.5rem; }
+#translationDetails { margin: 0; }
+#translationDetails dt { font-weight: 600; margin-top: 0.75rem; }
+#translationDetails dd { margin: 0.2rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .article-translation__body #translationReplaceRow { align-items: flex-start; gap: 0.75rem; margin-top: 1.25rem; }
 .article-translation__body #translationReplaceRow input { flex: none; margin-top: 0.25rem; }
 .article-translation__footer { border-top: 1px solid var(--line); background: var(--canvas); justify-content: flex-end; }

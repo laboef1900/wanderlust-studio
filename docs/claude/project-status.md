@@ -4,6 +4,11 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Story translation (#684):** Hero and title images, framing, local alt text, country and key
+  facts travel with the reviewed draft. Shared route and waypoint data stay unchanged. The
+  [design](../superpowers/specs/2026-12-06-issue-684-translation-details.md) records the privacy
+  and replacement rules. **Rollback:** revert the change; no schema migration.
+
 - **Dependency fix (#668, 2026-12-01): `glob` lockfile remediation for GHSA-qxr8-q827-836c.**
   `uploader/package-lock.json` resolved `glob@14.0.3` (runtime, transitive via
   `@fastify/static@10.1.12`, range `^14.0.0`); the advisory covers `>=13.0.5 <=14.0.5`.

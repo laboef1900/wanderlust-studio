@@ -32,8 +32,11 @@ always appended by code and cannot be changed there. The instructions are sent t
 provider with every request. Opening the dialog is free of inference;
 the explicit run action discloses destination, content and possible provider charges.
 Review the full result and confirm replacement of existing target content before applying.
-Only title, excerpt, manuscript text and permitted article-local image text change:
-manual slugs, shared fields, publication state and unrelated target fields remain intact.
+Both directions copy the source hero and title images with their framing and translate their
+alt text, the country name and key fact labels and values alongside the manuscript. Numbers,
+dates, units and filenames in these details stay as written. Missing source images and details
+clear their counterparts on confirmed replacement. Finish incomplete image edits or fact rows
+before translating. Slugs, shared waypoint names and routes, and publication state stay intact.
 Media descriptions stay authoritative, while repeated-photo caption overrides, empty
 overrides, hidden captions and gallery structure retain their occurrence-specific meaning.
 Unsupported syntax and headings targeted by local fragments are preserved with a warning.

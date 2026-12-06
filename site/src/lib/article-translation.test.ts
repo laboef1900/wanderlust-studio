@@ -283,6 +283,29 @@ describe('article translation protected source compiler', () => {
     expect(prepared.slots).toEqual([]);
     expect(await validateTranslation(source, { translations: [] })).toEqual(source.source);
   });
+
+  it('refuses ambiguous source details, unsafe keys, collisions and oversize fields before inference', async () => {
+    const input = fixture();
+    for (const facts of [[['Tag', 'A12B']], [['Tag', '10 unknownunits']], [['Neue\nZeile', 'Berg']],
+      [['A', 'B'], [' Ａ ', 'C']], [['__proto__', 'X']], [['', 'Wert']], [['Schlüssel', '  ']]]) {
+      await rejectInput({ ...input, source: { ...input.source, details: { country: '', heroAlt: '', titleAlt: '', facts } } }, 'translation_details_invalid');
+    }
+    for (const facts of [Array.from({ length: 101 }, (_, i) => ['Label' + i, 'value']), [['A', 'X'.repeat(2001)]],
+      Array.from({ length: 9 }, (_, i) => ['Label' + i, 'X'.repeat(1999)])]) {
+      await rejectInput({ ...input, source: { ...input.source, details: { country: '', heroAlt: '', titleAlt: '', facts } } }, 'translation_input_limit');
+    }
+  });
+
+  it('refuses injected literals, non-round-trippable output, unsafe or colliding labels without a partial patch', async () => {
+    const base = fixture('');
+    const input = { ...base, source: { ...base.source, details: { country: '', heroAlt: '', titleAlt: '', facts: [['Name', 'Berg'], ['Weg', '15 km']] } } };
+    const { slots } = await prepareTranslation(input);
+    for (const replacement of ['Berg +45.12', 'Berg photo.jpg', '13 miles', 'Berg https://host.test', 'Berg .env', 'line\nbreak',
+      'line\rbreak', 'line\tbreak', 'line\u2028break', '__proto__', 'constructor', ' ＷＥＧ ', 'Weg', 'x'.repeat(257)]) {
+      const translations = slots.map(({ id, text }) => ({ id, text: text === 'Name' ? replacement : text }));
+      await rejectOutput(input, { translations });
+    }
+  });
 });
 
 describe('article translation renderer-backed metadata authority and fragments', () => {

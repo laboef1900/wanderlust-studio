@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TRANSLATION_PROMPT, TRANSLATION_PROMPT_MAX_LENGTH, isTranslationPrompt } from '../src/translation-prompt.js';
+import { prepareTranslation, validateTranslation } from '../../site/src/lib/article-translation.js';
 
 interface TranslationRequest {
   baseUrl: string; model: string; apiKey?: string; timeoutMs: number;
@@ -61,6 +62,32 @@ describe('browser-direct article translation', () => {
       });
       expect(JSON.stringify(body)).not.toContain('fixture-key');
     }
+  });
+
+  it.each([true, false])('sends only prose leaves to the provider and reconstructs facts and alt (images present: %s)', async present => {
+    const details = { country: 'Österreich', facts: [['Bevölkerung', '2′320′898 (Menschen)'], ['Dauer', '4 Tage'],
+      ['Strecke', 'Knapp 15 km bis zum Ziel'], ['Koordinaten', '+47.1234, -11.5678'], ['Datum', '01.02.2026 13:45'],
+      ['Datei', 'Foto /bilder/orte/weg.jpg und https://host.example/album'], ['Titel', 'Bild "Privater Pfad/Meine Tour.jpg"']], heroAlt: present ? 'Blick aus IMG_1234.jpg' : '',
+      titleAlt: present ? 'Wolken bei 5–10 °C' : '' };
+    const input = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: '', images: {}, details } };
+    const { slots } = await prepareTranslation(input);
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const user = JSON.parse((JSON.parse(rawBody(init)) as ChatBody).messages[1]!.content);
+      expect(Object.keys(user).sort()).toEqual(['slots', 'sourceLocale', 'targetLocale']);
+      expect(user.slots.map((s: { text: string }) => s.text)).toEqual(['Österreich', ...(present ? ['Blick aus', 'Wolken bei'] : []),
+        'Bevölkerung', 'Menschen', 'Dauer', 'Strecke', 'Knapp', 'bis zum Ziel', 'Koordinaten', 'Datum', 'Datei', 'Foto', 'und', 'Titel', 'Bild']);
+      return reply({ translations: slots.toReversed().map(({ id, text }) => ({ id, text: 'Translated ' + text })) });
+    });
+    const output = await client(fetcher).translateArticle({ ...request, slots });
+    expect((await validateTranslation(input, output)).details).toEqual({
+      country: 'Translated Österreich', heroAlt: present ? 'Translated Blick aus IMG_1234.jpg' : '',
+      titleAlt: present ? 'Translated Wolken bei 5–10 °C' : '',
+      facts: [['Translated Bevölkerung', '2′320′898 (Translated Menschen)'], ['Translated Dauer', '4 Tage'],
+        ['Translated Strecke', 'Translated Knapp 15 km Translated bis zum Ziel'], ['Translated Koordinaten', '+47.1234, -11.5678'],
+        ['Translated Datum', '01.02.2026 13:45'], ['Translated Datei', 'Translated Foto /bilder/orte/weg.jpg Translated und https://host.example/album'],
+        ['Translated Titel', 'Translated Bild "Privater Pfad/Meine Tour.jpg"']],
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('never retries even the legacy unsupported response_format error', async () => {

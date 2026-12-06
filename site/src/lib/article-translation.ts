@@ -14,9 +14,10 @@ import {
 import { escapeMeta, parsePhotoLine, unescapeMeta, MAX_GALLERY_TEXT } from '../../../uploader/public/gallery-photo-line.js';
 import { applyGalleryEdits, galleryLineEdits } from '../../../uploader/public/gallery-source-edits.js';
 import { definitionRanges, labelEnd, linkRanges, markdownTitle } from './markdown-link-selection.js';
+import { detailLeaves, validDetailReplacement } from './translation-detail-text.js';
 
 export type TranslationErrorCode = 'translation_invalid_input' | 'translation_input_limit'
-  | 'translation_unsupported_source' | 'translation_invalid_output' | 'translation_structure_mismatch';
+  | 'translation_unsupported_source' | 'translation_invalid_output' | 'translation_structure_mismatch' | 'translation_details_invalid';
 
 /** Source, provider output and parser exceptions never become public error text. */
 export class TranslationError extends Error {
@@ -26,7 +27,8 @@ export class TranslationError extends Error {
   }
 }
 
-interface ArticleSource { title: string; excerpt: string; bodyMarkdown: string; images: Record<string, ImageDims> }
+interface ArticleDetails { country: string; heroAlt: string; titleAlt: string; facts: [string, string][] }
+interface ArticleSource { title: string; excerpt: string; bodyMarkdown: string; images: Record<string, ImageDims>; details?: ArticleDetails }
 interface TranslationLink { from: string; to: string }
 interface TranslationInput { sourceLocale: 'de' | 'en'; targetLocale: 'de' | 'en'; source: ArticleSource; links?: TranslationLink[] }
 interface TextSlot { id: string; text: string }
@@ -41,11 +43,12 @@ interface SourceNode {
 interface ParsedSource { mdast: SourceNode; rendered: SourceNode; html: string }
 interface Binding extends TextSlot {
   limit: number;
-  target: 'title' | 'excerpt' | { src: string; field: 'alt' | 'caption' } | ((text: string) => Edit[]);
+  target: 'title' | 'excerpt' | { src: string; field: 'alt' | 'caption' } | { detail: (value: string) => void } | ((text: string) => Edit[]);
 }
 interface Plan {
   source: ArticleSource; slots: Binding[]; warnings: string[];
   images: Record<string, ImageDims>; fingerprint: string; linkEdits: Edit[];
+  finishDetails?: () => ArticleDetails;
 }
 
 const LIMITS = { body: 100_000, title: 1000, excerpt: 4000, images: 2000, slots: 2000, inputText: 100_000, outputText: 300_000, prose: 12_000 };
@@ -75,6 +78,31 @@ function text(value: unknown, max: number, code: TranslationErrorCode, limitCode
   if (typeof value !== 'string' || forbiddenControls.test(value) || unpairedSurrogate.test(value)) return fail(code);
   if (value.length > max) return fail(limitCode);
   return value;
+}
+
+function readDetails(raw: unknown, code: TranslationErrorCode): ArticleDetails {
+  const value = record(raw, code);
+  keys(value, ['country', 'heroAlt', 'titleAlt', 'facts'], [], code);
+  const limit = code === 'translation_details_invalid' ? 'translation_input_limit' : code;
+  let total = 0;
+  function line(input: unknown, max: number) {
+    const result = text(input, max, code, limit);
+    if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(result)) fail(code);
+    if ((total += result.length) > 16_000) fail(limit);
+    return result;
+  }
+  if (!Array.isArray(value.facts)) return fail(code);
+  if (value.facts.length > 100) return fail(limit);
+  const seen = new Set<string>();
+  const facts = value.facts.map((row): [string, string] => {
+    if (!Array.isArray(row) || row.length !== 2) return fail(code);
+    const label = line(row[0], 256), content = line(row[1], 2000);
+    const key = label.trim().normalize('NFKC').toLowerCase();
+    if (!key || !content.trim() || ['__proto__', 'constructor', 'prototype'].includes(key) || seen.has(key)) fail(code);
+    seen.add(key);
+    return [label, content];
+  });
+  return { country: line(value.country, 256), heroAlt: line(value.heroAlt, 1000), titleAlt: line(value.titleAlt, 1000), facts };
 }
 
 const LINK_PATH = /^\/(?:[a-z0-9][a-z0-9/-]*)?$/;
@@ -118,7 +146,7 @@ function inputOf(input: unknown): TranslationInput {
   if ((value.sourceLocale !== 'de' && value.sourceLocale !== 'en')
     || (value.targetLocale !== 'de' && value.targetLocale !== 'en') || value.sourceLocale === value.targetLocale) fail(code);
   const source = record(value.source, code);
-  keys(source, ['title', 'excerpt', 'bodyMarkdown', 'images'], [], code);
+  keys(source, ['title', 'excerpt', 'bodyMarkdown', 'images'], ['details'], code);
   const title = text(source.title, LIMITS.title, code, 'translation_input_limit');
   const excerpt = text(source.excerpt, LIMITS.excerpt, code, 'translation_input_limit');
   const bodyMarkdown = text(source.bodyMarkdown, LIMITS.body, code, 'translation_input_limit');
@@ -139,7 +167,8 @@ function inputOf(input: unknown): TranslationInput {
     };
   }
   const links = linkMapOf(value.links, code);
-  return { sourceLocale: value.sourceLocale as 'de' | 'en', targetLocale: value.targetLocale as 'de' | 'en', source: { title, excerpt, bodyMarkdown, images }, ...(links ? { links } : {}) };
+  const details = own(source, 'details') ? { details: readDetails(source.details, 'translation_details_invalid') } : {};
+  return { sourceLocale: value.sourceLocale as 'de' | 'en', targetLocale: value.targetLocale as 'de' | 'en', source: { title, excerpt, bodyMarkdown, images, ...details }, ...(links ? { links } : {}) };
 }
 
 function bounds(node: SourceNode, source: string): Range {
@@ -332,6 +361,25 @@ async function createPlan(input: TranslationInput): Promise<Plan> {
   };
   add(source.title, LIMITS.title, 'title');
   add(source.excerpt, LIMITS.excerpt, 'excerpt');
+  let finishDetails: Plan['finishDetails'];
+  if (source.details) {
+    // Bind each field and row position locally. No field names, row keys or image
+    // identifiers are sent, and equal strings in different fields are independent.
+    const bind = (original: string, max: number, standaloneUnit = false) => {
+      const leaves = detailLeaves(original, standaloneUnit);
+      if (!leaves) return fail('translation_details_invalid');
+      const edits = leaves.map(({ start, end }) => ({ start, end, text: original.slice(start, end) }));
+      for (const edit of edits) add(edit.text, max, { detail(value) {
+        if (!validDetailReplacement(value)) fail('translation_invalid_output');
+        edit.text = value;
+      } });
+      return () => applyGalleryEdits(original, edits);
+    };
+    const country = bind(source.details.country, 256), hero = bind(source.details.heroAlt, 1000), title = bind(source.details.titleAlt, 1000);
+    const facts = source.details.facts.map(([label, value]) => [bind(label, 256), bind(value, 2000, true)] as const);
+    finishDetails = () => readDetails({ country: country(), heroAlt: hero(), titleAlt: title(),
+      facts: facts.map(([label, value]) => [label(), value()]) }, 'translation_invalid_output');
+  }
   const parsed = canonical(body);
   const galleries = await analyzeGallerySource(body);
   const protectedRanges = [...opaqueExtensions(body), ...opaqueBodyImages(parsed.mdast, body)];
@@ -550,7 +598,7 @@ async function createPlan(input: TranslationInput): Promise<Plan> {
   }
   const expected = applyGalleryEdits(body, [...provenance, ...linkEdits]);
   const expectedFingerprint = fingerprint(canonical(expected), await analyzeGallerySource(expected));
-  return { source, slots, warnings: [...warnings], images, fingerprint: expectedFingerprint, linkEdits };
+  return { source, slots, warnings: [...warnings], images, fingerprint: expectedFingerprint, linkEdits, finishDetails };
 }
 
 async function planOf(input: unknown): Promise<Plan> {
@@ -592,8 +640,10 @@ export async function validateTranslation(input: unknown, output: unknown): Prom
     if (value === undefined) return fail(code);
     if (typeof slot.target === 'function') edits.push(...slot.target(value));
     else if (typeof slot.target === 'string') patch[slot.target] = value;
+    else if ('detail' in slot.target) slot.target.detail(value);
     else patch.images[slot.target.src]![slot.target.field] = value;
   }
+  if (plan.finishDetails) patch.details = plan.finishDetails();
   try {
     patch.bodyMarkdown = applyGalleryEdits(plan.source.bodyMarkdown, [...edits, ...plan.linkEdits]);
     const parsed = canonical(patch.bodyMarkdown);

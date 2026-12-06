@@ -187,6 +187,83 @@ test('translation exposes preparation, live inference and validation; abort, reo
   net.check(1, [503]);
 });
 
+test('translation reviews copied photos and details, then saves and reopens only the target draft', async ({ page }, info) => {
+  const facts = { Dauer: '4 Tage', Strecke: 'Fast 15 km', Bevölkerung: '2′320′898', Lage: '+47.1234, -11.5678' };
+  await studio.pool.query(`UPDATE posts SET title_image = hero_image || $2::jsonb, key_facts=$3,
+    hero_image = hero_image || $4::jsonb WHERE translation_key=$1 AND locale='de'`, [studio.tk,
+    { alt: 'Gipfel aus berg.jpg', focus: { x: 72, y: 31 } }, facts, { alt: 'Am Berg', focus: { x: 15, y: 89 } }]);
+  await studio.pool.query(`UPDATE posts SET title='', excerpt='', body_markdown='', key_facts='{"Owner":"Draft"}' WHERE translation_key=$1 AND locale='en'`, [studio.tk]);
+  await page.reload();
+  await expect(page.locator('#deTitleImageAlt')).toHaveValue('Gipfel aus berg.jpg');
+  const net = monitor(page), before = await rows();
+  const translations: Record<string, string> = { 'Browser fixture': 'Mountain diary', 'A browser smoke story.': 'An expedition.',
+    'Original story body.': 'The mountain towered above us.', Deutschland: 'Germany', 'Am Berg': 'At the mountain',
+    'Gipfel aus': 'Summit from', Dauer: 'Duration', Strecke: 'Distance', Fast: 'Almost', Bevölkerung: 'Population', Lage: 'Location' };
+  async function review(index: number) {
+    await page.locator('#translateArticle').press('Enter');
+    await expect(page.locator('#translationRun')).toBeEnabled();
+    await page.locator('#translationRun').press('Enter');
+    const call = await provider.call(index);
+    const slots = call.input.slots as { id: string; text: string }[];
+    expect(Object.keys(call.input).sort()).toEqual(['slots', 'sourceLocale', 'targetLocale']);
+    expect(slots.map(s => s.text).sort()).toEqual(Object.keys(translations).sort());
+    call.reply(JSON.stringify({ translations: slots.map(s => ({ id: s.id, text: translations[s.text] })) }));
+    await expect(page.locator('#translationDetails')).toContainText('Summit from berg.jpg');
+    await expect(page.locator('#translationApply')).toBeDisabled();
+    await expect(page.locator('#translationReplace')).not.toBeChecked();
+  }
+  await review(1);
+  await page.keyboard.press('Escape');
+  expect(await rows()).toEqual(before);
+  await review(2);
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const preview = page.locator('#translationDetails');
+    await preview.scrollIntoViewIfNeeded();
+    expect(await page.locator('#articleTranslationDialog').evaluate(n => n.scrollWidth <= n.clientWidth)).toBe(true);
+    await page.locator('#articleTranslationDialog').screenshot({ path: info.outputPath(`translation-details-${width}.png`) });
+  }
+  await page.locator('#translationReplace').check();
+  // A real DOM setter fails after country and fact controls have changed. Both
+  // manuscript engines and the metadata controls must still show the old draft.
+  await page.locator('#enHeroAlt').evaluate(el => {
+    Object.defineProperty(el, 'value', { configurable: true, get() { return ''; },
+      set() { Reflect.deleteProperty(el, 'value'); throw Error('Injected field failure'); } });
+  });
+  await page.locator('#translationApply').press('Enter');
+  await expect(page.locator('#translationStatus')).toContainText('restored');
+  await expect(page.locator('#enCountry')).toHaveValue('Germany');
+  await expect(page.locator('#enKeyFactsList .keyfact-label')).toHaveValue('Owner');
+  expect(await manuscript(page, 'en')).toBe('');
+  expect(await rows()).toEqual(before);
+  await page.locator('#translationApply').press('Enter');
+  await expect(page.locator('#enCountry')).toHaveValue('Germany');
+  expect(await rows()).toEqual(before);
+  expect(net.writes).toEqual([]);
+  await page.locator('#saveDraft').press('Enter');
+  await expect(page.locator('#draftSaveState')).toContainText('Draft saved at');
+  // The save also refreshes revisions and the audit; allow those requests to finish before navigation.
+  await page.waitForLoadState('networkidle');
+  await page.reload();
+  await expect(page.locator('#deTitle')).toHaveValue('Browser fixture');
+  await page.locator('#tabbtn-en').press('Enter');
+  await expect(page.locator('#enTitle')).toHaveValue('Mountain diary');
+  await expect(page.locator('#enHeroAlt')).toHaveValue('At the mountain');
+  await expect(page.locator('#enTitleImageAlt')).toHaveValue('Summit from berg.jpg');
+  const after = await rows();
+  for (const [i, row] of after.entries()) {
+    expect(row).toEqual({ ...before[i], ...(row.locale === 'en' ? {
+      title: 'Mountain diary', excerpt: 'An expedition.', body_markdown: 'The mountain towered above us&#46;', country: 'Germany',
+      hero_image: { ...before[0].hero_image, alt: 'At the mountain' },
+      title_image: { ...before[0].title_image, alt: 'Summit from berg.jpg' },
+      key_facts: { Duration: '4 Tage', Distance: 'Almost 15 km', Population: '2′320′898', Location: '+47.1234, -11.5678' },
+    } : {}), updated_at: expect.any(String), last_save_id: expect.any(String), last_save_by: expect.any(String) });
+  }
+  expect(await revisionCount()).toBe(1);
+  expect(net.writes).toEqual([`PUT /posts/${studio.tk}`]);
+  net.check(0, []);
+});
+
 const aspect = 'Verified station access', fact = 'Der Zugang liegt im Norden.', notes = 'Der Weg ist kurz.';
 const findings = {
   title: { status: 'warn', critique: 'Name the station.', suggestions: ['Am Bahnhof'] },
