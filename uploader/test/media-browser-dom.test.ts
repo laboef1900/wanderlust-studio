@@ -2332,13 +2332,23 @@ describe('Media publication impact and bounded refresh', () => {
     expect(page.activeElement()?.dataset.key).toBe('b');
   });
 
-  it.each(['de', 'en'] as const)('explains a retained journey snapshot in %s', async locale => {
-    const page = loadPage({ locale });
+  it.each([
+    { locale: 'de', isAdmin: false }, { locale: 'en', isAdmin: false },
+    { locale: 'de', isAdmin: true }, { locale: 'en', isAdmin: true },
+  ] as const)('names the admin who can replace a retained journey snapshot ($locale, admin: $isAdmin)', async ({ locale, isAdmin }) => {
+    const page = loadPage({ locale, isAdmin });
     await open(page, { ...item('a'), usedIn: [{ kind: 'journey', title: 'Alps', working: false, published: false }] });
-    expect(page.el('dUsage').textContent).toMatch(locale === 'de'
-      ? /Alps \(aufbewahrte Fassung\).*anderen Titelbild erneut/
-      : /Alps \(retained snapshot\).*Republish the journey with a different hero photo/);
-    expect(page.el('dDelete').disabled).toBe(true);
+    const advice = locale === 'de'
+      ? /Alps \(aufbewahrte Fassung\).*Ein Admin kann die Reise mit einem anderen Titelbild erneut veröffentlichen/
+      : /Alps \(retained snapshot\).*An admin can republish the journey with a different hero photo/;
+    expect(tiles(page)[0]!.textContent).toMatch(advice);
+    if (isAdmin) {
+      expect(page.el('dUsage').textContent).toMatch(advice);
+      expect(page.el('dDelete').disabled).toBe(true);
+    } else {
+      expect(page.el('dUsage').textContent).toContain('Alps');
+      expect(page.el('detail').find('dDelete')).toBeNull();
+    }
   });
 
   it('keeps usage on its own tile while switching and follows a relist behind a dirty inspector', async () => {
@@ -2371,7 +2381,7 @@ describe('Media publication impact and bounded refresh', () => {
       'Story: A (Working copy, published snapshot)', 'Journey: B (published snapshot)', 'Live site',
     ]);
     expect(page.el('grid').textContent).toContain('Saved About portrait (EN)');
-    expect(page.el('dUsage').textContent).toMatch(/If .*language is disabled, enable it first.*About editor.*Save portrait.*Republish.*rebuild/);
+    expect(page.el('dUsage').textContent).toMatch(/If .*language is disabled, enable it first.*About editor.*Save portrait.*admin can republish.*rebuild/);
     expect(page.el('dDelete').disabled).toBe(true);
     expect(page.el('dDelete').attrs['aria-describedby']).toBe('dUsage');
   });
@@ -2811,6 +2821,210 @@ describe('media-browser encoding poll', () => {
     page.listRequests.shift()!.resolve({ items, total: items.length });
     await page.flush();
   }
+
+  it.each(['ready', 'failed', 'missing'])('follows an external retry seen on the 30 s refresh through to %s', async status => {
+    const page = loadPage();
+    const failed = { ...processing('a'), status: 'failed', error: 'decode_failed', usedIn: [{ kind: 'release' }] };
+    await showLibrary(page, [failed]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+    expect(page.el('dRetry').disabled).toBe(false);
+    const title = page.el('dTitle');
+    title.focus();
+    if (status !== 'missing') {
+      title.value = 'My draft';
+      title.dispatchBubbling('input');
+    }
+    const retry = { ...processing('a'), title: 'Someone else' };
+    page.rows.set('a', retry);
+    page.versions.set('a', { availability: 'processing' });
+    page.timers.find(timer => timer.ms === 30000 && !timer.cleared)!.fn();
+    await page.flush();
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsProcessing']);
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(badges(page)).toEqual(['processing']);
+    expect(page.activeElement()).toBe(title);
+    expect(pollPending(page)).toBe(1);
+
+    const ready = status === 'ready';
+    page.rows.set('a', ready ? { ...item('a'), title: retry.title, variantBytes: 1536 } : { ...retry, status });
+    page.versions.set('a', { availability: 'available', items: ready ? [version('a', 'webp', 640, 480, 1536)] : [] });
+    await runPoll(page);
+    expect(pollPending(page)).toBe(0);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBeNull();
+    expect(!!page.el('detail').find('dRetry')).toBe(status === 'failed');
+    expect(page.el('dSuggest').disabled).toBe(!ready);
+    expect(page.el('dVersions').textContent).toContain(ready ? '640' : ui.en['editor.chrome.mediaVersionsEmpty']);
+    expect(badges(page)).toEqual([ready ? '' : status === 'missing' ? 'file missing' : 'failed: unknown']);
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe(status === 'missing' ? 'a' : 'My draft');
+    title.value = 'My title';
+    title.dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches[0]?.body).toEqual({ conditional: { version: 1, patch: { title: 'My title' }, expect: { title: 'a' } } });
+  });
+
+  it.each(['list', 'inspector'])('ignores an older %s that would undo a retry and re-enable Delete', async older => {
+    const detail = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url.endsWith('?versions=1') ? detail.promise : undefined });
+    const failed = { ...processing('a'), status: 'failed' };
+    await showLibrary(page, [{ ...failed }]);
+    if (older === 'list') page.el('fStatus').dispatch('change');
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el('dRetry').focus();
+    if (older === 'inspector') {
+      await relist(page, [processing('a')]);
+      detail.resolve(await reply({ ...failed, versions: { availability: 'available', items: [] } }));
+    } else {
+      detail.resolve(await reply({ ...processing('a'), versions: { availability: 'processing' } }));
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [failed], total: 1 });
+    }
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.activeElement()).toBe(page.el('deleteNote'));
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsProcessing']);
+    expect(badges(page)).toEqual(['processing']);
+    expect(pollPending(page)).toBe(1);
+  });
+
+  it('gets the completed files when an older processing inspector was still pending at relist', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: url => url.endsWith('?versions=1') && ++reads === 1 ? pending.promise : undefined });
+    await showLibrary(page, [processing('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    page.rows.set('a', item('a'));
+    page.versions.set('a', { availability: 'available', items: [version('a', 'webp', 640, 480, 120)] });
+    await relist(page, [item('a')]);
+    pending.resolve(await reply({ ...processing('a'), versions: { availability: 'processing' } }));
+    await page.flush();
+    expect(page.el('dVersions').querySelector('a')!.href).toContain('640.webp');
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.activeElement()).toBe(title);
+    expect(pollPending(page)).toBe(0);
+  });
+
+  it.each(['poll', 'list'])('does not roll back a newer status or usage when the older %s finishes', async older => {
+    const poll = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url === '/media/items/a' ? poll.promise : undefined });
+    await showLibrary(page, [processing('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    const ready = { ...item('a'), usedIn: [{ kind: 'release' }] };
+    if (older === 'list') page.el('fStatus').dispatch('change');
+    await runPoll(page);
+    if (older === 'poll') {
+      await relist(page, [{ ...processing('a'), usedIn: ready.usedIn }]);
+      poll.resolve(await reply(item('a')));
+    } else {
+      page.rows.set('a', ready);
+      poll.resolve(await reply(ready));
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [processing('a')], total: 1 });
+    }
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe(older === 'poll' ? 'deleteNote dUsage' : 'dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    expect(badges(page)).toEqual([older === 'poll' ? 'processing' : '']);
+    expect(pollPending(page)).toBe(older === 'poll' ? 1 : 0);
+    expect(page.activeElement()).toBe(title);
+  });
+
+  it.each(['saved', 'conflict'])('adopts %s metadata without reverting a newer list’s processing status', async outcome => {
+    const patch = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'PATCH' ? patch.promise : undefined });
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el('dTitle').value = 'Mine';
+    page.el('dTitle').dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    await relist(page, [processing('a')]);
+    if (outcome === 'saved') patch.resolve(await reply({ ...item('a'), title: 'Mine', conditionalVersion: 1 }));
+    else {
+      patch.resolve(await reply({ current: { ...item('a'), title: 'Stored' } }, 409));
+      await page.flush();
+      page.el('dUseStored').click();
+    }
+    await page.flush();
+    expect(page.el('dTitle').value).toBe(outcome === 'saved' ? 'Mine' : 'Stored');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(pollPending(page)).toBe(1);
+    page.rows.set('a', item('a'));
+    await runPoll(page);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(pollPending(page)).toBe(0);
+  });
+
+  it('keeps a usage-only DELETE refusal and the processing status from an earlier outstanding list', async () => {
+    const refusal = Promise.withResolvers<unknown>(), detail = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'DELETE') return refusal.promise;
+      if (url.endsWith('?versions=1') && ++reads > 1) return detail.promise;
+    } });
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    page.el('fStatus').dispatch('change');
+    refusal.resolve(await reply({ usedIn: [{ kind: 'release' }] }, 409));
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [processing('a')], total: 1 });
+    await page.flush();
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    detail.resolve(await reply({ ...item('a'), status: undefined, usedIn: [] }));
+    await page.flush();
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(pollPending(page)).toBe(1);
+  });
+
+  it('tracks an author’s dirty off-page photo through a conflict and encoding recovery', async () => {
+    const retry = { ...processing('a'), title: 'Stored' };
+    const page = loadPage({ isAdmin: false, request: (_, init) => init?.method === 'PATCH' ? reply({ current: retry }, 409) : undefined });
+    await showLibrary(page, [{ ...processing('a'), status: 'failed' }]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.value = 'Mine';
+    title.dispatchBubbling('input');
+    title.focus();
+    await relist(page, [item('b')]);
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(page.el('detail').find('dDelete')).toBeNull();
+    expect(page.el('dCompare').textContent).toContain('Stored');
+    page.rows.set('a', item('a'));
+    await runPoll(page);
+    expect(page.el('dSuggest').disabled).toBe(false);
+    expect(page.el('detail').find('dDelete')).toBeNull();
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Mine');
+    expect(tiles(page)[0]!.dataset.key).toBe('b');
+    expect(pollPending(page)).toBe(0);
+  });
 
   it('updates a processing tile to ready in place, keeps selection and focus, and announces it once', async () => {
     const page = loadPage();
@@ -3649,8 +3863,9 @@ describe('media-browser Versions section (#570)', () => {
     await runPoll(page);
     // The listing was asked for the moment a flipped, without waiting for b's read …
     expect(page.itemReads.toSorted()).toEqual(['/media/items/a', '/media/items/a?versions=1', '/media/items/a?versions=1', '/media/items/b']);
-    // … but that read settled during b's read and was dropped.
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsProcessing']);
+    // … but that read settled during b's read and was dropped. The photo
+    // is already ready; don't keep telling the author it's still encoding.
+    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsLoading']);
     other.resolve({ status: 200, ok: true, json: async () => processing('b') });
     await page.flush();
     expect(links(page)).toHaveLength(4);
@@ -3977,10 +4192,13 @@ describe('media-browser fullscreen viewer (#570)', () => {
     before.focus();
     before.click();
     expect(stageNote(page)).toBe('processing');
-    // The poll rebuilds the clean panel behind the viewer.
+    // The poll updates the stage in place; a relist can still rebuild the
+    // clean inspector behind the viewer before the author closes it.
     page.rows.set('a', item('a'));
     await runPoll(page);
-    expect(page.el('dViewer')).not.toBe(before);
+    expect(stageImages(page)[0]!.src).toBe(item('a').fullSrc);
+    expect(page.activeElement()).toBe(page.el('viewerClose'));
+    await relist(page, [item('a'), item('b')]);
     page.el('viewerClose').click();
     expect(page.activeElement()).toBe(page.el('dViewer'));
 

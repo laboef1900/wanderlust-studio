@@ -218,8 +218,8 @@ describe('media picker folders', () => {
     } });
     await page.settle();
     expect(page.required('.media-cell__used').textContent).toMatch(locale === 'de'
-      ? /A \(aufbewahrte Fassung\).*B \(veröffentlichte Fassung\).*anderen Titelbild erneut/
-      : /A \(retained snapshot\).*B \(published snapshot\).*Republish the journey with a different hero photo/);
+      ? /A \(aufbewahrte Fassung\).*B \(veröffentlichte Fassung\).*Ein Admin kann die Reise mit einem anderen Titelbild erneut veröffentlichen/
+      : /A \(retained snapshot\).*B \(published snapshot\).*An admin can republish the journey with a different hero photo/);
   });
 
   it('shows retained portraits and live usage alongside incomplete evidence without changing the pick', async () => {

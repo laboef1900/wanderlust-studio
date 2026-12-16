@@ -6,9 +6,9 @@
 //   1. ONE state object, ONE render(). The grid is rebuilt from state; it is
 //      never mutated ad hoc. Five interacting states (selection × folder ×
 //      filter × queue × detail-dirty) is where this kind of module rots. The
-//      one deliberate exception is the encoding poll (see "encoding poll"),
-//      which updates a processing photo's row in `state.items` and repaints
-//      only that tile, so selection, focus, scroll and page survive it.
+//      one deliberate exception is an item observation (including the encoding
+//      poll), which refreshes only that photo's tile and inspector actions so
+//      selection, focus, scroll and page survive it.
 //   2. DOM is built with textContent. `innerHTML` is permitted ONLY for `= ''`.
 //      This module renders attacker-influenced EXIF strings, folder names and
 //      captions — see the browser-mirror test that pins this.
@@ -62,7 +62,7 @@
     detailSaving: false,
     detailRecovery: null,
     detailObservation: null,
-    usage: new Map(),    // ordered evidence by photo, pruned on each accepted list
+    usage: new Map(),    // usage and encoding evidence by photo, pruned on each accepted list
     detailChanged: null, // only this session's acknowledged write, never inferred by a read
     observedKey: null,
     suggest: null,       // in-flight AI suggestion for the panel's photo: { key, controller }
@@ -95,8 +95,8 @@
     catch (error) { if (error.status === 401) uploads.pause(); }
   });
 
-  // List and item requests have separate lifecycles. Order their shared usage
-  // projection by request start, without discarding item-only versions or impact.
+  // Order shared facts by request start, without discarding item-only versions
+  // or impact. A refusal can supersede usage without saying anything about encoding.
   var usageSequence = 0;
   var inspectorRead = 0; // PublicationRefresh allows only one background read at a time.
   var detailRefresh = window.PublicationRefresh.create({
@@ -104,16 +104,21 @@
     read: async function (signal) {
       // The one read that asks for the variant listing; every other item read keeps its cost.
       inspectorRead = ++usageSequence;
-      return { order: inspectorRead,
-        item: await window.PublicationRefresh.json('/media/items/' + state.detailKey + '?versions=1', signal) };
+      var key = state.detailKey;
+      var item = await window.PublicationRefresh.json('/media/items/' + key + '?versions=1', signal);
+      if (item?.key !== key) throw new Error('invalid_media_response');
+      return { order: inspectorRead, item: item };
     },
     apply: function ({ item, order }) {
       // Deliberately do not replace detailItem, form values, or conditional-write expectations.
-      // PATCH responses, a 409's `current` and poll reads carry no `versions`: the last listing stays.
+      if (order !== undefined) observeUsage(state.detailKey, item, order);
+      var facts = state.usage.get(state.detailKey);
+      // A late inspector can still supply impact and a compatible listing,
+      // but not the files (or processing message) of a superseded status.
+      var versions = item.status === facts.status ? api.versionsOf(item.versions) : null;
       state.detailObservation = { impact: item.impact, livePending: item.livePending,
         usedIn: item.usedIn || state.detailObservation?.usedIn || state.detailItem?.usedIn || [],
-        versions: api.versionsOf(item.versions) || state.detailObservation?.versions || null };
-      if (order !== undefined) observeUsage(state.detailKey, item, order);
+        versions: versions || state.detailObservation?.versions || null };
       renderImpact();
       renderVersions();
     },
@@ -129,11 +134,14 @@
   });
   // Reuse item responses for observation only, never for form values or write
   // acknowledgement. savePatch alone owns validation and the one recovery GET.
-  ['get', 'patch'].forEach(function (method) {
-    var request = client[method];
-    client[method] = async function (key) {
+  var pollItem = observeRequest(client.get, true);
+  client.get = observeRequest(client.get);
+  client.patch = observeRequest(client.patch);
+  function observeRequest(request, polling) {
+    return async function (key) {
       var version = detailRefresh.beginAction(key === state.detailKey);
       var order = ++usageSequence;
+      var refreshVersions = false;
       function observe(item) {
         if (!state.usage.has(key)) return;
         try { api.assertItem(item, key); }
@@ -142,19 +150,23 @@
           item = { impact: { availability: 'unavailable' }, livePending: null };
         }
         // A selection change retires the inspector, not the photo's tile.
-        observeUsage(key, item, order);
-        if (key === state.detailKey) detailRefresh.accept({ item: item }, version);
+        var transition = observeUsage(key, item, order);
+        if (key === state.detailKey) {
+          detailRefresh.accept({ item: item }, version);
+          refreshVersions = !!transition && transition !== 'processing';
+        }
+        return transition;
       }
       try {
         var item = await request.apply(client, arguments);
-        observe(item);
-        return item;
+        var transition = observe(item);
+        return polling ? transition : item;
       } catch (error) {
         observe(error.current);
         throw error;
-      } finally { detailRefresh.endAction(false); }
+      } finally { detailRefresh.endAction(refreshVersions); }
     };
-  });
+  }
   // Other mutations have no item projection, so observe after they settle.
   // Background projection reads use PublicationRefresh.json, never this wrapped client.
   ['move', 'retry', 'rescan', 'renameFolder', 'deleteFolder', 'createFolder'].forEach(function (method) {
@@ -316,7 +328,9 @@
       var usage = new Map();
       if (state.detailDirty) usage.set(state.detailKey, state.usage.get(state.detailKey));
       var visible = state.items.map(function (row) {
-        usage.set(row.key, usageFor(row.key, row, order));
+        var facts = usageFor(row.key, row, order);
+        if (facts.encodingOrder && facts.encodingOrder !== order) copyEncoding(row, facts);
+        usage.set(row.key, facts);
         return row.key;
       });
       state.usage = usage;
@@ -632,7 +646,15 @@
     var item = state.items.find(function (i) { return i.key === state.detailKey; });
     var samePhoto = item && panel.dataset.key === item.key;
     var encodingChanged = samePhoto && panel.dataset.status !== item.status;
-    if (encodingChanged) detailRefresh.refresh();
+    if (encodingChanged) {
+      resetVersions(item.status);
+      // A pending inspector may predate this relist. Queue the new listing
+      // after it (or a concurrent write), without fencing newer item actions.
+      if (item.status !== 'processing' && state.usage.get(item.key).encodingOrder > inspectorRead) {
+        detailRefresh.beginAction(false);
+        detailRefresh.endAction();
+      } else detailRefresh.refresh();
+    }
     if (state.detailDirty || (preserveFocus && samePhoto && panel.contains(document.activeElement))) {
       if (encodingChanged) updateEncoding(panel, item);
       else if (samePhoto) renderUsage();
@@ -831,28 +853,51 @@
     if (shot) preview.appendChild(el('figcaption', 'media-detail__shot', shot));
   }
 
-  // Refresh usage independently of the form's conditional-write base and story impact.
+  // Keep two clocks: DELETE 409s, failed reads and partial item responses do
+  // not contain an encoding observation. A still-pending read may therefore
+  // supply the newest status even when its usage is already out of date.
   function usageFor(key, item, order) {
-    var previous = state.usage.get(key);
-    if (previous && previous.order >= order) return previous;
-    return {
-      order: order,
-      usedIn: item?.usedIn || previous?.usedIn || [],
-      usageUnavailable: !!item?.usageUnavailable,
-      usageStale: !item?.usedIn && !item?.usageUnavailable,
-    };
+    var facts = state.usage.get(key) || { order: 0, encodingOrder: 0 };
+    if (order > facts.order) {
+      facts.order = order;
+      facts.usedIn = item?.usedIn || facts.usedIn || [];
+      facts.usageUnavailable = !!item?.usageUnavailable;
+      facts.usageStale = !item?.usedIn && !item?.usageUnavailable;
+    }
+    if (order > facts.encodingOrder && item?.key === key
+      && ['processing', 'ready', 'failed', 'missing'].includes(item.status)) {
+      facts.encodingOrder = order;
+      copyEncoding(facts, item);
+    }
+    return facts;
   }
 
   function observeUsage(key, item, order) {
-    var usage = usageFor(key, item, order);
-    if (usage === state.usage.get(key)) return;
-    state.usage.set(key, usage);
+    var facts = usageFor(key, item, order);
+    if (facts.order !== order && facts.encodingOrder !== order) return;
+    state.usage.set(key, facts);
     var index = state.items.findIndex(function (row) { return row.key === key; });
+    var row = state.items[index] || (key === state.detailKey && state.detailItem);
+    var changed = row && facts.encodingOrder === order && row.status !== facts.status;
+    if (changed) copyEncoding(row, facts);
     if (index !== -1) {
       var cell = $('grid').querySelectorAll('.media-cell')[index];
-      if (cell && cell.dataset.key === key) fillUsage(cell, usage);
+      if (cell && cell.dataset.key === key) {
+        if (changed) fillCell(cell, row);
+        else fillUsage(cell, facts);
+      }
     }
-    if (key === state.detailKey) renderUsage();
+    if (key === state.detailKey) {
+      if (changed) {
+        if (!item.versions) resetVersions(row.status);
+        updateEncoding($('detail'), row);
+      } else renderUsage();
+    }
+    if (changed) {
+      if (viewer.currentKey === key) renderViewer();
+      schedulePoll();
+      return row.status;
+    }
   }
 
   function renderUsage() {
@@ -895,7 +940,7 @@
     else del.removeAttribute('aria-describedby');
     if (document.activeElement === del && !box.hidden) box.focus();
     del.disabled = reasons.length > 0;
-    if (hadFocus && box.hidden) (del.disabled ? $('detail') : del).focus();
+    if (hadFocus && box.hidden) ($('deleteNote') || del).focus();
   }
 
   /**
@@ -963,7 +1008,10 @@
   var poll = { timer: null, running: false };
 
   function processingKeys() {
-    return state.items.filter(function (i) { return i.status === 'processing'; }).map(function (i) { return i.key; });
+    var keys = state.items.filter(function (i) { return i.status === 'processing'; }).map(function (i) { return i.key; });
+    // A dirty inspector can survive a filter that takes its tile off the page.
+    if (state.detailDirty && state.detailItem.status === 'processing' && !keys.includes(state.detailKey)) keys.push(state.detailKey);
+    return keys;
   }
 
   function stopPoll() {
@@ -973,7 +1021,11 @@
 
   /** Called after every render: keeps one round pending while anything is processing, none otherwise. */
   function schedulePoll() {
-    if (document.hidden || poll.running || !processingKeys().length) { stopPoll(); return; }
+    var editing = state.detailDirty && state.detailItem.status === 'processing';
+    if (document.hidden || poll.running || (!editing && !state.items.some(function (item) { return item.status === 'processing'; }))) {
+      stopPoll();
+      return;
+    }
     if (poll.timer === null) poll.timer = setTimeout(runPoll, POLL_MS);
   }
 
@@ -988,15 +1040,15 @@
     try {
       var keys = processingKeys();
       for (var i = 0; i < keys.length && !document.hidden; i += 1) {
-        var fresh;
-        try { fresh = await client.get(keys[i]); }
+        if (state.usage.get(keys[i])?.status !== 'processing') continue;
+        var outcome;
+        try { outcome = await pollItem(keys[i]); }
         catch (e) {
           // The 401 path has already paused the queue and said so; keep polling
           // through anything else and let the next round try again.
           if (e && (e.status === 401 || e.code === 'owner_changed')) { stop = true; break; }
           continue;
         }
-        var outcome = applyEncoded(keys[i], fresh);
         if (outcome && keys[i] === state.detailKey) flipped = true;
         if (outcome === 'ready') ready += 1;
         else if (outcome === 'failed' || outcome === 'missing') failed += 1;
@@ -1007,7 +1059,7 @@
         say([ready ? photos(ready) + ' ready' : '', failed ? (ready ? String(failed) : photos(failed)) + ' failed' : '']
           .filter(Boolean).join(', ') + '.');
       }
-      // applyEncoded asked for the open photo's versions at once, but a background
+      // The item observation asked for the open photo's versions at once, but a background
       // read that lands while a later photo is still being read is dropped
       // (PublicationRefresh), and so is the panel's first read when it settles
       // during a round about OTHER photos: ask again now that the round's reads
@@ -1019,30 +1071,19 @@
     }
   }
 
-  /**
-   * Folds a re-read photo into the row the page already holds and repaints its
-   * tile and panel. Returns the new status, or null when nothing changed (still
-   * processing, paged away meanwhile, or an unusable response).
-   */
-  function applyEncoded(key, fresh) {
-    if (!fresh || typeof fresh !== 'object' || fresh.key !== key || typeof fresh.status !== 'string') return null;
-    var index = state.items.findIndex(function (i) { return i.key === key; });
-    var current = state.items[index];
-    if (!current || current.status !== 'processing' || fresh.status === 'processing') return null;
-    copyEncoding(current, fresh);
-    var cell = $('grid').querySelectorAll('.media-cell')[index];
-    if (cell && cell.dataset.key === key) fillCell(cell, current);
-    if (state.detailKey === key) renderDetail(true);
-    // A photo that finishes encoding while it is on the viewer's stage appears there.
-    if (viewer.currentKey === key) renderViewer();
-    return current.status;
+  // The listing belongs to the previous encoding. Do not leave old links
+  // during a retry, or "still encoding" while reading the completed files.
+  function resetVersions(status) {
+    if (!state.detailObservation) state.detailObservation = {};
+    state.detailObservation.versions = status === 'processing' ? { availability: 'processing' } : null;
+    renderVersions();
   }
 
   function copyEncoding(target, fresh) {
     target.status = fresh.status;
     target.error = fresh.error === undefined ? null : fresh.error;
-    if (fresh.thumbSrc !== undefined) target.thumbSrc = fresh.thumbSrc;
-    if (fresh.fullSrc !== undefined) target.fullSrc = fresh.fullSrc;
+    target.thumbSrc = fresh.status === 'ready' ? fresh.thumbSrc : null;
+    target.fullSrc = fresh.status === 'ready' ? fresh.fullSrc : null;
     if (typeof fresh.variantBytes === 'number') target.variantBytes = fresh.variantBytes;
   }
 
@@ -1502,6 +1543,16 @@
 
   // ---- actions ------------------------------------------------------------
 
+  // An acknowledgement or explicit Use stored adopts metadata, not the
+  // encoding state from when that write or comparison started.
+  function adoptMetadata(item) {
+    var index = state.items.findIndex(function (row) { return row.key === item.key; });
+    if (index === -1) return;
+    var facts = state.usage.get(item.key);
+    if (facts.encodingOrder) copyEncoding(item, facts);
+    state.items[index] = item;
+  }
+
   /**
    * PATCHes only the fields the author changed, diffed against the row the
    * panel was built from. A dirty panel is deliberately NOT rebuilt (see
@@ -1582,7 +1633,7 @@
           fields: api.compareFields(patch, api.expectations(patch, state.detailItem), error.current, key) });
         return;
       }
-      state.items = state.items.map(function (item) { return item.key === key ? error.current : item; });
+      adoptMetadata(error.current);
       state.detailDirty = false;
       renderDetail();
       void reload();
@@ -1622,7 +1673,7 @@
       }
       var saved = await api.savePatch(client, key, patch, api.expectations(patch, current || state.detailItem));
       refreshListing = true;
-      state.items = state.items.map(function (item) { return item.key === key ? saved : item; });
+      adoptMetadata(saved);
       if ($('detail').dataset.key !== key) return;
       state.detailChanged = saved.changedDescriptions || null;
       renderImpact();
