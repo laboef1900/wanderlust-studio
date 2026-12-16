@@ -143,10 +143,10 @@ describe('delete-with-post (memory post store)', () => {
     expect(await posts.get(p.translationKey)).toBeNull();
   });
 
-  it('works without a comment store (backward compatible signature)', async () => {
+  it('reports a draft deletion without a comment store', async () => {
     const posts = memoryPostStore();
     const p = await posts.upsertDraft(pair);
-    await expect(posts.remove(p.translationKey)).resolves.toBeUndefined();
+    await expect(posts.remove(p.translationKey)).resolves.toEqual({ wasPublished: false });
   });
 
   it('commentsEnabled: omitted reads back true, an explicit false survives get()', async () => {

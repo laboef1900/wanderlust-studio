@@ -31,6 +31,10 @@ export class BuildSnapshotTimeoutError extends Error {
   }
 }
 
+// Node's timer and PostgreSQL's millisecond setting both use a signed int32.
+const EXPORT_CLEANUP_MS = 30_000;
+const MAX_BUILD_TIMEOUT_MS = 2_147_483_647 - EXPORT_CLEANUP_MS;
+
 /** One immutable view for configuration AND every child content loader. Future
  * configuration reads belong on this exporter client, never on another pool query.
  * The read transaction holds no writer lock; saves and live lease checks remain current.
@@ -40,9 +44,13 @@ export async function withBuildSnapshot<T>(
   options: { timeoutMs: number; signal?: AbortSignal; originRoles?: OriginRoles },
   consume: (snapshot: BuildSnapshot) => Promise<T>,
 ): Promise<T> {
+  const { timeoutMs } = options;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_BUILD_TIMEOUT_MS) {
+    throw new RangeError(`Build timeout must be an integer from 1 to ${MAX_BUILD_TIMEOUT_MS} ms`);
+  }
   const deadline = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
-  const timer = setTimeout(() => deadline.abort(new BuildSnapshotTimeoutError(options.timeoutMs)), options.timeoutMs);
+  const timer = setTimeout(() => deadline.abort(new BuildSnapshotTimeoutError(timeoutMs)), timeoutMs);
   let client: pg.PoolClient | undefined;
   let released = false;
   let consuming: Promise<T> | undefined;
@@ -75,6 +83,9 @@ export async function withBuildSnapshot<T>(
     client.once('end', connectionEnded);
     if (signal.aborted) { release(); signal.throwIfAborted(); }
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    // Importers do not keep the idle exporter alive. Give only this transaction
+    // time to settle the child after the application deadline fires.
+    await client.query("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", [`${timeoutMs + EXPORT_CLEANUP_MS}ms`]);
     const { rows: exported } = await client.query<{ snapshot: string }>('SELECT pg_export_snapshot() AS snapshot');
     const databaseSnapshot = exported[0]?.snapshot;
     if (!databaseSnapshot) throw new Error('Database snapshot export failed');
