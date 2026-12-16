@@ -937,8 +937,8 @@ boundary; it must preserve About's existing fixed-route fallback and sanitizatio
 | `POST /pages/:key/publish`, `/unpublish` | Admin; optional `{updatedAt}`; pair lifecycle operation |
 | `GET /pages/:key/preview?locale=de\|en` | Session; saved selected locale including inactive, real sanitized HTML, preview CSP, `no-store` |
 | `GET /pages/:key/revisions[/:id]` | Session; bounded history; 404 when page is absent |
-| `GET /pages/:key/deletion` | Admin; `{key,titles,paths,revisions,navigation,bodyReferences,updatedAt,navigationUpdatedAt,published}` |
-| `DELETE /pages/:key` | Admin; required `{updatedAt,navigationUpdatedAt}` from reviewed impact (#716); stale versions refuse with 409, success returns committed impact |
+| `GET /pages/:key/deletion` | Admin; `{key,titles,paths,revisions,navigation,bodyReferences,updatedAt,navigationUpdatedAt,languageUpdatedAt,published}` |
+| `DELETE /pages/:key` | Admin; required `{updatedAt,navigationUpdatedAt,languageUpdatedAt}` from reviewed impact (#716); stale versions refuse with 409, success returns committed impact |
 
 Committed mutations return HTTP 200 `{saved,build}`, where `build:null` means no rebuild
 (draft save/deletion). The #305 integration adopts #297's projected build outcome:
