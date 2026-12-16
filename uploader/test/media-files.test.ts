@@ -224,6 +224,56 @@ describe('saved body image aliases before promotion', () => {
   const row = (body: string) => post({ body })[1]!;
   const expected = { kind: 'post', key: 'p1', title: 'Titel', working: true, published: false };
 
+  it('keeps no-space reference links but not URLs nested in foreign links', () => {
+    const src = `${imageBase}/lake`;
+    const rows = [row(`[download][photo]\n\n[photo]:${src}-640.webp`)];
+    expect(imageUsage(src, rows, [])).toEqual([expected]);
+    expect(imageUsageBatch([src], rows, []).get(src)).toEqual([expected]);
+    const foreign = [row(`[download][photo]\n\n[photo]:https://foreign.example/redirect/${src}-640.webp`)];
+    expect(imageUsage(src, foreign, [])).toEqual([]);
+    expect(imageUsageBatch([src], foreign, []).get(src)).toEqual([]);
+  });
+
+  it('decodes mount and key once for saved images, registrations and raw links', async () => {
+    const base = `${imageBase}/media`;
+    const rows = [row([
+      '![lake](/%6Dedia/%6Cake-640.webp?x=1#top)',
+      `[download](${imageBase}/%6Dedia/file-640.jpeg)`,
+      '![other](/%6Dedia2/other-640.webp)', '![double](/%256Dedia/double-640.webp)',
+      '![double key](/media/%256Bey-640.webp)', '![foreign](//foreign.example/%6Dedia/foreign-640.webp)',
+      '<img src="/media/wrong%2F%2Fkey-640.webp">',
+    ].join('\n\n'))];
+    rows[0]!.heroImage.src = 'https://old.example/%6Dedia/hero';
+    const bodyKeys = await prepareBodyUsage(rows, [], base, language);
+    expect(bodyKeys.get(rows[0]!)).toEqual(new Set(['lake']));
+    const options = { imageBase: base, bodyKeys };
+    const uses = ['lake', 'file', 'hero'];
+    const urls = [...uses, 'other', 'double', 'key', 'foreign', 'wrong/key'].map(key => `${base}/${key}`);
+    const batch = imageUsageBatch(urls, rows, [], [], options);
+    for (const url of urls) {
+      const refs = uses.includes(url.slice(base.length + 1)) ? [expected] : [];
+      expect(batch.get(url), url).toEqual(refs);
+      expect(imageUsage(url, rows, [], [], options), url).toEqual(refs);
+    }
+  });
+
+  it('protects surviving gallery elements and real srcset candidates, not escaped samples or query fragments', async () => {
+    const rows = [row([
+      '<pre><code class="language-gallery"><img src="/survives-640.webp">&lt;img src="/sample-640.webp"&gt;</code></pre>',
+      '<picture><source srcset="https://foreign.example/photo?crop=1,/lake-640.webp 1x, /real-640.webp 2x"></picture>',
+      `<img srcset="https://foreign.example/photo?copy=1,${imageBase}/nested-640.webp 1x">`,
+    ].join('\n\n'))];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    const options = { imageBase, bodyKeys };
+    const photos = ['survives', 'real', 'sample', 'lake', 'nested'].map(key => `${imageBase}/${key}`);
+    const batch = imageUsageBatch(photos, rows, [], [], options);
+    for (const [index, src] of photos.entries()) {
+      const refs = index < 2 ? [expected] : [];
+      expect(batch.get(src), src).toEqual(refs);
+      expect(imageUsage(src, rows, [], [], options), src).toEqual(refs);
+    }
+  });
+
   it('resolves sanitized Markdown and picture sources without treating foreign images or code as local', async () => {
     const rows = [row([
       '![root](/root-640.jpeg#part)', '![network](//img.example/net-640.avif?x=1)',

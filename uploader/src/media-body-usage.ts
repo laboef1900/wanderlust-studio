@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import { analyzeRenderedBody } from '../../site/src/lib/body-images.js';
+import { savedBodyImageSources } from '../../site/src/lib/rendered-media.js';
 import { retargetImageOrigins } from '../../site/src/lib/images.js';
 import { renderMarkdownForUsage } from '../../site/src/lib/render-markdown.js';
 import type { LanguageConfig } from './language.js';
@@ -8,6 +8,7 @@ import type { PageContent, PagePair } from './pages.js';
 import type { PostUsageRow } from './posts.js';
 import { publicPath } from './public-paths.js';
 import { bodyImageKey } from './publish-gate.js';
+import { assertSafeKey } from './storage.js';
 
 type BodyRow = PostUsageRow | PageContent;
 export type BodyUsage = ReadonlyMap<BodyRow, ReadonlySet<string>>;
@@ -35,7 +36,7 @@ async function bodySources(body: string): Promise<string[]> {
     if (ready) return ready.sources;
     await setImmediate();
     const { code, localImagePaths } = await renderMarkdownForUsage(body);
-    const { sources } = analyzeRenderedBody(code);
+    const sources = savedBodyImageSources(code);
     for (const path of localImagePaths) sources.push(path);
     const bytes = sources.reduce((size, src) => size + 64 + 2 * src.length, 256);
     if (bytes <= CACHE_BUDGET) {
@@ -54,6 +55,21 @@ async function bodySources(body: string): Promise<string[]> {
   }
 }
 
+/** Resolve at the origin so #334 decodes the entire path exactly once before
+ * comparing the mount. Publication keeps its own configured-base checks. */
+export function savedImageResolver(imageBase: string) {
+  const base = new URL(imageBase);
+  const mount = decodeURIComponent(base.pathname).replace(/\/+$/, '');
+  const prefix = mount ? `${mount.slice(1)}/` : '';
+  return (src: string, documentUrl = base.origin): string | null => {
+    const path = bodyImageKey(src, base.origin, documentUrl);
+    if (path === null || !path.startsWith(prefix)) return null;
+    const key = path.slice(prefix.length);
+    try { assertSafeKey(key); } catch { return null; }
+    return key;
+  };
+}
+
 /** Prepare once per corpus; match against the same locale row objects. Errors
  * propagate: an incomplete scan cannot authorize permanent deletion. */
 export async function prepareBodyUsage(
@@ -61,6 +77,7 @@ export async function prepareBodyUsage(
 ): Promise<BodyUsage> {
   const result = new Map<BodyRow, Set<string>>();
   const origin = new URL(imageBase).origin;
+  const resolveImage = savedImageResolver(imageBase);
   // Retained locales still own their prefixed routes for relative resolution.
   const routes: LanguageConfig = { primary: language.primary, locales: ['de', 'en'] };
   async function collect(row: BodyRow, about = false) {
@@ -72,7 +89,7 @@ export async function prepareBodyUsage(
     const url = new URL(path, origin).href;
     const keys = new Set<string>();
     for (const src of sources) {
-      const key = bodyImageKey(src, imageBase, url);
+      const key = resolveImage(src, url);
       if (key !== null) keys.add(key);
     }
     if (keys.size) result.set(row, keys);

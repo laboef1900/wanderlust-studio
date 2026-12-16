@@ -1,6 +1,8 @@
+import type { Properties } from 'hast';
 import rehypeParse from 'rehype-parse';
 import { unified } from 'unified';
 import { EXIT, visit } from 'unist-util-visit';
+import { sanitizedBodyTree } from './gallery-identity.js';
 
 const parser = unified().use(rehypeParse, { emitParseErrors: true, missingDoctype: false });
 
@@ -29,6 +31,23 @@ function visitSrcset(value: string, accept: (url: string) => void): void {
   }
 }
 
+function visitImageAttributes(properties: Properties, accept: (url: string) => void): void {
+  if (typeof properties.src === 'string') accept(properties.src);
+  if (typeof properties.srcSet === 'string') visitSrcset(properties.srcSet, accept);
+}
+
+/** Saved content protects actual sanitized elements, even inside a gallery
+ * that cannot resolve and therefore keeps its original pre/code subtree.
+ * Escaped examples and gallery lines are text, not image elements. */
+export function savedBodyImageSources(html: string): string[] {
+  const sources: string[] = [];
+  const collect = (src: string) => { if (src) sources.push(src); };
+  visit(sanitizedBodyTree(html), 'element', ({ tagName, properties }) => {
+    if (tagName === 'img' || tagName === 'source') visitImageAttributes(properties, collect);
+  });
+  return sources;
+}
+
 /** Inspect completed pages, not the sanitized body subset: the surrounding
  * layout, social metadata, lightbox links and map supply URLs of their own. */
 export function visitRenderedMedia(html: string, documentUrl: URL, accept: (url: URL) => void): void {
@@ -48,8 +67,7 @@ export function visitRenderedMedia(html: string, documentUrl: URL, accept: (url:
   };
   visit(tree, 'element', ({ tagName, properties: p }) => {
     if (tagName === 'img' || tagName === 'source') {
-      if (typeof p.src === 'string') source(p.src);
-      if (typeof p.srcSet === 'string') visitSrcset(p.srcSet, source);
+      visitImageAttributes(p, source);
     } else if (tagName === 'a' || tagName === 'area' || tagName === 'link') {
       if (typeof p.href === 'string') source(p.href);
       if (typeof p.imageSrcSet === 'string') visitSrcset(p.imageSrcSet, source);

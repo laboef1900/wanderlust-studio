@@ -3,8 +3,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import sharp from 'sharp';
 import { retargetImageOrigin } from '../../site/src/lib/images.js';
 import type { IdentityPortraitMap } from '../../site/src/lib/site-identity.js';
-import type { BodyUsage } from './media-body-usage.js';
-import { bodyImageKey } from './publish-gate.js';
+import { savedImageResolver, type BodyUsage } from './media-body-usage.js';
 import { hostedImageKey } from './hosted-image-key.js';
 import { assertSafeKey } from './storage.js';
 import type { PostUsageRow } from './posts.js';
@@ -72,6 +71,7 @@ export function imageUsageBatch(
   if (!srcs.length) return result;
   const imageBase = options?.imageBase.replace(/\/+$/, '') ?? new URL(srcs[0]!).origin;
   const origin = new URL(imageBase).origin;
+  const resolveImage = savedImageResolver(imageBase);
   const byKey = new Map<string, UsageRef[]>();
   for (const src of srcs) {
     const refs: UsageRef[] = [];
@@ -79,12 +79,11 @@ export function imageUsageBatch(
     result.set(src, refs);
   }
 
-  // Only registered HTTP(S) fields are portable. Keep the whole pathname;
-  // bodyImageKey checks the configured mount and removes only a variant suffix.
+  // Only registered HTTP(S) fields are portable. Keep the whole pathname.
   function registered(src: string | undefined): string | null {
     if (!src) return null;
     const url = retargetImageOrigin(src, origin);
-    return url.startsWith(`${origin}/`) ? bodyImageKey(url, imageBase, origin) : null;
+    return url.startsWith(`${origin}/`) ? resolveImage(url) : null;
   }
 
   function content(kind: ContentUsage['kind'], key: string, title: string): AddUse {
@@ -113,10 +112,10 @@ export function imageUsageBatch(
       add(registered(row.titleImage?.src), working, published);
     }
     for (const src of Object.keys(row.images)) add(registered(src), working, published);
-    // Keep literal current-host links (even outside image markup) without
-    // interpreting an arbitrary foreign URL as another registered image.
-    for (const [url] of row.bodyMarkdown.matchAll(/(?<![\w+./:-])https?:\/\/[^\s<>"'`()\[\]|,]+/gi)) {
-      add(bodyImageKey(url.replace(/[.!;:]$/, ''), imageBase, origin), working, published);
+    // Markdown definitions allow `[label]:https://…` without a space. Consume
+    // whole URL tokens, including embedded URLs in foreign paths and queries.
+    for (const [url] of row.bodyMarkdown.matchAll(/(?:(?<![\w+./:-])|(?<=\]:))https?:\/\/[^\s<>"'`()|]+/gi)) {
+      add(resolveImage(url.replace(/[.!;:,\]]$/, '')), working, published);
     }
     const keys = options?.bodyKeys?.get(row);
     if (keys) for (const photo of keys) add(photo, working, published);

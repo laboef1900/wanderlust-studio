@@ -1840,6 +1840,28 @@ describe('media library', () => {
       } finally { await b.app.close(); }
     });
 
+    it('protects saved body references before promotion without splitting foreign URLs into hosted photos', async () => {
+      const current = 'https://img.example/media';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        for (const key of ['download', 'lake', 'gallery', 'nested', 'query', 'double']) await seed(media, key);
+        const input = draftUsing(`${current}/other`);
+        input.de.bodyMarkdown = [
+          '[download][photo]', `[photo]:${current}/download-640.webp`,
+          '![lake](/%6Dedia/lake-640.webp)', '![double](/%256Dedia/double-640.webp)',
+          '<pre><code class="language-gallery"><img src="/media/gallery-640.webp"></code></pre>',
+          '<picture><source srcset="https://foreign.example/photo?crop=1,/media/query-640.webp 1x"></picture>',
+          `[external](https://foreign.example/redirect/${current}/nested-640.webp)`,
+        ].join('\n\n');
+        const { translationKey } = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        for (const key of ['download', 'lake', 'gallery']) await refuse(b, cookie, key, [story]);
+        for (const key of ['nested', 'query', 'double']) await removeUnused(b, cookie, key);
+      } finally { await b.app.close(); }
+    });
+
     it('never treats a legacy or corrupt current inventory as empty, even after a known read', async () => {
       const workLock = createWorkLock();
       const builder = siteBuilder(workLock, async () => '<main>No images</main>');
