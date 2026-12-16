@@ -98,11 +98,11 @@ for (const database of [false, true]) {
       saved = await pages.save(saved, saved.updatedAt!, { receipt });
       saved = await pages.unpublish(key, saved.updatedAt!);
       expect((await pages.getForSave(key, ownerUserId)).lastSaveId).toBeNull();
-      saved = await pages.save(saved, saved.updatedAt!, { receipt });
+      await pages.save(saved, saved.updatedAt!, { receipt });
       for (const revision of await pages.listRevisions(key)) {
         expect(JSON.stringify(await pages.getRevision(key, revision.id))).not.toMatch(/lastSaveId|ownerUserId|last_save/);
       }
-      await pages.remove(key, saved.updatedAt!);
+      await pages.remove(key, await pages.removalInfo(key));
       expect(await pages.getForSave(key, ownerUserId)).toMatchObject({ content: { updatedAt: null }, lastSaveId: null });
     });
   });

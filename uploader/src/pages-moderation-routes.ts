@@ -8,7 +8,7 @@ import { loadGalleryMetadata } from './gallery-metadata.js';
 import { PageError, isSafePageKey, pagePaths, type ImageDims, type PageUpdate } from './pages.js';
 import { saveReceiptFromRequest } from './posts-routes.js';
 import { renderPagePreviewHtml } from './preview.js';
-import { isPlainObject } from './request-guards.js';
+import { isPlainObject, parseStrictIsoUtc } from './request-guards.js';
 import type { ServerContext } from './server-context.js';
 
 export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
@@ -162,13 +162,20 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
   }
 
   app.get<PageRoute>('/pages/:key/deletion', { preHandler: requireAdmin }, async (req, reply) => {
-    try { return reply.send(await cfg.pages.removalInfo(req.params.key)); }
+    try { return reply.header('cache-control', 'no-store').send(await cfg.pages.removalInfo(req.params.key)); }
     catch (error) { return pageFailure(error, reply); }
   });
 
   app.delete<PageRoute>('/pages/:key', { preHandler: requireAdmin }, async (req, reply) => {
     try {
-      const removed = await cfg.pages.remove(req.params.key, pageMutationToken(req.body));
+      const body = req.body;
+      if (!isPlainObject(body) || Object.keys(body).length !== 2 || !Object.hasOwn(body, 'updatedAt') || !Object.hasOwn(body, 'navigationUpdatedAt')) {
+        throw new PageError('Invalid page deletion payload.');
+      }
+      const updatedAt = parseStrictIsoUtc(body.updatedAt);
+      const navigationUpdatedAt = parseStrictIsoUtc(body.navigationUpdatedAt);
+      if (!updatedAt || !navigationUpdatedAt) throw new PageError('Invalid page deletion timestamps.');
+      const removed = await cfg.pages.remove(req.params.key, { updatedAt, navigationUpdatedAt });
       return pageRebuild(reply, removed, removed.published);
     } catch (error) { return pageFailure(error, reply); }
   });

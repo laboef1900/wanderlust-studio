@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { ensureSchema, type DbPool } from '../src/db.js';
 import { pgPageStore, type PagePair } from '../src/pages.js';
 import { pgLanguageStore } from '../src/language.js';
+import { pgNavigationStore } from '../src/navigation.js';
 import { pgPostStore, type PostLocale, type PostPair } from '../src/posts.js';
 import { dumpDatabase, readDump, restoreDatabase, DUMP_VERSION, IDENTITY_DUMP_VERSION, LANGUAGE_DUMP_VERSION, type Dump } from '../src/backup.js';
 import { seedSiteIdentity } from '../src/site-identity.js';
@@ -46,7 +47,7 @@ function story(slug = 'story'): PostPair {
     expect(await pages.get('about')).toEqual(saved); expect(await pages.listRevisions('about')).toEqual(history);
     expect((await pages.get('legacy-page')).de.title).toBe('Legacy author text');
     expect(messages.filter((message) => message.includes('legacy-page'))).toHaveLength(1);
-    await expect(pages.remove('about')).rejects.toMatchObject({ code: 'page_fixed' });
+    await expect(pages.remove('about', await pages.removalInfo('about'))).rejects.toMatchObject({ code: 'page_fixed' });
     await expect(pages.unpublish('about')).rejects.toMatchObject({ code: 'page_fixed' });
   });
 
@@ -107,13 +108,13 @@ function story(slug = 'story'): PostPair {
   });
 
   it('deletes rows, histories and navigation atomically, leaving media and unrelated references alone', async () => {
-    const pages = pgPageStore(pool); await pages.save(page()); await pages.save(page()); const published = await pages.publish('contact');
+    const pages = pgPageStore(pool); await pages.save(page()); await pages.save(page()); await pages.publish('contact');
     const nav = structuredClone(DEFAULT_NAVIGATION); nav.footer.push({ kind: 'page', target: 'contact', label: { en: 'Write to me' } });
     await pool.query('UPDATE site_nav SET config=$1 WHERE id=1', [JSON.stringify(nav)]);
     const posts = pgPostStore(pool); const input = story(); input.de.bodyMarkdown = '[Contact](/de-contact/)'; await posts.upsertDraft(input);
     const info = await pages.removalInfo('contact'); expect(info.bodyReferences).toBe(1); expect(info.navigation).toHaveLength(1); expect(info.revisions).toBe(2);
     const rev = (await pages.listRevisions('contact'))[0]!;
-    await pages.remove('contact', published.updatedAt!);
+    expect(await pages.remove('contact', info)).toEqual(info);
     expect(await pages.getRevision('contact', rev.id)).toBeNull(); expect(await pages.keys()).toEqual(['about']);
     expect((await pool.query('SELECT config FROM site_nav')).rows[0]!.config.footer).toEqual([{ kind: 'page', target: 'about' }]);
     expect((await posts.get((await posts.list())[0]!.translationKey))!.de.bodyMarkdown).toContain('/de-contact/');
@@ -125,14 +126,14 @@ function story(slug = 'story'): PostPair {
     await language.update({ primary, locales: [primary, secondary] });
     const pages = pgPageStore(pool); await pages.save(page());
     const published = await pages.publish('contact');
-    const draft = await pages.unpublish('contact', published.updatedAt!);
+    await pages.unpublish('contact', published.updatedAt!);
     const posts = pgPostStore(pool); const input = story();
     input[primary].bodyMarkdown = `[Contact](/${primary}-contact/) [Again](/${primary}-contact/)`;
     input[secondary].bodyMarkdown = `[Contact](/${secondary}/${secondary}-contact/)`;
     await posts.upsertDraft(input);
     const info = await pages.removalInfo('contact');
     expect(info).toMatchObject({ paths: [], published: false, bodyReferences: 2 });
-    expect(await pages.remove('contact', draft.updatedAt!)).toEqual(info);
+    expect(await pages.remove('contact', info)).toEqual(info);
   });
 
   it.each(['save', 'publish', 'unpublish', 'remove'] as const)('serializes activation against page %s without a partially stamped locale', async (action) => {
@@ -140,8 +141,10 @@ function story(slug = 'story'): PostPair {
     const pages = pgPageStore(pool); const draft = await pages.save(page());
     const prepared = await pages.save({ key: 'contact', en: content('en') }, draft.updatedAt!, { prepareLocale: 'en' });
     const before = action === 'publish' ? prepared : await pages.publish('contact', prepared.updatedAt!);
+    const reviewed = await pages.removalInfo('contact');
     const lock = await pool.connect(); await lock.query('BEGIN'); await lock.query('SELECT id FROM site_language FOR UPDATE');
     const mutation = action === 'save' ? pages.save({ key: 'contact', de: { ...content('de'), title: 'Latest' } }, before.updatedAt!)
+      : action === 'remove' ? pages.remove('contact', reviewed)
       : pages[action]('contact', before.updatedAt!);
     const activation = language.update({ primary: 'de', locales: ['de', 'en'] }, (mode, client) => pages.prepareActivation(mode, client));
     await lock.query('COMMIT'); lock.release();
@@ -155,12 +158,79 @@ function story(slug = 'story'): PostPair {
     } else expect(action).toBe('remove');
   });
 
+  it('invalidates review on unrelated navigation saves and on subsequent page edits', async () => {
+    const pages = pgPageStore(pool); const navigation = pgNavigationStore(pool);
+    await pages.save(page());
+    const first = await pages.removalInfo('contact');
+    const config = structuredClone(DEFAULT_NAVIGATION);
+    config.legal.push({ kind: 'page', target: 'privacy' });
+    const saved = await navigation.save(config, first.navigationUpdatedAt.toISOString());
+    await expect(pages.remove('contact', first)).rejects.toMatchObject({ code: 'conflict' });
+    const second = await pages.removalInfo('contact');
+    expect(second).toEqual({ ...first, navigationUpdatedAt: saved.updatedAt });
+    await pages.save({ key: 'contact', de: { ...content('de'), title: 'Edited' } }, second.updatedAt);
+    await expect(pages.remove('contact', second)).rejects.toMatchObject({ code: 'conflict' });
+    expect((await pages.get('contact')).de.title).toBe('Edited');
+    expect(await pages.listRevisions('contact')).toHaveLength(1);
+    expect(await navigation.get()).toEqual(saved);
+  });
+
+  it('checks the navigation version after waiting for a writer and removes only freshly reviewed links', async () => {
+    const pages = pgPageStore(pool); const navigation = pgNavigationStore(pool);
+    await pages.save(page()); await pages.publish('contact');
+    const published = await pages.get('contact');
+    const history = await pages.listRevisions('contact');
+    const reviewed = await pages.removalInfo('contact');
+    expect(reviewed.navigation).toEqual([]);
+    const config = structuredClone(DEFAULT_NAVIGATION);
+    config.footer.push({ kind: 'page', target: 'contact', label: { en: 'Write to me' } });
+    config.legal.push({ kind: 'page', target: 'contact' }, { kind: 'page', target: 'legal' });
+    // A separate SQL writer holds only the navigation row. An unlocked read would
+    // still see the reviewed version until the writer commits.
+    const writer = await pool.connect();
+    try {
+      await writer.query('BEGIN');
+      const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid FROM site_nav WHERE id=1 FOR UPDATE');
+      const pending = Promise.allSettled([pages.remove('contact', reviewed)]);
+      await expect.poll(async () => (await owner.query(
+        'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [rows[0]!.pid],
+      )).rowCount, { timeout: 3000, interval: 10 }).toBe(1);
+      await writer.query("UPDATE site_nav SET config=$1,updated_at=updated_at+interval '1 day' WHERE id=1", [JSON.stringify(config)]);
+      await writer.query('COMMIT');
+      expect(await pending).toMatchObject([{ status: 'rejected', reason: { code: 'conflict' } }]);
+    } finally { await writer.query('ROLLBACK'); writer.release(); }
+    expect(await pages.get('contact')).toEqual(published);
+    expect(await pages.listRevisions('contact')).toEqual(history);
+    const saved = await navigation.get();
+    expect(saved.config).toEqual(config);
+    const fresh = await pages.removalInfo('contact');
+    expect(fresh.navigationUpdatedAt).toEqual(saved.updatedAt);
+    expect(fresh.navigation).toEqual([{ slot: 'footer', index: 1, label: { en: 'Write to me' } }, { slot: 'legal', index: 0 }]);
+    expect(await pages.remove('contact', fresh)).toEqual(fresh);
+    const pruned = await navigation.get();
+    expect(pruned.config).toEqual({ ...DEFAULT_NAVIGATION, legal: [{ kind: 'page', target: 'legal' }] });
+    expect(pruned.updatedAt.getTime()).toBeGreaterThan(saved.updatedAt.getTime());
+    expect((await pages.get('contact')).updatedAt).toBeNull();
+    expect((await pool.query("SELECT id FROM page_revisions WHERE key='contact'")).rows).toEqual([]);
+  });
+
+  it('refuses review and deletion when the singleton is missing', async () => {
+    const pages = pgPageStore(pool); await pages.save(page()); await pages.publish('contact');
+    const published = await pages.get('contact');
+    const reviewed = await pages.removalInfo('contact');
+    await pool.query('DELETE FROM site_nav WHERE id=1');
+    await expect(pages.removalInfo('contact')).rejects.toThrow(/singleton is missing/);
+    await expect(pages.remove('contact', reviewed)).rejects.toThrow(/singleton is missing/);
+    expect(await pages.get('contact')).toEqual(published);
+    expect(await pages.listRevisions('contact')).toHaveLength(1);
+  });
+
   it('rolls the complete deletion back when updating inbound navigation fails', async () => {
     const pages = pgPageStore(pool); await pages.save(page()); const { galleryWarnings: _warnings, ...saved } = await pages.save(page());
     const before = await pages.listRevisions('contact'); const navigation = (await pool.query('SELECT * FROM site_nav')).rows;
     await pool.query(`CREATE FUNCTION reject_nav_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'nav write failed'; END $$`);
     await pool.query('CREATE TRIGGER reject_nav BEFORE UPDATE ON site_nav FOR EACH ROW EXECUTE FUNCTION reject_nav_update()');
-    await expect(pages.remove('contact', saved.updatedAt!)).rejects.toThrow('nav write failed');
+    await expect(pages.remove('contact', await pages.removalInfo('contact'))).rejects.toThrow('nav write failed');
     expect(await pages.get('contact')).toEqual(saved); expect(await pages.listRevisions('contact')).toEqual(before);
     expect((await pool.query('SELECT * FROM site_nav')).rows).toEqual(navigation);
   });
@@ -171,7 +241,7 @@ function story(slug = 'story'): PostPair {
     await pool.query('UPDATE site_nav SET config=$1 WHERE id=1', [JSON.stringify(nav)]);
     const file = join(dir, await dumpDatabase(pool, dir)); const dump = readDump(file);
     expect(dump.version).toBe(DUMP_VERSION);
-    await pages.remove('contact'); await restoreDatabase(pool, file);
+    await pages.remove('contact', await pages.removalInfo('contact')); await restoreDatabase(pool, file);
     const restored = await pages.get('contact'); expect(restored.de).toEqual(published.de); expect(restored.en).toEqual(published.en); expect(restored.status).toBe('published');
     expect((await pool.query('SELECT config FROM site_nav')).rows[0]!.config).toEqual(nav);
     for (const field of ['slug', 'status', 'published_at'] as const) {
