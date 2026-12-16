@@ -61,8 +61,8 @@ export async function renderMarkdownForUsage(markdown: string) {
   const images = new Set<string>();
   const literals: string[] = [];
   const options = MARKDOWN_OPTIONS.processor.options;
-  // Scope this analysis to one document. Astro shares the Shiki
-  // highlighter by theme; the build and preview processors are untouched.
+  // Shiki reports unknown fence languages verbatim. This private analysis
+  // includes unpublished and inactive locales and needs no highlighting.
   const renderer = await satteri({
     ...options,
     mdastPlugins: [...options.mdastPlugins, {
@@ -93,7 +93,7 @@ export async function renderMarkdownForUsage(markdown: string) {
       image({ url }) { images.add(url); },
       definition({ url }) { if (/^https?:\/\//i.test(url)) literals.push(url); },
     }],
-  }).createRenderer(MARKDOWN_OPTIONS);
+  }).createRenderer({ syntaxHighlight: false });
   const { code, metadata } = await renderer.render(markdown);
   const localImagePaths: string[] = [];
   if (metadata.localImagePaths.length) {

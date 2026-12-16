@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SHIKI_CSS } from './shiki-classes';
 import { MARKDOWN_FEATURES } from './markdown-features';
 import { MARKDOWN_OPTIONS, renderMarkdown, renderMarkdownForUsage } from './render-markdown';
+import { savedBodySources } from './rendered-media';
 
 // astro.config.mjs uses MARKDOWN_OPTIONS itself (#285), so build and preview
 // cannot diverge; what remains to pin is the processor wiring and gallery class.
@@ -96,6 +97,21 @@ describe('renderMarkdown', () => {
     const { code, localImagePaths } = await renderMarkdownForUsage(body);
     expect(localImagePaths).toEqual(['dir%2Fphoto-640.webp', 'dir%252Fphoto-640.webp', '%256Cake-640.webp']);
     expect(code).toBe(await renderMarkdown(body));
+  });
+
+  it('keeps the same image, link and gallery sources without highlighting private code fences', async () => {
+    const body = [
+      '```js\nconst sample = \'<img src="/sample-640.webp">\';\n```',
+      '```gallery\nhttps://img.example/coast\n```',
+      '![photo](/real-640.webp)', '[download](/full-1280.jpeg)',
+    ].join('\n\n');
+    const { code } = await renderMarkdownForUsage(body);
+    const published = await renderMarkdown(body);
+    expect(published).toContain('astro-code');
+    expect(code).toContain('language-gallery');
+    const sources = savedBodySources(code);
+    expect(sources).toEqual({ images: ['/real-640.webp'], links: ['https://img.example/coast', '/full-1280.jpeg'] });
+    expect(sources).toEqual(savedBodySources(published));
   });
 
   it('renders bold and smart punctuation like the build does', async () => {

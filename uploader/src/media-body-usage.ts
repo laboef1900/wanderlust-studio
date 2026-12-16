@@ -19,10 +19,11 @@ const cache = new Map<string, { sources: SavedBodySources; bytes: number }>();
 let cacheBytes = 0;
 let coldRender = Promise.resolve();
 
-async function bodySources(body: string): Promise<SavedBodySources> {
+async function bodySources(body: string, allowRender: boolean): Promise<SavedBodySources | undefined> {
   const digest = createHash('sha256').update(body, 'utf16le').digest('hex');
   const hit = cache.get(digest);
   if (hit) return hit.sources;
+  if (!allowRender) return;
 
   // Serialize cold renders across concurrent Media requests. Recheck after the
   // previous request finishes and yield between bodies on a long initial scan.
@@ -40,7 +41,14 @@ async function bodySources(body: string): Promise<SavedBodySources> {
     for (const url of literals) sources.links.push(url);
     let bytes = 384;
     for (const group of [sources.images, sources.links]) {
-      for (const src of group) bytes += 64 + 2 * src.length;
+      for (let i = 0; i < group.length; i++) {
+        // Only origin and pathname identify a photo. Keep the delimiter:
+        // removing it too would let URL trim a space at the end of the path.
+        const src = group[i]!;
+        const suffix = src.search(/[?#]/);
+        if (suffix !== -1) group[i] = src.slice(0, suffix + 1);
+        bytes += 64 + 2 * group[i]!.length;
+      }
     }
     if (bytes <= CACHE_BUDGET) {
       while (cacheBytes + bytes > CACHE_BUDGET) {
@@ -68,13 +76,25 @@ export async function prepareBodyUsage(
   const resolveImage = savedImageResolver(imageBase);
   // Retained locales still own their prefixed routes for relative resolution.
   const routes: LanguageConfig = { primary: language.primary, locales: ['de', 'en'] };
-  async function collect(row: BodyRow, about = false) {
+  // Consume hits before admitting misses: a nearly full sequential scan
+  // must not evict each next hit. Remember only one byte per input row,
+  // never a queue of retargeted manuscripts, parsed sources or promises.
+  let misses: Uint8Array | undefined;
+  async function collect(row: BodyRow, index: number, allowRender: boolean, about = false) {
     // GFM recognizes bare URLs after entity and backslash decoding. Any
     // part of the scheme or its separators can be encoded; let the real
     // parser decide rather than duplicating its character-reference rules.
-    if (!/[!<\[&\\]|https?:\/\/|www\./i.test(row.bodyMarkdown)) return;
+    if (allowRender && misses) {
+      if (!misses[index]) return;
+    } else if (!/[!<\[&\\]|https?:\/\/|www\./i.test(row.bodyMarkdown)) return;
     const { body } = retargetImageOrigins({ heroSrc: '', images: row.images, body: row.bodyMarkdown }, origin);
-    const { images, links } = await bodySources(body);
+    const sources = await bodySources(body, allowRender);
+    if (!sources) {
+      misses ??= new Uint8Array(posts.length + 2 * pages.length);
+      misses[index] = 1;
+      return;
+    }
+    const { images, links } = sources;
     if (!images.length && !links.length) return;
     const path = publicPath(routes, row.locale, about ? 'about' : row.slug ? 'story' : 'home', row.slug);
     const url = new URL(path, origin).href;
@@ -89,10 +109,15 @@ export async function prepareBodyUsage(
     }
     if (keys.size) result.set(row, keys);
   }
-  for (const row of posts) await collect(row);
-  for (const page of pages) {
-    await collect(page.de, page.key === 'about');
-    await collect(page.en, page.key === 'about');
+  async function scan(allowRender: boolean) {
+    let index = 0;
+    for (const row of posts) await collect(row, index++, allowRender);
+    for (const page of pages) {
+      await collect(page.de, index++, allowRender, page.key === 'about');
+      await collect(page.en, index++, allowRender, page.key === 'about');
+    }
   }
+  await scan(cache.size === 0);
+  if (misses) await scan(true);
   return result;
 }

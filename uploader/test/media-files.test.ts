@@ -551,6 +551,66 @@ describe('saved body image aliases before promotion', () => {
     expect(await lookup(imageBase, 'mount/edit')).toEqual([expected]);
   });
 
+  it('uses already cached photos before a miss can displace the next draft in an over-capacity scan', async () => {
+    // Nine sources of almost 1 MiB each under UTF-16 accounting. The browser
+    // resolves the long path segment away; every draft still owns a real key.
+    const segment = 'x'.repeat(500 * 1024);
+    const rows = Array.from({ length: 9 }, (_, i) => row(`<p><img src="/${segment}/../pressure-${i}-640.webp"></p>`));
+    const render = vi.spyOn(markdown, 'renderMarkdownForUsage');
+    try {
+      async function scan() {
+        render.mockClear();
+        const keys = await prepareBodyUsage(rows, [], imageBase, language);
+        for (const [i, saved] of rows.entries()) expect(keys.get(saved)).toEqual(new Set([`pressure-${i}`]));
+        return render.mock.calls.length;
+      }
+      expect(await scan()).toBe(rows.length);
+      for (const calls of [await scan(), await scan()]) {
+        expect(calls).toBeGreaterThan(0);
+        expect(calls).toBeLessThan(rows.length / 2);
+      }
+    } finally { render.mockRestore(); }
+  });
+
+  it('does not spend the source budget on long queries or fragments, or trim a space from the actual path', async () => {
+    const padding = 'x'.repeat(980);
+    const rows = Array.from({ length: 64 }, (_, i) => {
+      const photos = Array.from({ length: 64 }, (_, j) =>
+        `<img src="${imageBase}/photo-${i}-${j}-640.webp${j % 2 ? '?' : '#'}${padding}">`);
+      return row(`<p>${photos.join('')}<img src="/other-640.webp ?download"></p>`);
+    });
+    const render = vi.spyOn(markdown, 'renderMarkdownForUsage');
+    try {
+      const first = await prepareBodyUsage(rows, [], imageBase, language);
+      const repeat = await prepareBodyUsage(rows, [], imageBase, language);
+      for (const [i, saved] of rows.entries()) {
+        const photos = new Set(Array.from({ length: 64 }, (_, j) => `photo-${i}-${j}`));
+        expect(first.get(saved)).toEqual(photos);
+        expect(repeat.get(saved)).toEqual(photos);
+      }
+      expect(render).toHaveBeenCalledTimes(rows.length);
+    } finally { render.mockRestore(); }
+  });
+
+  it('protects saved photos without logging author-supplied fence languages, including inactive English', async () => {
+    const rows = post({}).map(saved => ({
+      ...saved, bodyMarkdown: [
+        `\`\`\`unpublished-${saved.locale}\n<img src="/sample-640.webp">\n\`\`\``,
+        '![local](retained-640.webp)', '[download](/shared-640.jpeg)',
+      ].join('\n\n'),
+    }));
+    const warn = vi.spyOn(console, 'warn');
+    const error = vi.spyOn(console, 'error');
+    try {
+      const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+      expect(bodyKeys.get(rows[0]!)).toEqual(new Set(['story/retained', 'shared']));
+      expect(bodyKeys.get(rows[1]!)).toEqual(new Set(['en/story/retained', 'shared']));
+      expect(imageUsage(`${imageBase}/en/story/retained`, rows, [], [], { imageBase, bodyKeys })).toEqual([expected]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally { warn.mockRestore(); error.mockRestore(); }
+  });
+
   it('propagates cold render failures, retries, and shares successful parses across concurrent scans', async () => {
     const rows = [row('plain text'), row('![retry](/retry-640.webp)')];
     const render = vi.spyOn(markdown, 'renderMarkdownForUsage').mockRejectedValueOnce(new Error('render failed'));
