@@ -91,6 +91,7 @@
       c.intro = field(words, locale, 'intro', 'Intro', 'textarea'); c.intro.maxLength = 2000; c.intro.value = value.intro;
       picture.append(el('h3', text('Hero', { code: locale.toUpperCase() }), 'section-label')); c.preview = el('img', undefined, 'journey-hero'); picture.append(c.preview);
       const actions = el('div', undefined, 'form-actions'); const choose = el('button', text('Choose'), 'btn-secondary'); choose.type = 'button';
+      c.choose = choose;
       c.remove = el('button', text('Remove'), 'btn-remove'); c.remove.type = 'button'; actions.append(choose, c.remove); picture.append(actions);
       c.heroFields = el('div', undefined, 'journey-hero-fields'); picture.append(c.heroFields);
       c.alt = field(c.heroFields, locale, 'alt', 'Alt'); c.alt.value = value.heroImage?.alt || '';
@@ -146,25 +147,90 @@
   function requireTitle() {
     const primary = language.primary, field = controls[primary]?.title;
     if (!field) return true;
-    if (field.value.trim()) { AdminField.valid(field); return true; }
+    if (canonicalTitle(field.value).trim()) { AdminField.valid(field); return true; }
     showLocale(primary);
     AdminField.invalid(field, text('TitleRequired', { language: SiteLanguage.names[primary] }));
     return false;
   }
-  async function save() {
-    const base = id && typeof saved?.updatedAt === 'string' ? new Date(saved.updatedAt) : null;
-    if (id && (!base || !Number.isFinite(base.getTime()) || base.toISOString() !== saved.updatedAt)) throw new Error(text('RecoveryBaseMissing'));
-    let confirmSlugChange = false; const payload = collect();
+  // Match validateJourneyDraft and the API's strict UTC token, not a JSON
+  // serialization: Postgres may return the hero's keys in a different order.
+  function canonicalTitle(title) { return title.replace(/\p{C}/gu, ''); }
+  function validRevision(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)) return false;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) && date.toISOString() === value;
+  }
+  function sameHero(actual, expected) {
+    if (!expected) return actual === null;
+    return actual && Object.keys(actual).length === Object.keys(expected).length
+      && actual.src === expected.src && actual.width === expected.width && actual.height === expected.height
+      && actual.alt === expected.alt && actual.format === expected.format
+      && (expected.focus ? actual.focus && Object.keys(actual.focus).length === 2
+        && actual.focus.x === expected.focus.x && actual.focus.y === expected.focus.y : actual.focus === undefined);
+  }
+  function matchesDraft(row, payload) {
+    return Array.isArray(row.members) && row.members.length === payload.members.length
+      && payload.members.every((key, index) => row.members[index] === key)
+      && ['de', 'en'].every(locale => {
+        const actual = row[locale], expected = payload[locale];
+        return actual && actual.omitted === expected.omitted && actual.title === canonicalTitle(expected.title)
+          && actual.slug === expected.slug && actual.intro === expected.intro && sameHero(actual.heroImage, expected.heroImage);
+      });
+  }
+  function validIdentity(row) {
+    return typeof row?.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.id)
+      && (!id || row.id === id) && validRevision(row.updatedAt);
+  }
+  async function write(path, method, body, stage) {
+    try {
+      return await request(path, { method, body: JSON.stringify(body) }, guard);
+    } catch (error) {
+      if (error.outcomeUnknown) throw new Error(text(stage + 'Unknown'));
+      throw new Error(text(stage + 'Refused') + ' ' + error.message);
+    }
+  }
+  function checkGeneration(generation) {
+    if (guard.snapshot() !== generation) throw new Error(text('Edited'));
+  }
+  async function save(payload, generation) {
+    if (id && !validIdentity(saved)) throw new Error(text('RecoveryBaseMissing'));
+    const baseUpdatedAt = saved?.updatedAt;
+    let confirmSlugChange = false;
     const changed = language.locales.filter(locale => saved?.[locale].slug && saved[locale].slug !== payload[locale].slug);
     if (changed.length) {
       const paths = changed.map(locale => location.origin + JourneysUI.path(language, locale, saved[locale].slug) + '\n' + location.origin + JourneysUI.path(language, locale, payload[locale].slug)).join('\n\n');
       // A changed URL is a loss (the old address stops working), so the confirmation is the destructive kind.
-      confirmSlugChange = await AdminConfirm.ask({ title: text('Rename'), body: text('RenameScope', { paths }), confirmLabel: text('Save'), danger: true }); if (!confirmSlugChange) return;
+      confirmSlugChange = await AdminConfirm.ask({ title: text('Rename'), body: text('RenameScope', { paths }), confirmLabel: text('Save'), danger: true });
+      if (!confirmSlugChange) return null;
+      checkGeneration(generation);
     }
-    const generation = guard.snapshot();
-    const result = await request(id ? '/' + id : '', { method: id ? 'PUT' : 'POST', body: JSON.stringify({ ...payload, ...(id ? { baseUpdatedAt: saved.updatedAt, confirmSlugChange } : {}) }) }, guard);
-    saved = result; draft = payload; id = result.id; history.replaceState(null, '', '/admin/journey-editor.html?id=' + encodeURIComponent(id)); guard.setResource('journey:' + id); guard.markClean(generation); syncActions(); showHeading(); $('journeyStatus').textContent = text('Saved');
-    for (const locale of ['de', 'en']) automatic[locale] = !saved[locale].slug;
+    const result = id
+      ? await write('/' + id, 'PUT', { ...payload, baseUpdatedAt, confirmSlugChange }, 'Save')
+      : await write('', 'POST', payload, 'Save');
+    if (!validIdentity(result) || (id && result.updatedAt <= baseUpdatedAt) || !matchesDraft(result, payload)
+      || result.status !== (saved?.status ?? 'draft')
+      || ['de', 'en'].some(locale => result[locale].publishedAt !== (saved?.[locale].publishedAt ?? null))) {
+      throw new Error(text('SaveUnknown'));
+    }
+    // An acknowledged create belongs to this form even if newer edits arrived.
+    // Move recovery and advance its base, but never replace or clean those edits.
+    saved = result;
+    if (!id) {
+      id = result.id;
+      history.replaceState(null, '', '/admin/journey-editor.html?id=' + encodeURIComponent(id));
+      guard.setResource('journey:' + id);
+      showHeading();
+    }
+    syncActions();
+    checkGeneration(generation);
+    draft = workingCopy(saved);
+    for (const locale of language.locales) {
+      controls[locale].title.value = draft[locale].title;
+      automatic[locale] = !draft[locale].slug;
+    }
+    guard.markClean(generation);
+    $('journeyStatus').textContent = text('Saved');
+    return saved;
   }
   const editorCopy = EditorCopy[document.documentElement?.lang === 'de' ? 'de' : 'en'];
   const publishDialog = $('publishDialog');
@@ -179,38 +245,54 @@
   let publishOpening = null;
 
   function syncPublishDialog(opening) {
+    const payload = collect();
     const incomplete = [];
     for (const row of opening.rows) {
-      const selected = row.input ? row.input.checked : true;
-      const hasTitle = !!controls[row.locale]?.title.value.trim();
-      row.state.className = 'publish-lang__state';
-      if (row.fix) { row.fix.remove(); row.fix = null; }
-      if (!selected) {
-        row.state.textContent = editorCopy.publishDialogPrivate;
-      } else if (hasTitle) {
-        row.state.textContent = editorCopy.publishDialogReady;
-      } else {
-        const fieldName = text('Name', { code: row.locale.toUpperCase() });
-        incomplete.push(row.name);
-        row.state.textContent = editorCopy.publishDialogMissing.replace('{fields}', () => fieldName);
-        row.fix = document.createElement('button');
-        row.fix.type = 'button';
-        row.fix.className = 'publish-lang__fix';
-        row.fix.textContent = editorCopy.publishDialogFix.replace('{field}', () => fieldName);
-        row.fix.setAttribute('aria-label', editorCopy.publishDialogFixName.replace('{field}', () => fieldName).replace('{language}', () => row.name));
-        row.fix.addEventListener('click', () => {
+      const locale = row.locale, fields = controls[locale], value = payload[locale];
+      if (row.forced && row.input) row.input.checked = true;
+      value.omitted = !row.forced && !row.input.checked;
+      const missing = [];
+      if (!value.omitted) {
+        const code = locale.toUpperCase();
+        if (!canonicalTitle(value.title).trim()) missing.push([text('Name', { code }), fields.title]);
+        if (!value.slug.trim()) missing.push([text('Slug', { code }), fields.slug]);
+        if (!value.intro.trim()) missing.push([text('Intro', { code }), fields.intro]);
+        if (!value.heroImage?.src) missing.push([text('Hero', { code }), fields.choose]);
+        // The description control is only available after choosing a photo.
+        if (!value.heroImage?.alt.trim()) missing.push([text('Alt'), value.heroImage && fields.alt]);
+      }
+      row.item.classList.toggle('is-excluded', value.omitted);
+      row.item.classList.toggle('is-incomplete', missing.length > 0);
+      row.fixes.replaceChildren();
+      if (!missing.length) {
+        row.state.textContent = value.omitted ? editorCopy.publishDialogPrivate : text('FieldsComplete');
+        continue;
+      }
+      incomplete.push(row.name);
+      row.state.textContent = editorCopy.publishDialogMissing.replace('{fields}', () => missing.map(([name]) => name).join(', '));
+      for (const [name, target] of missing) {
+        if (!target) continue;
+        const fix = el('button', name, 'publish-lang__fix');
+        fix.type = 'button';
+        fix.setAttribute('aria-label', editorCopy.publishDialogFixName.replace('{field}', () => name).replace('{language}', () => row.name));
+        fix.addEventListener('click', () => {
           if (publishOpening !== opening) return;
           cancelPublishDialog();
-          showLocale(row.locale);
-          controls[row.locale].title.focus();
+          showLocale(locale);
+          target.focus();
+          target.scrollIntoView({ block: 'center' });
         });
-        row.item.append(row.fix);
+        row.fixes.append(fix);
       }
     }
-    publishDialogStatus.textContent = incomplete.length
-      ? editorCopy.publishDialogBlocked.replace('{languages}', () => incomplete.join(', '))
-      : '';
-    publishDialogConfirm.disabled = incomplete.length > 0;
+    const missingStories = !payload.members.length;
+    $('publishDialogStory').hidden = !missingStories;
+    publishDialogStatus.textContent = [
+      incomplete.length ? text('Incomplete', { languages: incomplete.join(', ') }) : '',
+      missingStories ? text('NoMembers') : '',
+    ].filter(Boolean).join(' ');
+    publishDialogConfirm.disabled = missingStories || incomplete.length > 0;
+    return publishDialogConfirm.disabled ? null : payload;
   }
 
   function cancelPublishDialog() {
@@ -225,7 +307,8 @@
     const choice = language.locales.length > 1;
     opening.rows = language.locales.map((locale) => {
       const forced = locale === language.primary || !!saved?.[locale]?.publishedAt;
-      const row = { locale, name: SiteLanguage.names[locale], forced, input: null, fix: null,
+      const row = { locale, name: locale === 'de' ? editorCopy.languageGerman : editorCopy.languageEnglish,
+        forced, input: null, fixes: el('div', undefined, 'journey-fixes'),
         item: document.createElement('li'), state: el('p', '', 'publish-lang__state') };
       row.item.className = 'publish-lang';
       row.state.id = 'publishDialogState-' + locale;
@@ -238,7 +321,7 @@
         row.input.disabled = forced;
         const note = el('p', locale === language.primary
           ? editorCopy.publishDialogPrimary
-          : SiteLanguage.text(forced ? 'CoverageLocked' : 'CoverageHelp'), 'help publish-lang__note');
+          : forced ? text('CoverageLocked') : editorCopy.languageCoverageHelp, 'help publish-lang__note');
         note.id = 'publishDialogNote-' + locale;
         row.input.setAttribute('aria-describedby', note.id + ' ' + row.state.id);
         row.input.addEventListener('change', () => { if (publishOpening === opening) syncPublishDialog(opening); });
@@ -249,7 +332,7 @@
       }
       const slug = controls[locale]?.slug.value.trim();
       if (slug) row.item.append(el('p', location.origin + JourneysUI.path(language, locale, slug), 'publish-lang__url'));
-      row.item.append(row.state);
+      row.item.append(row.state, row.fixes);
       return row;
     });
     publishDialog.querySelector('.publish-languages__list').replaceChildren(...opening.rows.map((row) => row.item));
@@ -264,29 +347,44 @@
   $('publishDialogCancel').addEventListener('click', () => cancelPublishDialog());
   publishDialog.addEventListener('cancel', (event) => { event.preventDefault(); cancelPublishDialog(); });
   publishDialog.addEventListener('close', () => { if (!publishDialog.open) cancelPublishDialog(); });
+  $('publishDialogStory').addEventListener('click', () => {
+    if (!publishOpening) return;
+    cancelPublishDialog();
+    const target = storySelect?.trigger || $('journeyStory');
+    target.focus();
+    target.scrollIntoView({ block: 'center' });
+  });
   publishDialogConfirm.addEventListener('click', () => {
     const opening = publishOpening;
-    if (!opening || !publishDialog.open) return;
+    if (!opening || !publishDialog.open || !session?.isAdmin || busy) return;
+    const payload = syncPublishDialog(opening);
+    if (!payload) return;
     for (const row of opening.rows) {
-      const omitted = row.input ? !row.input.checked : false;
+      const omitted = payload[row.locale].omitted;
       if (draft[row.locale].omitted !== omitted) {
         draft[row.locale].omitted = omitted;
         dirty();
       }
     }
     syncTabStates();
+    const generation = guard.snapshot();
     cancelPublishDialog();
-    void operate(() => publishNow());
+    void operate(() => publishNow(payload, generation));
   });
 
-  async function publishNow() {
-    if (!id || guard.isDirty()) {
-      await save();
-      if (!id) return;
+  async function publishNow(payload, generation) {
+    checkGeneration(generation);
+    if (id && !validIdentity(saved)) throw new Error(text('RecoveryBaseMissing'));
+    const needsSave = !id || guard.isDirty() || !matchesDraft(saved, payload);
+    const acknowledged = needsSave ? await save(payload, generation) : saved;
+    if (!acknowledged) return;
+    checkGeneration(generation);
+    const baseUpdatedAt = acknowledged.updatedAt, title = acknowledged[language.primary].title;
+    const stage = needsSave ? 'SavedPublish' : 'Publish';
+    const result = await write('/' + acknowledged.id + '/publish', 'POST', { baseUpdatedAt }, stage);
+    if (!validIdentity(result?.saved) || result.saved.status !== 'published' || !matchesDraft(result.saved, payload)) {
+      throw new Error(text(stage + 'Unknown'));
     }
-    const generation = guard.snapshot(), baseUpdatedAt = saved.updatedAt;
-    const title = saved[language.primary].title || text('New');
-    const result = await request('/' + id + '/publish', { method: 'POST', body: JSON.stringify({ baseUpdatedAt: saved.updatedAt }) }, guard);
     saved = result.saved;
     if (guard.snapshot() === generation) {
       draft = workingCopy(saved);
@@ -338,9 +436,11 @@
     }
   }
   $('journeyForm').addEventListener('input', () => { dirty(); syncTabStates(); }); $('journeyForm').addEventListener('change', () => { dirty(); syncTabStates(); });
-  $('journeyForm').addEventListener('submit', event => { event.preventDefault(); if (busy || !draft || !requireTitle()) return; void operate(save); });
+  $('journeyForm').addEventListener('submit', event => { event.preventDefault(); if (busy || !draft || !requireTitle()) return; void operate(() => save(collect(), guard.snapshot())); });
   $('journeyPublish').addEventListener('click', () => openPublishDialog());
-  for (const action of ['Unpublish', 'Delete']) $('journey' + action).addEventListener('click', () => operate(() => lifecycle(action)));
+  for (const action of ['Unpublish', 'Delete']) $('journey' + action).addEventListener('click', () => {
+    if (session?.isAdmin && id) void operate(() => lifecycle(action));
+  });
   $('journeyAdd').addEventListener('click', () => { const key = $('journeyStory').value; if (!key || draft.members.includes(key) || draft.members.length >= 50) return; draft.members.push(key); renderMembers(key, 'Remove'); dirty(); });
   (async () => {
     JourneysUI.localize(document); showHeading();

@@ -57,6 +57,7 @@
         'status-pill ' + (journey.status === 'published' ? 'published' : 'draft')));
       if (journey.hasUnpublishedChanges) state.append(el('span', text('Changes'), 'muted'));
       if (journey.status === 'published') for (const locale of language.locales) {
+        // `live` is CMS eligibility for a build, not evidence about the served release.
         if (!journey.live[locale]) description.append(el('p', text('Dormant', { locale: locale.toUpperCase() }), 'muted'));
       }
       const edit = el('a', text('Edit'), 'action-link');
