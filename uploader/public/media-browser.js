@@ -145,20 +145,11 @@
   });
   // Other mutations have no item projection, so observe after they settle.
   // Background projection reads use PublicationRefresh.json, never this wrapped client.
-  ['remove', 'move', 'retry', 'rescan', 'renameFolder', 'deleteFolder', 'createFolder'].forEach(function (method) {
+  ['move', 'retry', 'rescan', 'renameFolder', 'deleteFolder', 'createFolder'].forEach(function (method) {
     var mutate = client[method];
     client[method] = async function () {
-      var version = detailRefresh.beginAction();
+      detailRefresh.beginAction();
       try { return await mutate.apply(client, arguments); }
-      catch (error) {
-        if (method === 'remove' && error.status === 409 && (error.usedIn || error.usageUnavailable)
-          && arguments[0] === state.detailKey) {
-          detailRefresh.accept(Object.assign({}, state.detailObservation, {
-            usedIn: error.usedIn || [], usageUnavailable: error.usageUnavailable,
-          }), version);
-        }
-        throw error;
-      }
       finally { detailRefresh.endAction(); }
     };
   });
@@ -1653,16 +1644,28 @@
     });
     if (!ok) return;
     var index = state.items.findIndex(function (photo) { return photo.key === item.key; });
+    var version = detailRefresh.beginAction();
     try {
       await client.remove(item.key);
-      state.detailKey = null;
-      state.detailDirty = false;
-      await reload('Photo deleted.');
+      // Retire the deleted resource before endAction can schedule a versions read.
+      // A different photo selected while DELETE was pending still needs its refresh.
+      if (state.detailKey === item.key) {
+        state.detailKey = null;
+        state.detailDirty = false;
+      }
     } catch (e) {
-      if (e.status === 409 && (e.usedIn || e.usageUnavailable)) say(copy.mediaDeleteRefused);
-      else fail(e);
+      if (e.status === 409 && (e.usedIn || e.usageUnavailable)) {
+        if (item.key === state.detailKey) {
+          detailRefresh.accept(Object.assign({}, state.detailObservation, {
+            usedIn: e.usedIn || [], usageUnavailable: e.usageUnavailable,
+          }), version);
+        }
+        say(copy.mediaDeleteRefused);
+      } else fail(e);
       return;
-    }
+    } finally { detailRefresh.endAction(); }
+    await reload('Photo deleted.', !!state.detailKey);
+    if (state.detailKey) return;
     // The tile is gone and the panel with it: land on the photo that took its
     // place, else the one before it, else the upload action of the empty state.
     var cells = $('grid').querySelectorAll('.media-cell');

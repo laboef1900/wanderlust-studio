@@ -2974,6 +2974,47 @@ describe('media-browser focus after actions', () => {
     await page.flush();
   }
 
+  it('never refreshes a deleted photo while waiting for the replacement list', async () => {
+    const page = loadPage();
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.itemReads.length = 0;
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.deletions).toEqual(['a']);
+    expect(page.itemReads).toEqual([]);
+    page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
+    await page.flush();
+    expect(page.itemReads).toEqual([]);
+    expect(page.activeElement()?.dataset.key).toBe('b');
+  });
+
+  it('refreshes a different photo selected during DELETE without stealing its edits or focus', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? pending.promise : undefined });
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.itemReads.length = 0;
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    tiles(page)[1]!.click();
+    page.el('dTitle').focus();
+    page.el('dTitle').value = 'New title';
+    page.el('detail').dispatch('input');
+    pending.resolve({ status: 200, ok: true, json: async () => ({}) });
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
+    await page.flush();
+    expect(page.itemReads).toEqual(['/media/items/b?versions=1']);
+    expect(page.el('detail').dataset.key).toBe('b');
+    expect(page.el('dTitle').value).toBe('New title');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
   it('lands on the next tile after a delete, then the previous one, then the empty state\'s upload action', async () => {
     const page = loadPage();
     await open(page, [item('a'), item('b'), item('c')]);
