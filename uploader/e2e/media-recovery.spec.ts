@@ -184,6 +184,8 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
 
     await page.goto(studio.base + '/admin/about.html');
     const choose = page.getByRole('region', { name: 'Portrait' }).getByRole('button', { name: 'Choose from library' });
+    // Portrait is visible while its independent identity read still locks the button.
+    await expect(choose).toBeEnabled();
     await choose.press('Enter');
     const picker = page.getByRole('dialog', { name: 'Choose a photo' });
     const folders = picker.getByRole('navigation', { name: 'Folders' });
