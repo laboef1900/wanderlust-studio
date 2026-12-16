@@ -379,13 +379,22 @@ describe('memoryPostStore', () => {
   it('remove deletes the pair and frees its slugs for reuse', async () => {
     const s = memoryPostStore();
     const c = await s.upsertDraft(pair());
-    await s.remove(c.translationKey);
+    await s.publish(c.translationKey, await publishTokens(s, c.translationKey));
+    await expect(s.remove(c.translationKey)).resolves.toEqual({ wasPublished: true });
     expect(await s.get(c.translationKey)).toBeNull();
     expect(await s.list()).toHaveLength(0);
     // the slug-squatting fix: a fresh draft may take the freed slugs
     const reused = await s.upsertDraft(pair());
     expect(reused.de.slug).toBe('bukarest');
     expect(reused.translationKey).not.toBe(c.translationKey);
+  });
+
+  it('does not count a retained snapshot after unpublishing as a public deletion', async () => {
+    const s = memoryPostStore();
+    const { translationKey } = await s.upsertDraft(pair());
+    await s.publish(translationKey, await publishTokens(s, translationKey));
+    await s.unpublish(translationKey);
+    await expect(s.remove(translationKey)).resolves.toEqual({ wasPublished: false });
   });
 
   it('remove and unpublish reject an unknown key with PostError', async () => {

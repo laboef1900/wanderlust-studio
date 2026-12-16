@@ -559,6 +559,9 @@ Identity lives in Postgres with content; operational settings remain in `setting
   PostgreSQL snapshot under the exclusive lock; child loaders import it before reading.
   Malformed snapshots fail closed, preserving the live release. Builder-set internal env
   values override inherited ones. The exporter is bounded by the build deadline and released.
+  Only its read-only transaction extends the idle limit to the internal build deadline
+  plus 30 seconds. Neither the deadline nor the margin is request-controlled. Losing
+  the exporter before promotion cancels the build; ordinary pool limits remain in force.
 - Fresh databases seed neutral; evidence of a pre-existing user/post seeds legacy once.
   Neither seed sets `saved_at`; a later boot never overwrites a saved or neutral identity.
 - Restore treats a dump as untrusted. v11 requires both tables, valid singleton metadata,
