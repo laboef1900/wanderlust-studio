@@ -1,6 +1,6 @@
 /* The editor's one link dialog: a free address plus the site's live internal
  * pages. Markdown-mode analysis is server-owned so the browser never guesses
- * CommonMark; the server returns either a link's byte ranges or a safe label. */
+ * CommonMark; the server returns either a link's UTF-16 ranges or a safe label. */
 window.InternalLinkDialog = (function () {
   'use strict';
 
@@ -57,6 +57,7 @@ window.InternalLinkDialog = (function () {
     let dialog = null;
     let validator = () => '';
     let acceptCurrent = () => true;
+    let active = null;
 
     function load(locale) {
       if (catalogs.has(locale)) return Promise.resolve(catalogs.get(locale));
@@ -200,7 +201,19 @@ window.InternalLinkDialog = (function () {
       return value && !isEscapedDestination(escapeDestination(value)) ? copy.richLinkInvalid : '';
     }
 
-    function open(details) {
+    // Reserve the shared dialog from analysis through close-event settlement.
+    async function open(details) {
+      if (active) return null;
+      active = Symbol();
+      try {
+        return await show(details);
+      } finally {
+        active = null;
+      }
+    }
+
+    function show(details) {
+      const invocation = active;
       const current = details.current || '';
       const locale = details.locale;
       const extraValidate = details.extraValidate;
@@ -241,11 +254,11 @@ window.InternalLinkDialog = (function () {
       ok.addEventListener('click', onOk);
 
       load(locale).then((catalog) => {
-        if (!element.open) return;
+        if (active !== invocation || !element.open) return;
         select.disabled = false;
         populate(element, catalog, current);
       }).catch(() => {
-        if (!element.open) return;
+        if (active !== invocation || !element.open) return;
         status.textContent = copy.linkTargetsFailed;
       });
 
@@ -265,44 +278,57 @@ window.InternalLinkDialog = (function () {
       });
     }
 
-    function markdown(cm, locale, notice) {
+    async function markdown(cm, locale, notice) {
+      if (active) return;
       const ranges = typeof cm.listSelections === 'function' ? cm.listSelections() : [];
-      if (!Array.isArray(ranges) || ranges.length !== 1) { notice?.(copy.linkSelectText); return Promise.resolve(); }
+      if (!Array.isArray(ranges) || ranges.length !== 1) { notice?.(copy.linkSelectText); return; }
       const documentText = cm.getValue();
       const anchor = cm.indexFromPos(ranges[0].anchor);
       const head = cm.indexFromPos(ranges[0].head);
       const from = Math.min(anchor, head);
       const to = Math.max(anchor, head);
-      if (from === to) { notice?.(copy.linkSelectText); return Promise.resolve(); }
-      return analyze(documentText, from, to).then(async (result) => {
-        if (!result || typeof result.kind !== 'string') { notice?.(copy.linkEditInSource); return; }
-        if (result.kind === 'link') {
-          const link = result.link;
-          if (!link) { notice?.(copy.linkEditInSource); return; }
-          const value = await open({ current: link.url, locale, extraValidate: escapedDestinationError });
-          if (value === null || value === link.url) return;
-          const destination = value === '' ? '' : escapeDestination(value);
-          if (value !== '' && (refusal(value) || !isEscapedDestination(destination))) { notice?.(copy.linkEditInSource); return; }
-          if (value === '') {
-            if (!link.removalSafe) { notice?.(copy.linkEditInSource); return; }
-            cm.replaceRange(documentText.slice(link.labelStart, link.labelEnd),
-              cm.posFromIndex(link.start), cm.posFromIndex(link.end));
-            return;
-          }
-          cm.replaceRange(destination, cm.posFromIndex(link.destinationStart), cm.posFromIndex(link.destinationEnd));
+      if (from === to) { notice?.(copy.linkSelectText); return; }
+
+      const doc = cm.getDoc();
+      let changed = false;
+      const invalidate = () => { changed = true; };
+      const stale = () => changed || cm.getDoc() !== doc || cm.getValue() !== documentText;
+      active = Symbol();
+      cm.on('change', invalidate);
+      cm.on('swapDoc', invalidate);
+      try {
+        const result = await analyze(documentText, from, to);
+        if (stale()) { notice?.(copy.linkChanged); return; }
+        const link = result?.kind === 'link' ? result.link : null;
+        if (!link && !(result?.kind === 'text' && typeof result.label === 'string')) {
+          notice?.(copy.linkEditInSource);
           return;
         }
-        if (result.kind === 'text' && typeof result.label === 'string') {
-          const value = await open({ current: '', locale, extraValidate: escapedDestinationError });
-          if (!value) return;
-          const destination = escapeDestination(value);
-          if (refusal(value) || !isEscapedDestination(destination)) { notice?.(copy.linkEditInSource); return; }
+        const current = link ? link.url : '';
+        const value = await show({ current, locale, extraValidate: escapedDestinationError });
+        if (value === null || value === current) return;
+        const destination = escapeDestination(value);
+        if (value ? refusal(value) || !isEscapedDestination(destination) : !link.removalSafe) {
+          notice?.(copy.linkEditInSource);
+          return;
+        }
+        if (stale()) { notice?.(copy.linkChanged); return; }
+        if (!link) {
           cm.replaceRange('[' + result.label + '](' + destination + ')',
             cm.posFromIndex(from), cm.posFromIndex(to));
-          return;
+        } else if (!value) {
+          cm.replaceRange(documentText.slice(link.labelStart, link.labelEnd),
+            cm.posFromIndex(link.start), cm.posFromIndex(link.end));
+        } else {
+          cm.replaceRange(destination, cm.posFromIndex(link.destinationStart), cm.posFromIndex(link.destinationEnd));
         }
+      } catch {
         notice?.(copy.linkEditInSource);
-      }).catch(() => { notice?.(copy.linkEditInSource); });
+      } finally {
+        cm.off('change', invalidate);
+        cm.off('swapDoc', invalidate);
+        active = null;
+      }
     }
 
     function wireMarkdown(cm, locale, notice) {
