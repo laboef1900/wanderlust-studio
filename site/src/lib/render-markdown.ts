@@ -52,11 +52,32 @@ export async function renderMarkdown(markdown: string): Promise<string> {
   return code;
 }
 
-/** Astro replaces relative Markdown image sources with private markers that
- * sanitization drops. Use the renderer's own paths, never author-supplied
- * marker attributes, when accounting for these saved references. */
-export async function renderMarkdownForUsage(markdown: string): Promise<{ code: string; localImagePaths: string[] }> {
-  const renderer = await getRenderer();
+/** Astro removes the src of local Markdown images in favour of a private
+ * marker. Its localImagePaths have already passed through decodeURI: both
+ * `a%2Fb` and `a%252Fb` become `a%2Fb`. Observe the original destinations in
+ * the same parse, using the metadata only for membership, never for resolution.
+ * A definition can also contain a pasted absolute URL even when unused. */
+export async function renderMarkdownForUsage(markdown: string) {
+  const images = new Set<string>();
+  const literals: string[] = [];
+  const options = MARKDOWN_OPTIONS.processor.options;
+  // Scope the read-only observer to this document. Astro shares the Shiki
+  // highlighter by theme; the build and preview processors are untouched.
+  const renderer = await satteri({
+    ...options,
+    mdastPlugins: [...options.mdastPlugins, {
+      name: 'saved-media-destinations',
+      image({ url }) { images.add(url); },
+      definition({ url }) { if (/^https?:\/\//i.test(url)) literals.push(url); },
+    }],
+  }).createRenderer(MARKDOWN_OPTIONS);
   const { code, metadata } = await renderer.render(markdown);
-  return { code, localImagePaths: metadata.localImagePaths };
+  const localImagePaths: string[] = [];
+  if (metadata.localImagePaths.length) {
+    const local = new Set(metadata.localImagePaths);
+    for (const url of images) {
+      if (local.has(decodeURI(url))) localImagePaths.push(url);
+    }
+  }
+  return { code, localImagePaths, literals };
 }

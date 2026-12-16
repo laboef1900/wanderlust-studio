@@ -1621,7 +1621,7 @@ describe('media library', () => {
         await observe(b, cookie, y.storedKey, [story]);
         const busy = await b.app.inject({ method: 'DELETE', url: `/media/items/${x.storedKey}`, cookies: cookie });
         expect(busy.statusCode).toBe(409);
-        expect(busy.json()).toEqual({ error: expect.stringMatching(/retry after the build/) });
+        expect(busy.json()).toEqual({ code: 'build_busy', error: expect.stringMatching(/retry after the build/) });
         finish.resolve();
         expect((await publishing).json()).toMatchObject({ published: true, build: { ok: false } });
         expect((await b.app.inject({ url: '/' })).body).toContain(`${x.src}-640.webp`);
@@ -1751,7 +1751,8 @@ describe('media library', () => {
         await language.update({ primary: 'de', locales: ['de'] });
         await save({ de: next });
         expect(identityStore.get().identity.aboutPortrait).toEqual({ de: next, en: first });
-        await refuse(b, cookie, x.key, [portrait('en'), live]);
+        expect(await refuse(b, cookie, x.key, [portrait('en'), live]))
+          .toMatch(/language is disabled.*enable it first.*About editor.*Save portrait/);
         await refuse(b, cookie, y.key, [portrait('de')]);
         await language.update({ primary: 'de', locales: ['de', 'en'] });
         await save({});
@@ -1859,6 +1860,37 @@ describe('media library', () => {
         const story = { kind: 'post', key: translationKey, title: 'Mediennutzer', working: true, published: false } as const;
         for (const key of ['download', 'lake', 'gallery']) await refuse(b, cookie, key, [story]);
         for (const key of ['nested', 'query', 'double']) await removeUnused(b, cookie, key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects direct saved downloads and local images, then deletes after only unrelated destinations remain', async () => {
+      const current = 'https://img.example';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        const keys = ['lake', 'en/story/lake', 'en/story/full', 'album/ref', 'pasted'];
+        for (const key of keys) await seed(media, key);
+        const input = draftUsing(`${current}/other`);
+        input.en.slug = 'story';
+        input.en.bodyMarkdown = [
+          `<a href="${current}/lake-640.webp&#63;download">Full</a>`,
+          '![x](%6Cake-640.webp)', '[relative](%66ull-640%2Eavif#here)',
+          '[original][photo]', '[photo]:../../album/%72ef-640.webp',
+          `Pasted base: ${current}/pasted`,
+        ].join('\n\n');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        for (const key of keys) await refuse(b, cookie, key, [story]);
+
+        saved.en.bodyMarkdown = [
+          `[external](//foreign.example/redirect?to=${current}/lake-640.webp)`,
+          '![x](%256Cake-640.webp)', '[navigation](full)',
+          '[external][photo]', `[photo]://foreign.example/#${current}/album/ref-640.webp`,
+          `<a href="//foreign.example/path/${current}/pasted">External</a>`,
+        ].join('\n\n');
+        await b.posts.upsertDraft(saved);
+        for (const key of keys) await removeUnused(b, cookie, key);
       } finally { await b.app.close(); }
     });
 

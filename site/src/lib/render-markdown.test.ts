@@ -91,6 +91,13 @@ describe('renderMarkdown', () => {
     expect(code).toBe(await renderMarkdown(body));
   });
 
+  it('preserves the undecoded local destinations that collapse to the same Astro metadata path', async () => {
+    const body = '![single](dir%2Fphoto-640.webp) ![double](dir%252Fphoto-640.webp) ![name](%256Cake-640.webp)';
+    const { code, localImagePaths } = await renderMarkdownForUsage(body);
+    expect(localImagePaths).toEqual(['dir%2Fphoto-640.webp', 'dir%252Fphoto-640.webp', '%256Cake-640.webp']);
+    expect(code).toBe(await renderMarkdown(body));
+  });
+
   it('renders bold and smart punctuation like the build does', async () => {
     const html = await renderMarkdown('**bold** -- "quote"');
     expect(html).toContain('<strong>bold</strong>');

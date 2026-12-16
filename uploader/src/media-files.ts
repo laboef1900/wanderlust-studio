@@ -2,12 +2,14 @@ import { lstat, readdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import sharp from 'sharp';
 import { retargetImageOrigin } from '../../site/src/lib/images.js';
+import { visitPastedUrls } from '../../site/src/lib/rendered-media.js';
 import type { IdentityPortraitMap } from '../../site/src/lib/site-identity.js';
-import { savedImageResolver, type BodyUsage } from './media-body-usage.js';
+import type { BodyUsage } from './media-body-usage.js';
 import { hostedImageKey } from './hosted-image-key.js';
 import { assertSafeKey } from './storage.js';
 import type { PostUsageRow } from './posts.js';
 import type { PageContent, PagePair } from './pages.js';
+import { bodyImageKey } from './publish-gate.js';
 import { assertWorkWritable, type WorkCancellationOptions } from './work-cancellation.js';
 import type { StoredJourney } from './journeys.js';
 import type { ImageFormat } from './variants.js';
@@ -47,6 +49,32 @@ export interface ImageUsageOptions {
   aboutPortrait?: IdentityPortraitMap;
   releaseKeys?: ReadonlySet<string>;
   bodyKeys?: BodyUsage;
+}
+
+/** Resolve at the origin so the whole path, including the mount, is decoded
+ * once. #334 accepts bases for images; links require an actual variant unless
+ * they are explicit absolute URLs covered by the saved literal contract. */
+export function savedImageResolver(imageBase: string) {
+  const base = new URL(imageBase);
+  const mount = decodeURIComponent(base.pathname).replace(/\/+$/, '');
+  const prefix = mount ? `${mount.slice(1)}/` : '';
+  return (src: string, documentUrl = base.origin, kind: 'image' | 'link' = 'image'): string | null => {
+    let path: string | null;
+    if (kind === 'link' && !/^https?:\/\//i.test(src)) {
+      const url = URL.parse(src, documentUrl);
+      if (!url || url.origin !== base.origin || url.protocol !== base.protocol) return null;
+      try { path = decodeURIComponent(url.pathname.slice(1)); } catch { return null; }
+      const variant = VARIANT_FILE_RE.exec(path);
+      if (!variant) return null;
+      path = path.slice(0, variant.index);
+    } else {
+      path = bodyImageKey(src, base.origin, documentUrl);
+    }
+    if (path === null || !path.startsWith(prefix)) return null;
+    const key = path.slice(prefix.length);
+    try { assertSafeKey(key); } catch { return null; }
+    return key;
+  };
 }
 
 /** Single-item observations and deletion use the very same index as the list. */
@@ -112,13 +140,14 @@ export function imageUsageBatch(
       add(registered(row.titleImage?.src), working, published);
     }
     for (const src of Object.keys(row.images)) add(registered(src), working, published);
-    // Markdown definitions allow `[label]:https://…` without a space. Consume
-    // whole URL tokens, including embedded URLs in foreign paths and queries.
-    for (const [url] of row.bodyMarkdown.matchAll(/(?:(?<![\w+./:-])|(?<=\]:))https?:\/\/[^\s<>"'`()|]+/gi)) {
-      add(resolveImage(url.replace(/[.!;:,\]]$/, '')), working, published);
-    }
     const keys = options?.bodyKeys?.get(row);
-    if (keys) for (const photo of keys) add(photo, working, published);
+    if (keys) {
+      for (const photo of keys) add(photo, working, published);
+    } else {
+      // Plain prose needs no render. Also retain literal evidence if the
+      // independent body preparation was unavailable (deletion fails closed).
+      visitPastedUrls(row.bodyMarkdown, url => add(resolveImage(url), working, published));
+    }
   }
 
   for (const [key, rows] of Map.groupBy(posts, row => row.translationKey)) {

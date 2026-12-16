@@ -36,16 +36,44 @@ function visitImageAttributes(properties: Properties, accept: (url: string) => v
   if (typeof properties.srcSet === 'string') visitSrcset(properties.srcSet, accept);
 }
 
+/** The saved-content contract also protects pasted absolute URLs. Consume
+ * a complete network URL (including //host, query and fragment) before looking
+ * for another; a redirect target is not a second paste. */
+export function visitPastedUrls(text: string, accept: (url: string) => void): void {
+  for (const match of text.matchAll(/(?:https?:)?\/\/[^\s<>]+/gi)) {
+    const url = match[0];
+    if (url.startsWith('//')) continue;
+    const before = text[match.index - 1];
+    if (before && !/[\s([<>"'`|]/.test(before) && !text.startsWith(']:', match.index - 2)) continue;
+    // Prose and gallery lines can wrap a paste or append a caption. Never
+    // resume the search inside that token, even after punctuation.
+    const end = url.search(/[)"'`|]/);
+    accept((end < 0 ? url : url.slice(0, end)).replace(/[.!;:,\]]$/, ''));
+  }
+}
+
+export interface SavedBodySources {
+  images: string[];
+  links: string[];
+}
+
 /** Saved content protects actual sanitized elements, even inside a gallery
  * that cannot resolve and therefore keeps its original pre/code subtree.
- * Escaped examples and gallery lines are text, not image elements. */
-export function savedBodyImageSources(html: string): string[] {
-  const sources: string[] = [];
-  const collect = (src: string) => { if (src) sources.push(src); };
-  visit(sanitizedBodyTree(html), 'element', ({ tagName, properties }) => {
-    if (tagName === 'img' || tagName === 'source') visitImageAttributes(properties, collect);
+ * Keep destinations separate from text: never scan inside an attribute for
+ * another URL, or mistake a navigation slug for an image base. */
+export function savedBodySources(html: string): SavedBodySources {
+  const images: string[] = [];
+  const links: string[] = [];
+  const image = (src: string) => { if (src) images.push(src); };
+  const link = (href: string) => { if (href) links.push(href); };
+  visit(sanitizedBodyTree(html), node => {
+    if (node.type === 'text') visitPastedUrls(node.value, link);
+    if (node.type !== 'element') return;
+    const { tagName, properties } = node;
+    if (tagName === 'img' || tagName === 'source') visitImageAttributes(properties, image);
+    if (tagName === 'a' && typeof properties.href === 'string') link(properties.href);
   });
-  return sources;
+  return { images, links };
 }
 
 /** Inspect completed pages, not the sanitized body subset: the surrounding

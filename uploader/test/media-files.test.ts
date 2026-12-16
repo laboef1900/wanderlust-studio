@@ -245,7 +245,7 @@ describe('saved body image aliases before promotion', () => {
     ].join('\n\n'))];
     rows[0]!.heroImage.src = 'https://old.example/%6Dedia/hero';
     const bodyKeys = await prepareBodyUsage(rows, [], base, language);
-    expect(bodyKeys.get(rows[0]!)).toEqual(new Set(['lake']));
+    expect(bodyKeys.get(rows[0]!)).toEqual(new Set(['lake', 'file']));
     const options = { imageBase: base, bodyKeys };
     const uses = ['lake', 'file', 'hero'];
     const urls = [...uses, 'other', 'double', 'key', 'foreign', 'wrong/key'].map(key => `${base}/${key}`);
@@ -254,6 +254,73 @@ describe('saved body image aliases before promotion', () => {
       const refs = uses.includes(url.slice(base.length + 1)) ? [expected] : [];
       expect(batch.get(url), url).toEqual(refs);
       expect(imageUsage(url, rows, [], [], options), url).toEqual(refs);
+    }
+  });
+
+  it('resolves sanitized downloads, compact references and pasted bases, not navigation or embedded URLs', async () => {
+    const rows = [row([
+      `<a href="${imageBase}/lake-640.webp&#63;download">Full</a>`,
+      '<a HREF="&#47;root-640.jpeg&#35;part">Download</a>',
+      '[relative](%6Cocal-640%2Ewebp?download#top)',
+      '[compact][photo]', '[photo]:../%70hoto-1280.avif',
+      '[network](//img.example/net-640.jpeg)', '[escaped](/esc\\-640.webp)',
+      `Pasted: ${imageBase}/base.`, `[full](${imageBase}/absolute)`,
+      '[next](next)', '[root slug](/place)', '[network slug](//img.example/visit)',
+      '[not a variant](%256Dissed-640.webp)', '[other](//img.example.bad/other-640.webp)',
+      `[external](//foreign.example/redirect?to=${imageBase}/query-640.webp)`,
+      '[foreign][link]', `[link]://foreign.example/path/${imageBase}/nested-640.webp`,
+      `<a href="//foreign.example/#(${imageBase}/fragment-640.webp)">Foreign</a>`,
+      `<img src="//foreign.example/?q=&quot;${imageBase}/quoted-640.webp">`,
+      `<a href="${imageBase}/trailing-640.webp!">Not an image</a>`,
+      '`[sample](/sample-640.webp)`',
+    ].join('\n\n'))];
+    const uses = ['lake', 'root', 'en/story/local', 'en/photo', 'net', 'esc', 'base', 'absolute'];
+    const others = ['en/story/next', 'place', 'visit', 'en/story/missed', 'other', 'query', 'nested', 'fragment',
+      'quoted', 'trailing', 'sample'];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    expect(bodyKeys.get(rows[0]!)).toEqual(new Set(uses));
+    const options = { imageBase, bodyKeys };
+    const urls = [...uses, ...others].map(key => `${imageBase}/${key}`);
+    const batch = imageUsageBatch(urls, rows, [], [], options);
+    for (const [index, src] of urls.entries()) {
+      const refs = index < uses.length ? [expected] : [];
+      expect(batch.get(src), src).toEqual(refs);
+      expect(imageUsage(src, rows, [], [], options), src).toEqual(refs);
+    }
+  });
+
+  it('distinguishes original local escapes lost by decodeURI, including reserved separators, across cache hits', async () => {
+    const body = [
+      '![lake](%6Cake-640.webp)', '![double](%256Doon-640.webp)',
+      '![folder](dir%2Fphoto-640.avif)', '![other](dir%252Fother-640.avif)',
+      '![literal percent](%252E%252E/away-640.jpeg)', '![control](%0Aline-640.webp)',
+      '[double](%256Cink-640.webp)', '<img src="%2572aw-640.webp">',
+      '<a href="dir%2Fsave-640.jpeg">Download</a>', '<a href="dir%252Fcopy-640.webp">Copy</a>',
+    ].join('\n\n');
+    const rows = [row(body), { ...row(body), slug: 'different' }];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    for (const saved of rows) {
+      expect(bodyKeys.get(saved)).toEqual(new Set(['lake', 'dir/photo', 'dir/save'].map(key => `en/${saved.slug}/${key}`)));
+    }
+  });
+
+  it('keeps complete current-host literals without pulling a nested URL out of plain prose or markup', async () => {
+    const src = `${imageBase}/lake`;
+    for (const body of [
+      `//outside.example/go?to=${src}-640.webp`, `//outside.example/#(${src})`,
+      `[external](//outside.example/go?to=${src}-640.webp)`,
+      `<a href="//outside.example/go?to=(${src}-640.webp)">Foreign</a>`,
+      `<a href="/go?to=${src}">Redirect</a>`,
+    ]) {
+      const rows = [row(body)];
+      const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+      expect(imageUsage(src, rows, [], [], { imageBase, bodyKeys }), body).toEqual([]);
+      expect(imageUsage(src, rows, []), body).toEqual([]);
+    }
+    for (const body of [`Photo: ${src}`, `See (${src}-640.webp).`, `Also <em>see</em> ${src}.`, `[unused]:${src}`]) {
+      const rows = [row(body)];
+      const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+      expect(imageUsage(src, rows, [], [], { imageBase, bodyKeys }), body).toEqual([expected]);
     }
   });
 
