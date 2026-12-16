@@ -341,6 +341,43 @@ describe('saved body image aliases before promotion', () => {
     }
   });
 
+  it('recognizes a new URI after prose punctuation without losing path or scheme boundaries', async () => {
+    const src = `${imageBase}/lake`;
+    const variant = `${src}-640.webp`;
+    const pastes = [
+      `Foto—${variant}`, `Foto–${src}`, `Foto:${variant}?download=1#full`, `Foto;${src}!`,
+      `Bild…${variant}—Ende`, `Foto：${src}。`, `【${variant}】`, `Bild→${src}←`,
+      `Foto—**${variant}**`, `Foto—_${src}_`, `Foto:(${variant})`, `Foto—${src}…`,
+    ];
+    const others = [
+      `app+${variant}`, `not.${variant}`, `x-${variant}`, `not${variant}`, `word_${variant}`,
+      `relative/${variant}`, `/go?to=${variant}`, `redirect?to=(${variant})`, `#${variant}`,
+      `//outside.example/—${variant}`, `https://outside.example/?to=—${variant}`,
+      `//outside.example/?to=**${variant}**`, `//outside.example/#_${src}_`, `/go?to=~~${src}~~`,
+      `//outside.example/#(${src})`, `Foto—${src}_`, `Foto—${src}-2`, `Foto—${src}/child`,
+      `Foto—${variant}.bak`, `Foto—${variant}2`, `Foto—${variant}%2Fmore`, `Foto—${variant}-`,
+    ];
+    for (const body of [...pastes, ...others]) {
+      const rows = [row(body)];
+      const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+      const refs = pastes.includes(body) ? [expected] : [];
+      expect(imageUsageBatch([src], rows, [], [], { imageBase, bodyKeys }).get(src), body).toEqual(refs);
+      expect(imageUsage(src, rows, []), body).toEqual(refs);
+    }
+  });
+
+  it('preserves mounted registered keys without turning foreign prose into a registration', async () => {
+    const base = `${imageBase}/media`;
+    const old = 'http://old.example/media';
+    const rows = [row(`Foto—${old}/lake-640.webp Foto—${base}/trips/pier`)];
+    rows[0]!.images = { [`${old}/trips/lake`]: { width: 800, height: 600 } };
+    const bodyKeys = await prepareBodyUsage(rows, [], base, language);
+    const keys = ['trips/lake', 'trips/pier', 'lake', 'pier'];
+    const urls = keys.map(key => `${base}/${key}`);
+    const batch = imageUsageBatch(urls, rows, [], [], { imageBase: base, bodyKeys });
+    expect([...batch.values()]).toEqual([[expected], [expected], [], []]);
+  });
+
   it('keeps adjacent wrapped pastes distinct without extracting embedded URLs or stripping key underscores', async () => {
     const lake = `${imageBase}/lake-640.webp`;
     const rows = [row([

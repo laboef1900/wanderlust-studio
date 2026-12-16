@@ -1,4 +1,4 @@
-import type { Properties } from 'hast';
+import type { Properties, RootContent } from 'hast';
 import rehypeParse from 'rehype-parse';
 import { unified } from 'unified';
 import { EXIT, visit } from 'unist-util-visit';
@@ -38,14 +38,22 @@ function visitImageAttributes(properties: Properties, accept: (url: string) => v
 
 const closingQuote: Record<string, string> = { '(': ')', '“': '”', '‘': '’', '«': '»', '„': '“', '»': '«' };
 
-/** The saved-content contract also protects pasted absolute URLs. Consume
- * a complete network URL (including //host, query and fragment) before looking
- * for another; a redirect target is not a second paste. */
+/** A paste must start its own URI, not a suffix of another scheme, path,
+ * query or fragment. Claim the entire network token even for a non-match:
+ * a redirect target is not a second paste. Wrappers only disambiguate
+ * adjacent URLs and key underscores; punctuation needn't be a known pair. */
 export function visitPastedUrls(text: string, accept: (url: string) => void): void {
-  const urls = /([("'“‘«„»]|\*{1,3}|_{1,3}|~~?)?((?:https?:)?\/\/)/gi;
+  if (!text.includes('://')) return;
+  const urls = /([("'“‘«„»]|\*{1,3}|_{1,3}|~~?)?(?:(https?:\/\/)|[\\/?#])/gi;
   const nextWrap = /[,;:]?(?:[("'“‘«„»]|\*{1,3}|_{1,3}|~~?)(?:https?:)?\/\//iy;
+  let from = 0;
   for (let match = urls.exec(text); match; match = urls.exec(text)) {
     const [, open, scheme] = match;
+    // A slash (including //host), ? or # before the scheme starts a
+    // different destination. A word plus RFC scheme characters (.+-)
+    // makes e.g. app+https:// one scheme, unlike Foto—https://.
+    const paste = scheme && ((open && !open.startsWith('_'))
+      || !/[\p{L}\p{M}\p{N}_][.+-]*$|[@%=]$/u.test(text.slice(from, match.index)));
     const close = open && (closingQuote[open] ?? open);
     // A space-free network token belongs to its first URL, except when a
     // balanced wrapper ends and a second wrapped paste starts: (url)(url).
@@ -58,14 +66,16 @@ export function visitPastedUrls(text: string, accept: (url: string) => void): vo
       end++;
     }
     urls.lastIndex = end < text.length && close && text.startsWith(close, end) ? end + close.length : end;
-    const before = text[match.index - 1];
-    if (scheme === '//') continue;
-    if (before && !open && !/[\s\p{Ps}\p{Pi}<>"'`|]/u.test(before) && !text.startsWith(']:', match.index - 2)) continue;
+    from = urls.lastIndex;
+    if (!paste) continue;
     let url = text.slice(match.index + (open?.length ?? 0), end);
-    const delimiter = url.search(/[)"'`|]/);
+    // Unicode punctuation can separate a URL from the next word. Keep
+    // letters and digits (including non-ASCII look-alikes) in the token.
+    const delimiter = url.search(/[)"'`|]|[^\p{ASCII}\p{L}\p{M}\p{N}]/u);
     if (delimiter !== -1) url = url.slice(0, delimiter);
     let last = url.length;
-    while (last && /[.!;:,…\p{Pe}\p{Pf}]/u.test(url[last - 1]!)) last--;
+    // Never trim a key character, path separator or percent escape.
+    while (last && !/[\p{L}\p{M}\p{N}_/\\%-]/u.test(url[last - 1]!)) last--;
     if (close && url.endsWith(close, last)) last -= close.length;
     if (last !== url.length) url = url.slice(0, last);
     accept(url);
@@ -86,13 +96,30 @@ export function savedBodySources(html: string): SavedBodySources {
   const links: string[] = [];
   const image = (src: string) => { if (src) images.push(src); };
   const link = (href: string) => { if (href) links.push(href); };
-  visit(sanitizedBodyTree(html), node => {
-    if (node.type === 'text') visitPastedUrls(node.value, link);
+  // An inline style can split one token across nodes, for example
+  // //outside/?to=<strong>https://…</strong>. Keep it together, but
+  // isolate actual links and block boundaries from the surrounding prose.
+  let text = '';
+  function flush() {
+    if (text) visitPastedUrls(text, link);
+    text = '';
+  }
+  function collect(node: RootContent) {
+    if (node.type === 'text') {
+      text += node.value;
+      return;
+    }
     if (node.type !== 'element') return;
     const { tagName, properties } = node;
+    const formatting = /^(?:em|strong|del|b|i|s|span|sub|sup)$/.test(tagName);
+    if (!formatting) flush();
     if (tagName === 'img' || tagName === 'source') visitImageAttributes(properties, image);
     if (tagName === 'a' && typeof properties.href === 'string') link(properties.href);
-  });
+    for (const child of node.children) collect(child);
+    if (!formatting) flush();
+  }
+  for (const node of sanitizedBodyTree(html).children) collect(node);
+  flush();
   return { images, links };
 }
 

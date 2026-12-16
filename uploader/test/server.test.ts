@@ -1905,10 +1905,12 @@ describe('media library', () => {
         const saved = await b.posts.upsertDraft(input);
         const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
         await refuse(b, cookie, photo.key, [story]);
-        saved.de.bodyMarkdown = `See _${variant}?download=1#full_.`;
-        await b.posts.upsertDraft(saved);
-        await refuse(b, cookie, photo.key, [story]);
-        saved.de.bodyMarkdown = `**//outside.example/redirect?to=${variant}**`;
+        for (const paste of [`See _${variant}?download=1#full_.`, `Foto—${variant}`, `Bild：${photo.src}。`]) {
+          saved.de.bodyMarkdown = paste;
+          await b.posts.upsertDraft(saved);
+          await refuse(b, cookie, photo.key, [story]);
+        }
+        saved.de.bodyMarkdown = `**//outside.example/redirect?to=${variant}** app+${variant} Foto—${photo.src}-2`;
         await b.posts.upsertDraft(saved);
         await removeUnused(b, cookie, photo.key);
       } finally { await b.app.close(); }
