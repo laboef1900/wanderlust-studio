@@ -431,6 +431,40 @@ describe('MediaApi upload queue', () => {
     expect(q.snapshot().items[0]!.state).toBe('unknown');
   });
 
+  it.each([403, 401])('distinguishes a receipt refusal (%i) and retains the unknown upload across Resume', async status => {
+    const api = load();
+    const owner = randomUUID();
+    const { FakeXhr, instances } = fakeXhrClass([{ fail: true }]);
+    const receipt = Promise.withResolvers<unknown>();
+    const me = Promise.withResolvers<unknown>();
+    const probes: string[] = [];
+    const client = api.makeClient({ XMLHttpRequest: FakeXhr, fetch: (url: string) => {
+      if (url === '/auth/me') return me.promise;
+      probes.push(url);
+      return receipt.promise;
+    } });
+    const pauses: boolean[] = [];
+    const q = api.createUploadQueue(client, { onPause: (ownerChanged: boolean) => pauses.push(ownerChanged) });
+    q.initialize(owner);
+    q.add([file('coast.jpg')]);
+    instances[0]!.resolve();
+    await flush();
+    expect(q.snapshot().items[0]!.state).toBe('checking');
+    q.observeOwner(randomUUID());
+    const pending = q.resume();
+    receipt.resolve({ status, ok: false, json: async () => ({ code: status === 403 ? 'owner_changed' : 'unauthorized' }) });
+    await flush();
+    me.resolve({ status: 200, ok: true, json: async () => ({ userId: owner }) });
+    expect(await pending).toBe(false);
+    expect(pauses).toEqual([true, status === 403]);
+    expect(q.snapshot()).toMatchObject({ paused: true, items: [{ state: 'unknown', ownerUserId: owner }] });
+    await q.resume();
+    q.retryFailed();
+    expect(q.snapshot()).toMatchObject({ paused: false, items: [{ state: 'unknown', uploadId: probes[0]!.split('/').pop() }] });
+    expect(instances).toHaveLength(1);
+    expect(probes).toHaveLength(1);
+  });
+
   // @ai-warning: XMLHttpRequest is the ONE admin request path that bypasses
   // Auth's shared fetch wrapper, so it needs its own 401 handling.
   it('routes a 401 from the XHR upload path through onUnauthed', async () => {

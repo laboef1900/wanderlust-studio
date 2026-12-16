@@ -205,6 +205,7 @@ interface Deferred { url: string; resolve(body: unknown): void; fail(status: num
 interface PendingUpload {
   fields: Map<string, unknown>;
   resolve(body: unknown): void;
+  fail(status: number, body: unknown): void;
   progress(loaded: number, total: number): void;
 }
 /** The model seam: receives the thumbnail URL the page chose and the request's signal. */
@@ -393,6 +394,11 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
             const result = body as { key?: string };
             this.responseText = JSON.stringify({ state: 'accepted', ownerUserId: data.fields.get('expectedOwnerId'),
               uploadId: data.fields.get('uploadId'), src: 'https://img.example/' + String(result.key), width: 8, height: 6, ...result });
+            this.onload();
+          },
+          fail: (status, body) => {
+            this.status = status;
+            this.responseText = JSON.stringify(body);
             this.onload();
           },
           progress: (loaded, total) => this.upload.onprogress({ lengthComputable: true, loaded, total }),
@@ -2939,6 +2945,50 @@ describe('media conditional save recovery in real consumers', () => {
     } }]);
     expect(page.beforeUnload()).toBe(uploading);
   });
+
+  it.each([['focus', 403], ['Resume', 403], ['focus', 401]] as const)(
+    'reports the correct account state after a %s mismatch and late upload %i during Resume', async (source, status) => {
+      const pending = Promise.withResolvers<unknown>();
+      let account = ownerId, resuming = false;
+      const page = loadPage({ request: url => {
+        if (url === '/auth/me') return resuming ? pending.promise : response(200, { userId: account, isAdmin: true });
+        if (url === captionUrl) return response(401, {});
+      } });
+      await open(page);
+      change(page, 'dTitle', 'Unsaved coast');
+      page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'coast.jpg' }, { name: 'port.jpg' }] } });
+      const [coast, port] = page.uploadRequests;
+      port!.progress(1, 4);
+      account = '22222222-2222-4222-8222-222222222222';
+      if (source === 'focus') page.focus();
+      else {
+        page.el('dSuggest').click();
+        await page.flush();
+        resumeButton(page).click();
+      }
+      await page.flush();
+      expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadOwnerChanged']);
+      resuming = true;
+      resumeButton(page).focus();
+      resumeButton(page).click();
+      coast!.fail(status, status === 403
+        ? { code: 'owner_changed', error: 'The authenticated account changed.' }
+        : { error: 'unauthorized' });
+      await page.flush();
+      pending.resolve(await response(200, { userId: ownerId, isAdmin: true }));
+      await page.flush();
+      expect(page.el('out').textContent).toBe(status === 403
+        ? ui.en['editor.chrome.uploadOwnerChanged'] : ui.en['editor.chrome.uploadNeedsAuth']);
+      expect(page.activeElement()).toBe(resumeButton(page));
+      expect(page.el('uploadQueue').querySelectorAll('.upload-row__state')[1]!.textContent).toBe('25%');
+      expect(page.el('dTitle').value).toBe('Unsaved coast');
+      expect(page.el('dUnsaved').hidden).toBe(false);
+      expect(tiles(page)[0]!.getAttribute('aria-selected')).toBe('true');
+      expect(page.listRequests).toEqual([]);
+      expect(page.uploadRequests).toHaveLength(2);
+      expect(page.patches).toEqual([]);
+      expect(page.described).toEqual([]);
+    });
 
   it('refuses Rescan before progress while Resume is pending and never replays it', async () => {
     const resume = Promise.withResolvers<unknown>();

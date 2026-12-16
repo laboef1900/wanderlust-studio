@@ -573,7 +573,7 @@ window.MediaApi = (function () {
       } catch (error) {
         item.state = 'unknown';
         if (error.status === 401 || error.code === 'owner_changed') {
-          if (o.onPause) o.onPause();
+          if (o.onPause) o.onPause(error.code === 'owner_changed');
         }
       }
       changed();
@@ -596,7 +596,7 @@ window.MediaApi = (function () {
           var rejection = unresolved ? null : uploadRejection(error);
           if (error.status === 401 || error.code === 'owner_changed') {
             item.state = unresolved ? 'unknown' : 'needs-auth';
-            if (o.onPause) o.onPause();
+            if (o.onPause) o.onPause(error.code === 'owner_changed');
           } else if (isUnknown(error) || error.code === 'upload_generation_changed') {
             unresolved = true; await probe();
           } else if (rejection) {
