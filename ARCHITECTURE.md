@@ -534,8 +534,10 @@ Draft saves do not build. Publish, live save/revision restore, unpublish and del
 of a published pair commit first, then invoke one ordinary rebuild. A failed build
 returns HTTP 200 with the committed `saved` value and the projected #297 `build`
 outcome (`ok: false`); the previous release remains served. PUT also acknowledges
-the captured owner and save ID. Rebuild is recovery, not resubmitting an obsolete
-editor token. Inactive locales are retained and ordinarily hidden;
+the captured owner and save ID. Studio sends the loaded language version so a
+mode switch cannot silently drop one submitted translation and still acknowledge
+the whole edit. Rebuild is recovery, not resubmitting an obsolete editor token.
+Inactive locales are retained and ordinarily hidden;
 the explicit Prepare translations flow can save them in stages before activation.
 Activation validates published pairs and stamps newly public locales in the same
 language-first transaction.

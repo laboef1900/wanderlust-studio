@@ -933,7 +933,7 @@ boundary; it must preserve About's existing fixed-route fallback and sanitizatio
 |---|---|
 | `GET /pages` | Session; `{pages, language}` with registry defaults, existence/status/token, paths and locale title/slug/history; no bodies |
 | `GET /pages/:key` | Session; saved pair, or unsaved empty pair with `updatedAt: null` |
-| `PUT /pages/:key` | Admin; `{de?,en?,updatedAt?,prepareLocale?}`; locale fields `title/bodyMarkdown/images/slug`; caller history/status never changes lifecycle |
+| `PUT /pages/:key` | Admin; `{de?,en?,updatedAt?,prepareLocale?,languageUpdatedAt?}` plus owner and save ID below; locale fields `title/bodyMarkdown/images/slug`; caller history/status never changes lifecycle |
 | `POST /pages/:key/publish`, `/unpublish` | Admin; optional `{updatedAt}`; pair lifecycle operation |
 | `GET /pages/:key/preview?locale=de\|en` | Session; saved selected locale including inactive, real sanitized HTML, preview CSP, `no-store` |
 | `GET /pages/:key/revisions[/:id]` | Session; bounded history; 404 when page is absent |
@@ -946,6 +946,11 @@ a post-commit build failure is `build.ok:false`, with the original committed `sa
 token and prior-release evidence, never a 5xx masquerading as a refused save.
 PUT also returns `{ownerUserId,saveId}` and requires the captured `expectedOwnerId`
 and `saveId`; GET returns writer-only `lastSaveId` atomically with page content.
+Studio sends the canonical ISO `languageUpdatedAt` from setup on every PUT. The
+language lock protects both the version check and exact writable locale set. A
+stale version or mismatched set returns 409 `page_scope_changed` without a write
+or rebuild; malformed tokens return 400. Older unversioned requests still ignore
+inactive fields; such receipts alone do not prove all submitted edits were saved.
 This replaces the earlier implementation-only 502 response, not the approved
 saved-but-not-rebuilt behavior. Validation/stale failures commit no revision.
 Reserved claims return HTTP 409 `reserved_slug` with `{owner:{type,name}}`;

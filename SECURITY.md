@@ -618,6 +618,10 @@ sanitizer and body-image path with the existing deny-by-default CSP and `no-stor
 Drafts may retain foreign images for repair; inactive translations may be prepared
 in stages, but activation revalidates all published page pairs under the shared
 language lock before committing mode and first-public timestamps.
+Studio page saves check `languageUpdatedAt` and the exact submitted locale set
+under that lock. This guards against stale editors, not unauthorized access.
+Legacy receipts without a language version cannot by themselves clear local
+edits: the submitted fields must match the stored ones.
 
 Cross-table slug checks use deterministic namespace advisory locks after language
 and content locks. Page claims include working and retained story snapshots.
