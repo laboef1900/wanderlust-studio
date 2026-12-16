@@ -14,7 +14,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await studio?.close(); });
 
-async function openEditor(page: Page, path: string, conflict?: string) {
+async function openEditor(page: Page, path: string, ...expectedErrors: string[]) {
   const context = page.context(), errors: string[] = [], writes: string[] = [];
   await context.route(url => ![studio.base, studio.imageBase].includes(url.origin), route => route.abort());
   await page.goto(studio.base + '/login?next=/admin/pages.html');
@@ -29,11 +29,9 @@ async function openEditor(page: Page, path: string, conflict?: string) {
     if (['error', 'warning'].includes(msg.type())) console.warn(`Browser ${msg.type()}: ${msg.text()}`);
   });
   context.on('requestfailed', req => errors.push(`${req.failure()?.errorText} ${new URL(req.url()).pathname}`));
-  let expectedConflict = conflict;
   context.on('response', res => {
     if (res.status() < 400) return;
-    if (expectedConflict && res.status() === 409 && res.url() === studio.base + expectedConflict) expectedConflict = undefined;
-    else errors.push(`${res.status()} ${new URL(res.url()).pathname}`);
+    errors.push(`${res.status()} ${new URL(res.url()).pathname}`);
   });
   context.on('request', req => {
     const path = new URL(req.url()).pathname;
@@ -41,9 +39,8 @@ async function openEditor(page: Page, path: string, conflict?: string) {
   });
   await page.goto(studio.base + path);
   return (...expected: string[]) => {
-    expect(expectedConflict).toBeUndefined();
     expect(writes).toEqual(expected);
-    expect(errors).toEqual([]);
+    expect(errors).toEqual(expectedErrors);
   };
 }
 
@@ -177,7 +174,7 @@ test('a slow page decision preserves the local copy; replacing edits with a revi
 
 test('a profile conflict cannot dismiss an unseen About draft while the manuscript loads', async ({ page, context }) => {
   const path = '/admin/about.html';
-  const check = await openEditor(page, path, '/settings/identity');
+  const check = await openEditor(page, path, '409 /settings/identity');
   await expect(page.locator('#saveBtn')).toBeEnabled();
   await title(page).fill('Unpublished biography');
   await expect.poll(() => records(page, 'page:about')).toMatchObject([{ title: 'Unpublished biography' }]);
@@ -214,7 +211,7 @@ test('a profile conflict cannot dismiss an unseen About draft while the manuscri
 });
 
 test('navigation saved in another tab invalidates Delete until the new link is reviewed', async ({ page, context }) => {
-  const check = await openEditor(page, '/admin/about.html?key=privacy', '/pages/privacy'), del = 'DELETE /pages/privacy';
+  const check = await openEditor(page, '/admin/about.html?key=privacy', '409 /pages/privacy'), del = 'DELETE /pages/privacy';
   await expect(title(page)).toHaveValue('Privacy notice');
   const remove = page.locator('#deleteBtn'), dialog = page.getByRole('dialog', { name: 'Delete page' });
   await remove.press('Enter');
@@ -261,7 +258,7 @@ test('navigation saved in another tab invalidates Delete until the new link is r
 
 test('typing while the conflict reload waits for GPX remains dirty and recoverable, without replay', async ({ page, context }) => {
   const endpoint = `/posts/${studio.tk}`, path = `/admin/editor.html?tk=${studio.tk}`, put = 'PUT ' + endpoint;
-  const check = await openEditor(page, path, endpoint);
+  const check = await openEditor(page, path, `409 ${endpoint}`);
   const other = await context.newPage();
   await other.goto(studio.base + path);
   for (const tab of [page, other]) await expect(tab.locator('#gpxRouteStatus')).toHaveText('No route attached');
@@ -326,8 +323,52 @@ test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo',
   check();
 });
 
+test('an expired session during draft consent cannot reveal or dismiss a private page copy', async ({ page, context }) => {
+  const path = '/admin/about.html?key=legal';
+  const list = '/pages/legal/revisions';
+  const check = await openEditor(page, path, `401 ${list}`);
+  const stored = await storedPage('legal');
+  await expect(title(page)).toHaveValue(stored.title);
+  await title(page).fill('Private local heading');
+  await expect.poll(() => records(page, 'page:legal')).toHaveLength(1);
+  await page.close();
+
+  const review = await context.newPage();
+  const restore = review.getByRole('button', { name: 'Restore', exact: true });
+  const release = Promise.withResolvers<void>();
+  await review.route(studio.base + list, async route => {
+    await release.promise;
+    // Only this suite's disposable database. Let Fastify refuse the real request.
+    await studio.pool.query('DELETE FROM sessions');
+    await route.continue();
+  }, { times: 1 });
+  await review.goto(studio.base + path);
+  await expect(restore).toBeFocused();
+  const original = await records(review, 'page:legal');
+  const resume = review.getByText(ui.en['editor.chrome.writeResume'], { exact: true });
+  release.resolve();
+  await expect(resume).toBeVisible();
+  await restore.press('Enter');
+  await expect(restore).toBeHidden();
+  await expect(title(review)).toHaveValue(stored.title);
+  expect(await records(review, 'page:legal')).toEqual(original);
+
+  // Renew this context's real session without navigating away from the paused editor.
+  const login = await context.request.post(studio.base + '/login', {
+    headers: { Origin: studio.base }, data: { username: studio.username, password: studio.password },
+  });
+  expect(login.ok()).toBe(true);
+  await resume.click();
+  await expect(restore).toBeFocused();
+  await restore.press('Enter');
+  await expect(title(review)).toHaveValue('Private local heading');
+  await expect(review.locator('#actionStatus')).toContainText('Your local draft is back');
+  expect(await storedPage('legal')).toEqual(stored);
+  check();
+});
+
 test('a German-only save leaves an English draft recoverable after English is re-enabled', async ({ page, context }) => {
-  const check = await openEditor(page, '/admin/pages.html', '/pages/contact');
+  const check = await openEditor(page, '/admin/pages.html', '409 /pages/contact', '409 /pages/contact');
   const path = studio.base + '/admin/about.html?key=contact';
   const switchLanguages = async (locales: string[]) => {
     const response = await context.request.put(studio.base + '/language', {
@@ -346,9 +387,20 @@ test('a German-only save leaves an English draft recoverable after English is re
     await bilingual.locator('#tabbtn-en').click();
     await bilingual.locator('#enTitle').fill('Local English heading');
     await expect.poll(localCopies).toHaveLength(1);
+    const pristine = await context.newPage();
+    await pristine.goto(path);
+    const prompt = pristine.getByRole('dialog', { name: 'Restore unsaved page changes?' });
+    await expect(prompt).toBeVisible();
+    await pristine.keyboard.press('Escape');
+    await expect(prompt).toBeHidden();
+    const original = await localCopies();
     const pages = pgPageStore(studio.pool);
     const before = await pages.get('contact');
     await switchLanguages(['de']);
+    await pristine.locator('#saveBtn').click();
+    await expect(pristine.getByText(ui.en['editor.chrome.pagesScopeChanged'], { exact: true })).toBeVisible();
+    await pristine.close();
+    expect(await localCopies()).toEqual(original);
     const refusal = bilingual.waitForResponse(r => r.url() === studio.base + '/pages/contact' && r.request().method() === 'PUT');
     await bilingual.locator('#saveBtn').click();
     const response = await refusal;
@@ -382,7 +434,7 @@ test('a German-only save leaves an English draft recoverable after English is re
     const pair = await pages.get('contact');
     expect(pair.de.title).toBe('Neue deutsche Überschrift');
     expect(pair.en.title).not.toBe('Local English heading');
-    check('PUT /pages/contact', 'PUT /pages/contact');
+    check('PUT /pages/contact', 'PUT /pages/contact', 'PUT /pages/contact');
   } finally {
     const mode = await context.request.get(studio.base + '/language');
     if ((await mode.json()).locales.includes('en')) await switchLanguages(['de']);
