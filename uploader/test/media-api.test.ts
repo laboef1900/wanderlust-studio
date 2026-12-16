@@ -117,12 +117,37 @@ describe('MediaApi pure helpers', () => {
     expect(api.rangeBetween(['a', 'b'], 'a', 'gone')).toEqual(['gone']);
   });
 
-  it('builds a folder tree with depth, sorted', () => {
-    expect(api.folderTree(['b', 'a/x', 'a'])).toEqual([
-      { path: 'a', name: 'a', depth: 0 },
-      { path: 'a/x', name: 'x', depth: 1 },
-      { path: 'b', name: 'b', depth: 0 },
+  it('keeps shuffled prefix siblings, repeated leaves and deep descendants in their own subtrees', () => {
+    const paths = [
+      'Iceland 2024/Reykjavik', 'Iceland/Reykjavik/Port', 'Iceland 2024',
+      'Iceland/Reykjavik', 'Iceland', 'Iceland/Reykjavik-East', 'Norway/Oslo/Port',
+    ];
+    const original = paths.slice();
+    expect(api.folderTree(paths)).toEqual([
+      { path: 'Iceland', name: 'Iceland', depth: 0 },
+      { path: 'Iceland/Reykjavik', name: 'Reykjavik', depth: 1 },
+      { path: 'Iceland/Reykjavik/Port', name: 'Port', depth: 2 },
+      { path: 'Iceland/Reykjavik-East', name: 'Reykjavik-East', depth: 1 },
+      { path: 'Iceland 2024', name: 'Iceland 2024', depth: 0 },
+      { path: 'Iceland 2024/Reykjavik', name: 'Reykjavik', depth: 1 },
+      { path: 'Norway/Oslo/Port', name: 'Port', depth: 2 },
     ]);
+    expect(paths).toEqual(original);
+  });
+
+  it('uses locale order for siblings and breaks collation ties before comparing descendants', () => {
+    const siblings = ['Zürich', 'Ålesund', 'Berlin'];
+    expect(api.folderTree(siblings).map(({ path }) => path)).toEqual(
+      siblings.toSorted((a, b) => a.localeCompare(b)),
+    );
+    const first = 'Cafe\u0301';
+    const second = 'Café';
+    const paths = [second, `${first}/Z`, `${second}/A`, first];
+    for (const input of [paths, paths.toReversed()]) {
+      expect(api.folderTree(input).map(({ path }) => path)).toEqual([
+        first, `${first}/Z`, second, `${second}/A`,
+      ]);
+    }
   });
 
   it('finds a folder parent', () => {

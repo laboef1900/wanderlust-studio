@@ -99,12 +99,21 @@ window.MediaApi = (function () {
 
   /** Folder tree nodes from the flat path list the server returns. */
   function folderTree(paths) {
-    var nodes = [];
-    (paths || []).slice().sort(function (a, b) { return a.localeCompare(b); }).forEach(function (p) {
-      var segs = p.split('/');
-      nodes.push({ path: p, name: segs[segs.length - 1], depth: segs.length - 1 });
+    return (paths || []).map(function (path) {
+      return { path: path, segments: path.split('/') };
+    }).sort(function (a, b) {
+      var left = a.segments;
+      var right = b.segments;
+      for (var i = 0; i < left.length && i < right.length; i++) {
+        if (left[i] === right[i]) continue;
+        // Collating-equal names still identify separate subtrees.
+        return left[i].localeCompare(right[i]) || (left[i] < right[i] ? -1 : 1);
+      }
+      return left.length - right.length;
+    }).map(function (folder) {
+      var depth = folder.segments.length - 1;
+      return { path: folder.path, name: folder.segments[depth], depth: depth };
     });
-    return nodes;
   }
 
   /**
