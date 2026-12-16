@@ -53,6 +53,9 @@ class FakeNode {
   set value(value: string) {
     this.inputValue = this.tagName === 'select' && !this.children.some(option => option.value === value) ? '' : value;
   }
+  selectionStart: number | null = null;
+  selectionEnd: number | null = null;
+  setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
   hidden = false;
   disabled = false;
   checked = false;
@@ -455,6 +458,17 @@ function runTimers(timers: Timer[]): void {
   for (const t of due) t.fn();
 }
 
+/** Complete one upload and start only its debounced listing, not the encoding/impact polls. */
+async function uploadRefresh(page: Page, key: string): Promise<Deferred> {
+  page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: key + '.jpg' }] } });
+  page.uploadRequests.at(-1)!.resolve({ key, status: 'processing' });
+  await page.flush();
+  const debounce = page.timers.find(timer => timer.ms === 200 && !timer.cleared)!;
+  debounce.cleared = true;
+  debounce.fn();
+  return page.listRequests.shift()!;
+}
+
 describe('media-browser empty states', () => {
   it.each([
     { isAdmin: true, locale: 'en' as const },
@@ -756,6 +770,8 @@ describe('media-browser upload completion', () => {
     await page.flush();
     expect(page.el('dTitle').value).toBe('Continued typing');
     expect(page.el('dUnsaved').hidden).toBe(true);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.activeElement()).toBe(page.el('dSave'));
   });
 
   it('finishes an explicit save when upload completion supersedes its reload', async () => {
@@ -781,6 +797,8 @@ describe('media-browser upload completion', () => {
     explicit.resolve({ items: [{ ...item('existing'), title: 'Saved title' }], total: 1 });
     await page.flush();
     expect(page.el('grid').querySelectorAll('.media-cell').map((node) => node.dataset.key)).toEqual(['existing', 'new']);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.activeElement()).toBe(page.el('dSave'));
     // The saved row must become the diff baseline, even though its reload lost.
     page.el('dTitle').value = 'existing';
     page.el('detail').dispatch('input');
@@ -1591,6 +1609,142 @@ describe('folder and move ambiguous outcomes', () => {
     expect(new URL(page.listRequests[0]!.url, 'https://app.example').searchParams.get('folder')).toBe('Iceland');
     expect(creates).toBe(1);
   });
+  it.each(['en', 'de'] as const)('reports only the acknowledged count after full, partial and zero moves (%s)', async locale => {
+    const counts = [3, 1, 0];
+    const writes: unknown[] = [];
+    const page = loadPage({ locale, folders: ['Trips'], request: (url, init) => {
+      if (url === '/media/move') {
+        writes.push(JSON.parse(init!.body!));
+        return reply({ ok: true, moved: counts[writes.length - 1] });
+      }
+    } });
+    const rows = [item('a'), item('b'), item('c')];
+    await showLibrary(page, rows);
+    tiles(page)[0]!.dispatch('keydown', { key: 'a', ctrlKey: true });
+    for (const count of counts) {
+      page.el('moveTarget').value = 'Trips';
+      page.el('moveSelected').focus();
+      page.el('moveSelected').click();
+      await page.flush();
+      const expected = (count === 1 ? ui[locale]['editor.chrome.moveOne'] : ui[locale]['editor.chrome.moveCount'])
+        .replace('{count}', String(count));
+      expect(expected).toContain(String(count));
+      expect(page.el('out').textContent).toBe(expected);
+      expect(page.el('out').adjacent).toEqual([]);
+      await showLibrary(page, rows);
+      expect(page.el('out').textContent).toBe(expected);
+      expect(page.el('out').adjacent).toEqual([]);
+      expect(page.activeElement()).toBe(page.el('moveSelected'));
+      expect(page.el('selCount').textContent).toBe('3 selected');
+    }
+    expect(writes).toEqual(counts.map(() => ({ keys: ['a', 'b', 'c'], folder: 'Trips' })));
+  });
+
+  it('retires only the successful move, including manual retries, and hands off only lost focus', async () => {
+    const writes: unknown[] = [], lookups: unknown[] = [];
+    const retry = Promise.withResolvers<unknown>();
+    const page = loadPage({ folders: ['Trips'], request: (url, init) => {
+      if (url === '/media/move') {
+        writes.push(JSON.parse(init!.body!));
+        if (writes.length <= 2) return reply({ error: 'lost' }, 503);
+        if (writes.length === 4) return retry.promise;
+        return reply({ ok: true, moved: 1 });
+      }
+      if (url === '/media/lookup') {
+        const body = JSON.parse(init!.body!);
+        lookups.push(body);
+        return reply({ items: [{ key: body.keys[0], folder: 'Observed' }] });
+      }
+    } });
+    const rows = [item('a'), item('b'), item('c')];
+    await showLibrary(page, rows);
+    for (const index of [0, 1, 2]) {
+      tiles(page)[index]!.click();
+      page.el('moveTarget').value = 'Trips';
+      page.el('moveSelected').click();
+      await showLibrary(page, rows);
+    }
+    const [first, second] = page.el('out').adjacent;
+    expect(page.el('out').adjacent).toHaveLength(2);
+    expect(first!.textContent).toContain('a: Observed');
+    expect(second!.textContent).toContain('b: Observed');
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+    const again = (panel: FakeNode) => panel.querySelectorAll('button').find(b => b.textContent === 'Move again')!;
+    again(first!).focus();
+    again(first!).click();
+    page.el('fSearch').focus();
+    retry.resolve(await reply({ ok: true, moved: 0 }));
+    await showLibrary(page, []);
+    expect(page.el('out').adjacent).toEqual([second]);
+    expect(second!.textContent).toContain('b: Observed');
+    expect(page.el('out').textContent).toBe('0 photos moved.');
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+    expect(page.el('bulkTools').hidden).toBe(true);
+    again(second!).focus();
+    again(second!).click();
+    await showLibrary(page, []);
+    expect(page.activeElement()).toBe(page.el('emptyChoosePhotos'));
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+    expect(lookups).toEqual([{ keys: ['a'] }, { keys: ['b'] }]);
+    expect(writes).toEqual(['a', 'b', 'c', 'a', 'b'].map(key => ({ keys: [key], folder: 'Trips' })));
+  });
+
+  it.each([
+    [{ ok: 1, moved: 1 }, [{ key: 'a', folder: '' }, { key: 'a', folder: '' }]],
+    [{ ok: true, moved: -1 }, [{ key: 'a', folder: '' }, { key: 'c', folder: 'Other' }]],
+    [{ ok: true, moved: 3 }, [{ key: 'a', folder: '' }, { key: 'b', missing: true, folder: 'Other' }]],
+    [{ ok: true, moved: 1.5 }, [{ key: 'a', folder: '' }, { key: 'b', missing: 'yes', folder: '' }]],
+    [{ ok: true, moved: '2' }, [{ key: 'a', folder: '' }, null]],
+  ])('probes malformed acknowledgement %j only once and refuses malformed selected-key evidence', async (ack, items) => {
+    const requests: string[] = [];
+    const page = loadPage({ request: url => {
+      if (url === '/media/move' || url === '/media/lookup') {
+        requests.push(url);
+        return reply(url === '/media/move' ? ack : { items });
+      }
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    tiles(page)[0]!.dispatch('keydown', { key: 'a', ctrlKey: true });
+    page.el('moveSelected').click();
+    await page.flush();
+    expect(requests).toEqual(['/media/move', '/media/lookup']);
+    expect(page.listRequests).toEqual([]);
+    expect(page.el('out').textContent).not.toMatch(/moved/i);
+    const panel = page.el('out').adjacent[0]!;
+    expect(panel.textContent).toContain(ui.en['editor.chrome.writeUnknown']);
+    expect(panel.querySelectorAll('li')).toEqual([]);
+    expect(panel.querySelectorAll('button').map(button => button.hidden)).toEqual([false, true]);
+  });
+
+  it('keeps a move through a failed winning upload refresh, a later upload, selection pruning and encoding', async () => {
+    const page = loadPage({ request: url => url === '/media/move' ? reply({ ok: true, moved: 1 }) : undefined });
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    page.el('moveSelected').focus();
+    page.el('moveSelected').click();
+    await page.flush();
+    const stale = page.listRequests.shift()!;
+    const winner = await uploadRefresh(page, 'one');
+    winner.fail(503, 'unavailable');
+    await page.flush();
+    stale.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe('1 photo moved. ' + ui.en['editor.chrome.mediaGridStale']);
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('selCount').textContent).toBe('1 selected');
+    const later = await uploadRefresh(page, 'two');
+    later.resolve({ items: [processing('one'), item('two')], total: 2 });
+    await page.flush();
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+    expect(page.el('bulkTools').hidden).toBe(true);
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+    page.rows.set('one', item('one'));
+    await runPoll(page);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').textContent).toContain('1 photo ready.');
+  });
+
   it('uses a single selected-key lookup, not a filtered page, and retains Unknown for incomplete evidence', async () => {
     let moves = 0; const lookups: unknown[] = []; let complete = false;
     const page = loadPage({ request: (url, init) => {
@@ -1694,6 +1848,7 @@ describe('media conditional save recovery in real consumers', () => {
     expect(caption.value).toBe('Newer unsaved caption');
     expect(page.activeElement()).toBe(caption);
     expect(page.el('dUnsaved').hidden).toBe(false);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalSaved']);
     page.el('dSave').click(); await page.flush();
     expect(page.patches.map(entry => entry.body)).toEqual([
       { conditional: { version: 1, patch: { title: 'Zulu' }, expect: { title: 'a' } } },
@@ -1868,6 +2023,161 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('dTitle').value).toBe('Newer');
     expect(page.el('dUnsaved').hidden).toBe(false);
     expect(page.el('dCompare').textContent).toContain('Intended value stored');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+  });
+
+  for (const newer of [false, true]) {
+    it.each(['ordinary', 'upload wins', 'list fails', 'folders fail'])(
+      'keeps the held PATCH result and next baseline after %s and a later upload (newer edits: ' + newer + ')', async order => {
+        const held = Promise.withResolvers<unknown>();
+        const writes: unknown[] = [];
+        const stored = { ...item('a'), title: 'Submitted', folder: 'Elsewhere', conditionalVersion: 1 };
+        let failFolders = order === 'folders fail';
+        const page = loadPage({ request: (url, init) => {
+          if (url === '/media/folders' && failFolders && writes.length) {
+            failFolders = false;
+            return response(503, {});
+          }
+          if (init?.method !== 'PATCH') return;
+          writes.push(JSON.parse(init.body!));
+          return writes.length === 1 ? held.promise : response(200, { ...stored, title: 'Next' });
+        } });
+        await open(page);
+        change(page, 'dTitle', 'Submitted');
+        page.el('dSave').focus();
+        page.el('dSave').click();
+        await page.flush();
+        const title = page.el('dTitle');
+        if (newer) {
+          title.focus();
+          change(page, 'dTitle', 'Next');
+          title.setSelectionRange(1, 3);
+        }
+        held.resolve(await response(200, stored));
+        await page.flush();
+        const expected = newer ? ui.en['editor.chrome.mediaConditionalNewer'] : ui.en['editor.chrome.mediaConditionalSaved'];
+        expect(page.el('out').textContent).toBe(expected);
+        const listing = page.listRequests.shift()!;
+        if (order === 'upload wins') {
+          const winner = await uploadRefresh(page, 'one');
+          winner.resolve({ items: [item('one'), stored], total: 2 });
+          await page.flush();
+          listing.fail(503, 'obsolete');
+        } else if (order === 'list fails') listing.fail(503, 'unavailable');
+        else listing.resolve({ items: [stored], total: 1 });
+        await page.flush();
+        const failed = order === 'list fails' || order === 'folders fail';
+        expect(page.el('out').textContent).toBe(expected + (failed ? ' ' + ui.en['editor.chrome.mediaGridStale'] : ''));
+        expect(page.activeElement()).toBe(newer ? title : page.el('dSave'));
+        expect(page.el('dTitle').value).toBe(newer ? 'Next' : 'Submitted');
+        expect(page.el('dUnsaved').hidden).toBe(!newer);
+        const later = await uploadRefresh(page, 'two');
+        later.resolve({ items: [stored, item('two')], total: 2 });
+        await page.flush();
+        expect(page.el('out').textContent).toBe(expected);
+        expect(page.activeElement()).toBe(newer ? title : page.el('dSave'));
+        if (newer) {
+          expect(page.el('dTitle')).toBe(title);
+          expect([title.selectionStart, title.selectionEnd]).toEqual([1, 3]);
+        } else change(page, 'dTitle', 'Next');
+        page.el('dSave').click();
+        expect(page.el('out').textContent).not.toContain(expected);
+        await page.flush();
+        expect(writes).toEqual([
+          { conditional: { version: 1, patch: { title: 'Submitted' }, expect: { title: 'a' } } },
+          { conditional: { version: 1, patch: { title: 'Next' }, expect: { title: 'Submitted' } } },
+        ]);
+        await showLibrary(page, [{ ...stored, title: 'Next' }]);
+        expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+        expect(page.el('dUnsaved').hidden).toBe(true);
+      });
+  }
+
+  it('keeps newer edits and session recovery visible when a pending move succeeds, without replaying writes', async () => {
+    const patch = Promise.withResolvers<unknown>(), move = Promise.withResolvers<unknown>();
+    const writes: string[] = [];
+    let expired = false;
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/auth/me' && expired) return response(401, {});
+      if (init?.method === 'PATCH') { writes.push('PATCH'); return patch.promise; }
+      if (url === '/media/move') { writes.push('move'); return move.promise; }
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    await page.flush();
+    change(page, 'dTitle', 'Still mine');
+    const stored = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    patch.resolve(await response(200, stored));
+    await page.flush();
+    const superseded = page.listRequests.shift()!;
+    page.el('moveSelected').click();
+    await page.flush();
+    expired = true;
+    page.focus();
+    await page.flush();
+    resumeButton(page).focus();
+    move.resolve(await response(200, { ok: true, moved: 1 }));
+    await showLibrary(page, [{ ...stored, folder: 'Trips' }]);
+    superseded.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(page.el('out').textContent).toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+    expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('dTitle').value).toBe('Still mine');
+    expect(page.el('dUnsaved').hidden).toBe(false);
+    expect(page.activeElement()).toBe(resumeButton(page));
+    expect(page.el('selCount').textContent).toBe('1 selected');
+    page.el('moveSelected').click();
+    await page.flush();
+    expect(writes).toEqual(['PATCH', 'move']);
+    expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').adjacent).toEqual([]);
+  });
+
+  it('preserves an unresolved detail comparison and its focused choice across a move', async () => {
+    const current = { ...item('a'), title: 'Other' };
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'PATCH') return response(409, { current });
+      if (url === '/media/move') return response(200, { ok: true, moved: 1 });
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Local');
+    page.el('dSave').click();
+    await page.flush();
+    const choice = page.el('dUseMine');
+    page.el('moveSelected').click();
+    choice.focus();
+    await showLibrary(page, [{ ...current, folder: 'Moved' }]);
+    expect(page.activeElement()).toBe(choice);
+    expect(page.el('dCompare').textContent).toContain('Another value stored');
+    expect(page.el('dTitle').value).toBe('Local');
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+  });
+
+  it.each(['close', 'switch', 'reopen', 'edit', 'save again'])('expires a clean save on %s before its listing settles', async action => {
+    const page = loadPage();
+    await open(page, item('a'), [item('b')]);
+    change(page, 'dTitle', 'New title');
+    page.el('dSave').click();
+    await page.flush();
+    const saved = ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(saved);
+    if (action === 'close' || action === 'reopen') page.el('detailBack').click();
+    if (action === 'switch') tiles(page)[1]!.click();
+    if (action === 'reopen') tiles(page)[0]!.click();
+    if (action === 'edit') change(page, 'dTitle', 'Still editing');
+    if (action === 'save again') page.el('dSave').click();
+    expect(page.el('out').textContent).not.toContain(saved);
+    await showLibrary(page, [page.rows.get('a')!, item('b')]);
+    expect(page.el('out').textContent).not.toContain(saved);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+    if (action === 'edit') expect(page.el('dTitle').value).toBe('Still editing');
+    if (action === 'switch') expect(page.el('detail').dataset.key).toBe('b');
+    if (action === 'close') expect(page.el('detail').hidden).toBe(true);
   });
 
   it('keeps newer edits after a valid acknowledgement and rejects unversioned success', async () => {
@@ -1890,7 +2200,19 @@ describe('media conditional save recovery in real consumers', () => {
       expect(page.el('dTitle').value).toBe('Newer');
       expect(page.el('dUnsaved').hidden).toBe(false);
       expect(reads).toBe(0);
-      if (!marker) expect(page.el('dCompare').textContent).toContain('Compatible software is required');
+      if (!marker) {
+        expect(page.el('dCompare').textContent).toContain('Compatible software is required');
+        expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+      } else {
+        expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
+        page.confirmAnswer.value = true;
+        page.el('detailBack').click();
+        await page.flush();
+        tiles(page)[0]!.click();
+        page.listRequests.shift()!.fail(503, 'unavailable');
+        await page.flush();
+        expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaGridStale']);
+      }
     }
   });
 
@@ -1906,14 +2228,23 @@ describe('media conditional save recovery in real consumers', () => {
       await page.flush();
     };
     change(page, 'dTitle', 'Submitted');
+    page.el('dSave').focus();
     page.el('dSave').click(); await page.flush();
     page.confirmAnswer.value = true;
     await choose('b'); await choose('a');
     const pendingDisabled = page.el('dSave').disabled;
     if (edited) change(page, 'dCapDe', 'Reopened caption');
-    const acknowledged = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    const acknowledged = { ...item('a'), title: 'Submitted', conditionalVersion: 1,
+      changedDescriptions: { de: { alt: false, caption: false }, en: { alt: false, caption: false } } };
     page.rows.set('a', acknowledged);
     pending.resolve(await response(200, acknowledged)); await page.flush();
+    expect(page.el('dTitle').value).toBe('a'); // Only the listing can refresh a reopened clean form.
+    expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.activeElement()).not.toBe(page.el('dSave'));
+    await showLibrary(page, [acknowledged, item('b')]);
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
     expect(page.el('dTitle').value).toBe(edited ? 'a' : 'Submitted');
     expect(page.el('dCapDe').value).toBe(edited ? 'Reopened caption' : '');
     expect(page.el('dUnsaved').hidden).toBe(!edited);
@@ -1974,6 +2305,8 @@ describe('media conditional save recovery in real consumers', () => {
     change(page, 'dTitle', nextTitle);
     change(page, 'dAltDe', 'Original DE');
     pending.resolve(await response(200, acknowledged)); await page.flush();
+    await showLibrary(page, [acknowledged]);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
     expect(page.el('dTitle').value).toBe(nextTitle);
     expect(page.el('dAltEn').value).toBe('Original EN');
     expect(page.el('dUnsaved').hidden).toBe(false);
@@ -2384,6 +2717,8 @@ describe('conditional media response validation', () => {
     expect(page.el('dTitle').value).toBe('');
     expect(page.el('dUnsaved').hidden).toBe(false);
     expect(page.el('dCompare').textContent).toContain('Save outcome unknown');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
     expect(page.el('detail').find('dUseStored')).toBeNull();
   });
 });
