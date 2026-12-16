@@ -2213,6 +2213,122 @@ describe('Media publication impact and bounded refresh', () => {
     expect(page.activeElement()).toBe(page.el('dTitle'));
   });
 
+  it.each(['list', 'inspector'])('retains A’s newer protection across A → B → A when the older %s settles last', async older => {
+    const firstRead = Promise.withResolvers<unknown>(), reopened = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: url => {
+      if (url === '/media/items/a?versions=1') return ++reads === 1 ? firstRead.promise : reopened.promise;
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    const portrait = { ...item('a'), usedIn: [{ kind: 'portrait', key: 'en' }] };
+    if (older === 'list') page.el('fStatus').dispatch('change');
+    tiles(page)[0]!.click();
+    await page.flush();
+    if (older === 'inspector') await relist(page, [portrait, item('b')]);
+    else {
+      firstRead.resolve({ status: 200, ok: true, json: async () => portrait });
+      await page.flush();
+    }
+    tiles(page)[1]!.click();
+    const title = page.el('dTitle');
+    title.focus();
+    if (older === 'list') page.listRequests.shift()!.resolve({ items: [item('a'), item('b')], total: 2 });
+    else firstRead.resolve({ status: 200, ok: true, json: async () => item('a') });
+    await page.flush();
+    expect(page.activeElement()).toBe(title);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(tiles(page)[0]!.textContent).toContain('Saved About portrait (EN)');
+    tiles(page)[0]!.click();
+    await page.flush();
+    expect(page.el('dUsage').textContent).toContain('Saved About portrait (EN)');
+    expect(page.el('dDelete').disabled).toBe(true);
+    page.el('dTitle').focus();
+    page.el('dTitle').value = 'New edit';
+    page.el('detail').dispatch('input');
+    reopened.resolve({ status: 200, ok: true, json: async () => item('a') });
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dTitle').value).toBe('New edit');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
+  it.each(['list', 'refusal'])('keeps a late DELETE refusal for A while editing B (%s arrives first)', async first => {
+    const deleting = Promise.withResolvers<unknown>(), refresh = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'DELETE') return deleting.promise;
+      if (url === '/media/items/a?versions=1' && ++reads > 1) return refresh.promise;
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    tiles(page)[1]!.click();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'B in progress';
+    page.el('detail').dispatch('input');
+    if (first === 'refusal') await relist(page, [item('b')]);
+    page.el('fStatus').dispatch('change');
+    await page.flush();
+    const list = () => page.listRequests.shift()!.resolve({ items: [item('b'), item('a')], total: 2 });
+    const refuse = () => deleting.resolve({ status: 409, ok: false, json: async () => ({
+      error: 'in use', usedIn: [{ kind: 'release' }],
+    }) });
+    if (first === 'list') list(); else refuse();
+    await page.flush();
+    if (first === 'list') refuse(); else list();
+    await page.flush();
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('B in progress');
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(tiles(page)[0]!.textContent).not.toContain('Live site');
+    expect(tiles(page)[1]!.textContent).toContain('Live site');
+    tiles(page)[1]!.click(); // Confirm discarding B.
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    await relist(page, [item('a'), item('b')]);
+    expect(page.el('dDelete').disabled).toBe(false);
+    refresh.resolve({ status: 200, ok: true, json: async () => ({ ...item('a'), usedIn: [{ kind: 'release' }] }) });
+    await page.flush();
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.patches).toEqual([]);
+  });
+
+  it.each(['de', 'en'] as const)('offers a localized retry for a busy build without claiming usage in %s', async locale => {
+    let attempts = 0;
+    const page = loadPage({ locale, request: (_, init) => {
+      if (init?.method !== 'DELETE' || ++attempts > 1) return;
+      return Promise.resolve({ status: 409, ok: false, json: async () => ({
+        code: 'build_busy', error: 'site build is busy — retry after the build finishes',
+      }) });
+    } });
+    await open(page);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').focus();
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.el('out').textContent).toMatch(locale === 'de'
+      ? /^Foto nicht gelöscht.*erneut.*Website/ : /^Photo not deleted.*Try again.*site build/);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.activeElement()).toBe(page.el('dDelete'));
+    expect(attempts).toBe(1);
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.confirms).toHaveLength(2);
+    expect(page.deletions).toEqual(['a']);
+    page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
+    await page.flush();
+    expect(page.activeElement()?.dataset.key).toBe('b');
+  });
+
   it.each(['de', 'en'] as const)('explains a retained journey snapshot in %s', async locale => {
     const page = loadPage({ locale });
     await open(page, { ...item('a'), usedIn: [{ kind: 'journey', title: 'Alps', working: false, published: false }] });
@@ -2252,7 +2368,7 @@ describe('Media publication impact and bounded refresh', () => {
       'Story: A (Working copy, published snapshot)', 'Journey: B (published snapshot)', 'Live site',
     ]);
     expect(page.el('grid').textContent).toContain('Saved About portrait (EN)');
-    expect(page.el('dUsage').textContent).toMatch(/About editor.*Save portrait.*Republish.*rebuild/);
+    expect(page.el('dUsage').textContent).toMatch(/If .*language is disabled, enable it first.*About editor.*Save portrait.*Republish.*rebuild/);
     expect(page.el('dDelete').disabled).toBe(true);
     expect(page.el('dDelete').attrs['aria-describedby']).toBe('dUsage');
   });
@@ -2261,7 +2377,7 @@ describe('Media publication impact and bounded refresh', () => {
     const page = loadPage({ locale: 'de', mobile: true });
     await open(page, { ...item('a'), usedIn: [{ kind: 'portrait', key: 'de' }] });
     expect(page.el('dDelete').disabled).toBe(true);
-    expect(page.el('dUsage').textContent).toMatch(/Editor für „Über mich“.*Porträt speichern/);
+    expect(page.el('dUsage').textContent).toMatch(/Falls die Sprache .*deaktiviert ist, aktiviere sie zuerst.*Editor für „Über mich“.*Porträt speichern/);
   });
 
   it('keeps known references on incomplete reads without offering admin actions to authors', async () => {

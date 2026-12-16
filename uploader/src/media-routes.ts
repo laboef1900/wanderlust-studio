@@ -17,7 +17,7 @@ import { MAX_BULK_KEYS, type ServerContext } from './server-context.js';
 
 function protectionReason(usedIn: UsageRef[]): string {
   if (usedIn.some(ref => ref.kind === 'portrait')) {
-    return 'image is a saved About portrait — replace or remove it in the About editor, then select “Save portrait”';
+    return 'image is a saved About portrait — if its language is disabled, enable it first. Replace or remove the photo in the About editor, then select “Save portrait”';
   }
   const journey = usedIn.find(ref => ref.kind === 'journey' && !ref.working);
   if (journey) {
@@ -353,7 +353,7 @@ export function registerMediaRoutes(ctx: ServerContext): void {
     const refuseDuringBuild = () => {
       const { exclusiveRunning, exclusiveWaiting } = workLock.stats();
       if (!exclusiveRunning && !exclusiveWaiting) return false;
-      reply.code(409).send({ error: 'site build is busy — retry after the build finishes' });
+      reply.code(409).send({ code: 'build_busy', error: 'site build is busy — retry after the build finishes' });
       return true;
     };
     if (refuseDuringBuild()) return reply;

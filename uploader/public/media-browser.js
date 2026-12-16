@@ -62,7 +62,7 @@
     detailSaving: false,
     detailRecovery: null,
     detailObservation: null,
-    detailUsage: null,
+    usage: new Map(),    // ordered evidence by photo, pruned on each accepted list
     detailChanged: null, // only this session's acknowledged write, never inferred by a read
     observedKey: null,
     suggest: null,       // in-flight AI suggestion for the panel's photo: { key, controller }
@@ -98,7 +98,6 @@
   // List and item requests have separate lifecycles. Order their shared usage
   // projection by request start, without discarding item-only versions or impact.
   var usageSequence = 0;
-  var appliedUsage = 0;
   var inspectorRead = 0; // PublicationRefresh allows only one background read at a time.
   var detailRefresh = window.PublicationRefresh.create({
     resource: function () { return state.detailKey; },
@@ -114,7 +113,7 @@
       state.detailObservation = { impact: item.impact, livePending: item.livePending,
         usedIn: item.usedIn || state.detailObservation?.usedIn || state.detailItem?.usedIn || [],
         versions: api.versionsOf(item.versions) || state.detailObservation?.versions || null };
-      observeUsage(item, order);
+      if (order !== undefined) observeUsage(state.detailKey, item, order);
       renderImpact();
       renderVersions();
     },
@@ -122,7 +121,7 @@
       // A failed read says nothing about the files: the last listing stays, if there was one.
       state.detailObservation = { impact: { availability: 'unavailable' }, livePending: null,
         versions: state.detailObservation?.versions || { availability: 'unavailable' } };
-      observeUsage(null, inspectorRead);
+      observeUsage(state.detailKey, null, inspectorRead);
       renderImpact();
       renderVersions();
     },
@@ -136,10 +135,15 @@
       var version = detailRefresh.beginAction(key === state.detailKey);
       var order = ++usageSequence;
       function observe(item) {
-        if (key !== state.detailKey) return;
+        if (!state.usage.has(key)) return;
         try { api.assertItem(item, key); }
-        catch (_) { item = { impact: { availability: 'unavailable' }, livePending: null }; }
-        detailRefresh.accept({ item: item, order: order }, version);
+        catch (_) {
+          if (key !== state.detailKey) return;
+          item = { impact: { availability: 'unavailable' }, livePending: null };
+        }
+        // A selection change retires the inspector, not the photo's tile.
+        observeUsage(key, item, order);
+        if (key === state.detailKey) detailRefresh.accept({ item: item }, version);
       }
       try {
         var item = await request.apply(client, arguments);
@@ -306,17 +310,20 @@
       if (!loads.isCurrent(ticket)) return;
       state.page = query.page;
       state.items = res.items;
-      // Reconcile usage only; a relist must not replace a dirty inspector's fields.
-      if (state.detailKey) {
-        var selected = state.items.find(function (row) { return row.key === state.detailKey; });
-        if (selected && order < appliedUsage) Object.assign(selected, state.detailUsage);
-        else if (selected) observeUsage(selected, order);
-      }
+      // Keep newer evidence even if its inspector has since closed. Only a
+      // dirty form can outlive its row; never adopt the relist as its edit base.
+      var usage = new Map();
+      if (state.detailDirty) usage.set(state.detailKey, state.usage.get(state.detailKey));
+      var visible = state.items.map(function (row) {
+        usage.set(row.key, usageFor(row.key, row, order));
+        return row.key;
+      });
+      state.usage = usage;
+      if (usage.has(state.detailKey)) renderUsage();
       state.total = res.total;
       state.altMissing = Number(res.altMissing) || 0;
       state.folders = folders;
       // Drop selections for photos no longer in view.
-      var visible = state.items.map(function (i) { return i.key; });
       state.selected = state.selected.filter(function (k) { return visible.indexOf(k) !== -1; });
       // Capture at response time: the author may have moved focus while loading.
       var active = document.activeElement;
@@ -424,7 +431,7 @@
     // A title the author gave reads as the photo's name; a bare file name is
     // only a fallback and is set back, so the photograph leads the tile.
     cell.appendChild(el('span', 'media-cell__title' + (item.title ? '' : ' is-filename'), photoName(item)));
-    fillUsage(cell, item);
+    fillUsage(cell, state.usage.get(item.key));
   }
 
   function fillUsage(cell, item) {
@@ -617,7 +624,7 @@
   // is left untouched — whatever reload() or a selection change did to the rest
   // of the page — until the edits are saved or explicitly discarded
   // (see whenReplaceable).
-  function renderDetail(background) {
+  function renderDetail(preserveFocus) {
     if (state.detailDirty) return;
     var item = state.items.filter(function (i) { return i.key === state.detailKey; })[0];
     if (!item) state.detailKey = null;
@@ -626,8 +633,6 @@
       detailRefresh.beginAction();
       state.observedKey = state.detailKey;
       state.detailObservation = null;
-      state.detailUsage = null;
-      appliedUsage = 0;
       state.detailChanged = null;
     }
     var panel = $('detail');
@@ -635,9 +640,9 @@
     $('detailJump').hidden = !item;
     var help = $('mediaSelectionHelp');
     help.hidden = !!item;
-    // Background completion must not remove a control between focus and typing.
-    // Explicit actions (including Save) still refresh the clean panel normally.
-    if (background && item && panel.dataset.key === item.key
+    // A relist may finish after focus has moved into a different inspector.
+    // Save and discard rebuild their own clean form explicitly.
+    if (preserveFocus && item && panel.dataset.key === item.key
       && panel.contains(document.activeElement)) return;
     if (detailFolderMenu) { detailFolderMenu.close(); detailFolderMenu = null; }
     panel.innerHTML = '';
@@ -816,28 +821,33 @@
   }
 
   // Refresh usage independently of the form's conditional-write base and story impact.
-  function observeUsage(item, order) {
-    if (order < appliedUsage) return;
-    appliedUsage = order;
-    var previous = state.detailUsage || state.detailItem;
-    var usage = state.detailUsage = {
+  function usageFor(key, item, order) {
+    var previous = state.usage.get(key);
+    if (previous && previous.order >= order) return previous;
+    return {
+      order: order,
       usedIn: item?.usedIn || previous?.usedIn || [],
       usageUnavailable: !!item?.usageUnavailable,
       usageStale: !item?.usedIn && !item?.usageUnavailable,
     };
-    var index = state.items.findIndex(function (row) { return row.key === state.detailKey; });
+  }
+
+  function observeUsage(key, item, order) {
+    var usage = usageFor(key, item, order);
+    if (usage === state.usage.get(key)) return;
+    state.usage.set(key, usage);
+    var index = state.items.findIndex(function (row) { return row.key === key; });
     if (index !== -1) {
-      Object.assign(state.items[index], usage);
       var cell = $('grid').querySelectorAll('.media-cell')[index];
-      if (cell && cell.dataset.key === state.detailKey) fillUsage(cell, usage);
+      if (cell && cell.dataset.key === key) fillUsage(cell, usage);
     }
-    renderUsage();
+    if (key === state.detailKey) renderUsage();
   }
 
   function renderUsage() {
     var box = $('dUsage');
     if (!box) return;
-    var item = state.detailUsage || state.detailItem;
+    var item = state.usage.get(state.detailKey);
     var hadFocus = document.activeElement === box;
     var refs = item.usedIn || [];
     var tips = [];
@@ -921,7 +931,7 @@
     renderGrid();
     renderAltLine();
     renderToolbar();
-    renderDetail(background);
+    renderDetail(true);
     if (!background) renderQueue();
     schedulePoll();
     // An open viewer follows the page it was opened on: position, ends, a photo that left.
@@ -1654,7 +1664,7 @@
     });
     if (!ok) return;
     var index = state.items.findIndex(function (photo) { return photo.key === item.key; });
-    var version = detailRefresh.beginAction();
+    detailRefresh.beginAction();
     try {
       await client.remove(item.key);
       // Retire the deleted resource before endAction can schedule a versions read.
@@ -1664,13 +1674,12 @@
         state.detailDirty = false;
       }
     } catch (e) {
-      if (e.status === 409 && (e.usedIn || e.usageUnavailable)) {
-        if (item.key === state.detailKey) {
-          var refusal = Object.assign({}, state.detailObservation, {
-            usedIn: e.usedIn || [], usageUnavailable: e.usageUnavailable,
-          });
-          detailRefresh.accept({ item: refusal, order: ++usageSequence }, version);
-        }
+      if (e.status === 409 && e.code === 'build_busy') {
+        say(copy.mediaDeleteBuildBusy);
+      } else if (e.status === 409 && (e.usedIn || e.usageUnavailable)) {
+        // A refusal fences all outstanding reads, including a relist that
+        // could bring this photo back after it left the current page.
+        observeUsage(item.key, e, ++usageSequence);
         say(copy.mediaDeleteRefused);
       } else fail(e);
       return;
