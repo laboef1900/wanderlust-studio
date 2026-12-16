@@ -61,12 +61,31 @@ export async function renderMarkdownForUsage(markdown: string) {
   const images = new Set<string>();
   const literals: string[] = [];
   const options = MARKDOWN_OPTIONS.processor.options;
-  // Scope the read-only observer to this document. Astro shares the Shiki
+  // Scope this analysis to one document. Astro shares the Shiki
   // highlighter by theme; the build and preview processors are untouched.
   const renderer = await satteri({
     ...options,
     mdastPlugins: [...options.mdastPlugins, {
       name: 'saved-media-destinations',
+      options: { position: true },
+      link(node, context) {
+        // A GFM autolink is not necessarily a complete paste. It can start
+        // inside //foreign/?to=https://… or leave a final key underscore
+        // outside the anchor. Keep that text together in the private usage
+        // tree. Authored links ([…](…), references, <…> and HTML) retain
+        // their real destinations, even if their label looks like a URL.
+        const start = node.position?.start.offset;
+        if (start !== undefined && /^https?:\/\//i.test(context.source.slice(start, start + 8))) {
+          const parent = context.parent(node);
+          // GFM can consume two adjacent pastes as a single emphasized
+          // link (*first*,*second*). Keep both outside delimiters too.
+          if ((parent.type === 'strong' || parent.type === 'emphasis' || parent.type === 'delete')
+            && parent.children.length === 1 && parent.position && node.url.indexOf('//', 8) !== -1) {
+            return { type: 'text', value: context.source.slice(parent.position.start.offset, parent.position.end.offset) };
+          }
+          return { type: 'text', value: context.textContent(node) };
+        }
+      },
       image({ url }) { images.add(url); },
       definition({ url }) { if (/^https?:\/\//i.test(url)) literals.push(url); },
     }],

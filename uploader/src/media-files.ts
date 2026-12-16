@@ -143,9 +143,9 @@ export function imageUsageBatch(
     const keys = options?.bodyKeys?.get(row);
     if (keys) {
       for (const photo of keys) add(photo, working, published);
-    } else {
-      // Plain prose needs no render. Also retain literal evidence if the
-      // independent body preparation was unavailable (deletion fails closed).
+    } else if (!options?.bodyKeys) {
+      // Preserve literal evidence when body preparation was unavailable.
+      // The server fails closed on deletion in that case.
       visitPastedUrls(row.bodyMarkdown, url => add(resolveImage(url), working, published));
     }
   }

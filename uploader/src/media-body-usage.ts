@@ -63,19 +63,17 @@ async function bodySources(body: string): Promise<SavedBodySources> {
 export async function prepareBodyUsage(
   posts: readonly PostUsageRow[], pages: readonly PagePair[], imageBase: string, language: LanguageConfig,
 ): Promise<BodyUsage> {
-  const result = new Map<BodyRow, ReadonlySet<string>>();
-  const empty = new Set<string>();
+  const result = new Map<BodyRow, Set<string>>();
   const origin = new URL(imageBase).origin;
   const resolveImage = savedImageResolver(imageBase);
   // Retained locales still own their prefixed routes for relative resolution.
   const routes: LanguageConfig = { primary: language.primary, locales: ['de', 'en'] };
   async function collect(row: BodyRow, about = false) {
-    if (!/[!<\[]/.test(row.bodyMarkdown)) return;
+    // Bare pastes can be GFM links or surrounded by emphasis. Let the
+    // renderer separate Markdown punctuation from the URL in both cases.
+    if (!/[!<\[]|https?:\/\//i.test(row.bodyMarkdown)) return;
     const { body } = retargetImageOrigins({ heroSrc: '', images: row.images, body: row.bodyMarkdown }, origin);
     const { images, links } = await bodySources(body);
-    // Even an empty parse is authoritative. Scanning the raw markup again
-    // would treat pieces of unrelated destinations as standalone literals.
-    result.set(row, empty);
     if (!images.length && !links.length) return;
     const path = publicPath(routes, row.locale, about ? 'about' : row.slug ? 'story' : 'home', row.slug);
     const url = new URL(path, origin).href;

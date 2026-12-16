@@ -36,19 +36,39 @@ function visitImageAttributes(properties: Properties, accept: (url: string) => v
   if (typeof properties.srcSet === 'string') visitSrcset(properties.srcSet, accept);
 }
 
+const closingQuote: Record<string, string> = { '(': ')', '“': '”', '‘': '’', '«': '»', '„': '“', '»': '«' };
+
 /** The saved-content contract also protects pasted absolute URLs. Consume
  * a complete network URL (including //host, query and fragment) before looking
  * for another; a redirect target is not a second paste. */
 export function visitPastedUrls(text: string, accept: (url: string) => void): void {
-  for (const match of text.matchAll(/(?:https?:)?\/\/[^\s<>]+/gi)) {
-    const url = match[0];
-    if (url.startsWith('//')) continue;
+  const urls = /([("'“‘«„»]|\*{1,3}|_{1,3}|~~?)?((?:https?:)?\/\/)/gi;
+  const nextWrap = /[,;:]?(?:[("'“‘«„»]|\*{1,3}|_{1,3}|~~?)(?:https?:)?\/\//iy;
+  for (let match = urls.exec(text); match; match = urls.exec(text)) {
+    const [, open, scheme] = match;
+    const close = open && (closingQuote[open] ?? open);
+    // A space-free network token belongs to its first URL, except when a
+    // balanced wrapper ends and a second wrapped paste starts: (url)(url).
+    let end = urls.lastIndex;
+    while (end < text.length && !/[\s<>]/.test(text[end]!)) {
+      if (close && text.startsWith(close, end)) {
+        nextWrap.lastIndex = end + close.length;
+        if (nextWrap.test(text)) break;
+      }
+      end++;
+    }
+    urls.lastIndex = end < text.length && close && text.startsWith(close, end) ? end + close.length : end;
     const before = text[match.index - 1];
-    if (before && !/[\s([<>"'`|]/.test(before) && !text.startsWith(']:', match.index - 2)) continue;
-    // Prose and gallery lines can wrap a paste or append a caption. Never
-    // resume the search inside that token, even after punctuation.
-    const end = url.search(/[)"'`|]/);
-    accept((end < 0 ? url : url.slice(0, end)).replace(/[.!;:,\]]$/, ''));
+    if (scheme === '//') continue;
+    if (before && !open && !/[\s\p{Ps}\p{Pi}<>"'`|]/u.test(before) && !text.startsWith(']:', match.index - 2)) continue;
+    let url = text.slice(match.index + (open?.length ?? 0), end);
+    const delimiter = url.search(/[)"'`|]/);
+    if (delimiter !== -1) url = url.slice(0, delimiter);
+    let last = url.length;
+    while (last && /[.!;:,…\p{Pe}\p{Pf}]/u.test(url[last - 1]!)) last--;
+    if (close && url.endsWith(close, last)) last -= close.length;
+    if (last !== url.length) url = url.slice(0, last);
+    accept(url);
   }
 }
 

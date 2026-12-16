@@ -1894,6 +1894,26 @@ describe('media library', () => {
       } finally { await b.app.close(); }
     });
 
+    it('keeps originals and variants for formatted URL pastes until only a foreign redirect remains', async () => {
+      const b = build();
+      const { cookie } = await authed(b);
+      try {
+        const photo = await seed(b.media, 'lake');
+        const input = draftUsing(`${baseUrl}/other`);
+        const variant = `${photo.src}-640.webp`;
+        input.de.bodyMarkdown = `**${variant}**`;
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `See _${variant}?download=1#full_.`;
+        await b.posts.upsertDraft(saved);
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `**//outside.example/redirect?to=${variant}**`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
     it('never treats a legacy or corrupt current inventory as empty, even after a known read', async () => {
       const workLock = createWorkLock();
       const builder = siteBuilder(workLock, async () => '<main>No images</main>');

@@ -324,6 +324,53 @@ describe('saved body image aliases before promotion', () => {
     }
   });
 
+  it('protects pasted bases and variants through Markdown emphasis and prose punctuation', async () => {
+    const src = `${imageBase}/lake`;
+    for (const body of [
+      `**${src}-640.webp**`, `_${src}_`, `__${src}-640.jpeg__`, `~~${src}~~`,
+      `Photo: *${src}-640.avif?download=1&v=2#full*.`, `See (${src}-640.webp).`,
+      `Photo: “${src}-640.webp”.`, `Download: ${src}-640.webp, then save.`,
+      `«${src}»`, `Photo: ${src}…`,
+    ]) {
+      const rows = [row(body)];
+      const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+      const options = { imageBase, bodyKeys };
+      expect(imageUsage(src, rows, [], [], options), body).toEqual([expected]);
+      expect(imageUsageBatch([src], rows, [], [], options).get(src), body).toEqual([expected]);
+      expect(imageUsage(src, rows, []), body).toEqual([expected]);
+    }
+  });
+
+  it('keeps adjacent wrapped pastes distinct without extracting embedded URLs or stripping key underscores', async () => {
+    const lake = `${imageBase}/lake-640.webp`;
+    const rows = [row([
+      `**${imageBase}/blue_lagoon-640.webp**,_${imageBase}/pier-640.avif_`,
+      `(${imageBase}/shore-640.webp)(${imageBase}/sand-640.webp?size=large#full)`,
+      `**${imageBase}/summit-640.webp?download=1****${imageBase}/peak-640.avif**`,
+      `“${imageBase}/waves-640.jpeg”,“${imageBase}/sea-640.webp”`,
+      `**https://outside.example/redirect?to=${lake}**`,
+      `_//outside.example/#${lake}_`, `//outside.example/path/${lake}`,
+      `**${imageBase}/cove-640.webp?redirect=${lake}#view**`,
+      `${imageBase}/lake_`, `${imageBase}/lake-640.webp.bak`,
+    ].join('\n\n'))];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    expect(bodyKeys.get(rows[0]!)).toEqual(new Set([
+      'blue_lagoon', 'pier', 'shore', 'sand', 'summit', 'peak', 'waves', 'sea', 'cove', 'lake_',
+    ]));
+  });
+
+  it('distinguishes synthetic autolinks from authored destinations with identical visible URLs', async () => {
+    const url = `${imageBase}/lake-640.webp`;
+    const rows = [
+      row(`**//outside.example/?to=${url}** and [some page](/page/)`),
+      { ...row(`//outside.example/?to=[${url}](${url})`), translationKey: 'markdown' },
+      { ...row(`//outside.example/?to=<a href="${url}">Download</a>`), translationKey: 'html' },
+    ];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    expect(imageUsage(`${imageBase}/lake`, rows, [], [], { imageBase, bodyKeys }))
+      .toEqual([{ ...expected, key: 'markdown' }, { ...expected, key: 'html' }]);
+  });
+
   it('protects surviving gallery elements and real srcset candidates, not escaped samples or query fragments', async () => {
     const rows = [row([
       '<pre><code class="language-gallery"><img src="/survives-640.webp">&lt;img src="/sample-640.webp"&gt;</code></pre>',
