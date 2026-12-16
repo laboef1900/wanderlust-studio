@@ -599,12 +599,17 @@ failure or a new server retry generation can send bytes again. A retained origin
 for queue capacity recovers on the server; **Rescan** is the explicit admin recovery action
 after a disk/database error. An accepted transfer may still be encoding or later fail encoding.
 
-If a Media batch loses its session, it pauses in place: sign in in a second tab and use
-the explicit same-account resume action. Completed records remain visible, and unresolved
-files cannot move to another account. The tab warns before leaving with pending work.
+If your session ends during an upload or while Media loads AI settings, keep Media open.
+Sign in to the **same account** in a second tab, then choose **Resume** in Media. Your
+selection, unsaved photo details and upload records stay in the original tab. Resume does
+not repeat an AI request or save your edits. The tab warns before you leave with unsaved
+details or unsettled uploads.
 Files and their queue are never saved to browser storage; closing or reloading loses them.
 Reselecting a file is a **new upload**, with no cross-year or changed-profile deduplication
 promise. Do not reselect merely because an earlier response is Unknown.
+
+**Move** reports how many photos the server confirmed, even if that is zero or fewer
+than you selected. A grid refresh error does not undo a confirmed move or save.
 
 Folder creation and bulk moves also keep ambiguous outcomes visible. A folder check reads
 the authoritative tree; a move check reports each selected photo's stored folder or deletion,
@@ -625,11 +630,15 @@ never break a published post. Renaming a folder moves its whole subtree (`Icelan
 Folder rename and delete, and deleting a photo, are admin-only.
 The folder list identifies exactly one current folder to assistive technology as well as
 visually, including **All photos**. Rename and Delete apply to that current folder.
+In both Media and the editor picker, each folder's subfolders appear together before
+the next sibling, so `Iceland/South` appears under `Iceland`, before `Iceland 2024`.
 
 Select photos by clicking, shift-clicking or ctrl/cmd-clicking; the grid is fully keyboard
 operable (arrows move, `Space` toggles, `Shift`+arrow extends, `Ctrl/Cmd`+`A` selects all).
 The detail panel on the right edits title, both alt texts, both captions, tags and folder;
 camera, lens and capture date are read-only, read from the photo's EXIF.
+If you keep typing while **Save details** runs, only the submitted changes are saved.
+Review the newer text and save again; refreshing the grid does not save it for you.
 
 **Generate details with AI.** Uses **Settings → AI models → Photo descriptions** (the same vision
 model as the editor's alt-text suggestions); the browser sends each photo's display image
