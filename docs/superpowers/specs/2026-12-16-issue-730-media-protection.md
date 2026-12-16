@@ -1,4 +1,4 @@
-# Protect in-use photos (#730) — design r2
+# Protect in-use photos (#730) — design r3
 
 High risk: irreversible media removal, build/promotion and private release state. Applies to
 `laboef1900/wanderlust-studio` #730, #700, #702 and #703 on `dev` (`b51fd8e`).
@@ -180,3 +180,32 @@ findings apply even before a site's first promotion. The following extend the as
 3. **Page wording (U).** Label page references as saved page content, not published snapshots:
    the historic flags on a page do not establish publication. Unknown usage can include an
    unavailable saved-source read; do not promise that a rebuild alone remedies every failure.
+
+## r3 — saved link resolution and ordered inspector evidence
+
+Additional review of #730/#702 found that an HTML character reference can hide the end
+of a direct link from a text scanner. A photo can also appear unused on returning to a tile
+when an old list arrives after that tile's newer detail response. Retain r2 except as below:
+
+- **Saved sources:** extend the bounded candidate filter to links (`[` as well as `!` and
+  `<`). Include sanitized anchor destinations, with browser URL resolution, not just image
+  attributes. A navigation path is not a photo: count direct hosted variants, not arbitrary
+  relative slugs. Preserve the existing exact current-host literal URL contract, including
+  pasted bases, but treat each complete destination as a unit. Never pick an embedded
+  current-host URL out of an unrelated host's path, query or fragment (including `//host`).
+  Apply path decoding exactly once, accounting for the Markdown processor's own decoding of
+  local paths. No rendering, publishing, sanitizer, origin policy or gallery policy changes.
+  Exercise entity-escaped and relative link destinations, compact references, nested foreign
+  negatives and single/double encoding before first promotion; prove list/detail/delete agree.
+- **Inspector:** preserve the newest usage evidence **per photo**, not just for the currently
+  open inspector. Reconcile a pending list with newer results even across A → B → A changes,
+  without an unbounded history of previously browsed items. Neither late list nor late detail
+  may remove a known refusal, overwrite edits or enable an unsafe action. Exercise both orders
+  including selection changes, refusal and later legitimate recovery.
+- **Guidance:** when a saved portrait's language is disabled, explain that editing requires
+  enabling it first; do not initiate a language change or suggest bypassing validation.
+  Distinguish a temporary busy build from a usage refusal with a machine-readable reason and
+  localized retry advice. Keep existing HTTP statuses, admin permissions and error redaction.
+  Exercise German and English, including the actual busy response.
+
+These changes retain the dependency graph, approval boundary and recovery procedure above.
