@@ -183,6 +183,7 @@ window.AdminConfirm = (function () {
   }
 
   return {
+    busy: () => deciding,
     ask: (opts) => decide(ask, opts, false),
     prompt: (opts) => decide(prompt, opts, null),
     liveUrls,

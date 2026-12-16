@@ -7,6 +7,7 @@ import { editorDocument, EditorEvent, type EditorElement } from './editor-dom-ha
 const src = readFileSync('public/admin-confirm.js', 'utf8');
 
 interface Api {
+  busy(): boolean;
   ask(opts: { title?: string; body?: string; confirmLabel?: string; danger?: boolean; typed?: string; tone?: 'publish' }): Promise<boolean>;
   prompt(opts: { title?: string; label?: string; value?: string; confirmLabel?: string; required?: string | false; validate?: (text: string) => string }): Promise<string | null>;
   liveUrls(slugs: { de?: string; en?: string }): { de: string; en: string };
@@ -117,16 +118,20 @@ describe('AdminConfirm.ask native dialog', () => {
   it('only answers the displayed question, even while its close event is pending', async () => {
     const { api, dom, dialog, close } = nativeDialog();
     const first = api.ask({ title: 'Delete Contact?', danger: true });
+    expect(api.busy()).toBe(true);
     const other = api.ask({ title: 'Delete Privacy?', danger: true });
     expect(dom.document.getElementById('adminConfirmTitle')!.textContent).toBe('Delete Contact?');
     dialog().returnValue = 'ok';
     dialog().close();
     const late = api.prompt({ title: 'Rename folder' });
     expect(dialog().open).toBe(false);
+    expect(api.busy()).toBe(true);
     dom.flushDialogEvents();
     expect(await Promise.all([first, other, late])).toEqual([true, false, null]);
+    expect(api.busy()).toBe(false);
 
     const name = api.prompt({ title: 'Rename folder', value: 'Travel' });
+    expect(api.busy()).toBe(true);
     const competing = api.ask({ title: 'Delete folder?' });
     close('ok');
     expect(await Promise.all([name, competing])).toEqual(['Travel', false]);
