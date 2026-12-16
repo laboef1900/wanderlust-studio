@@ -341,6 +341,41 @@ describe('saved body image aliases before promotion', () => {
     }
   });
 
+  it('uses decoded GFM URLs even when no literal scheme or markup triggers the scan', async () => {
+    const variant = `${imageBase}/lake-640.webp`;
+    for (const prefix of [
+      'https&#58;//', 'https&#x3A;//', 'https&colon;//', 'https:&sol;&sol;', '&#104;ttps://',
+      'h&#116;tps:&#47;&#47;', 'https\\://', 'https:\\/\\/', 'https\\:\\/\\/',
+    ]) {
+      const paste = variant.replace('https://', prefix);
+      expect(await markdown.renderMarkdown(paste), paste).toContain(`<a href="${variant}">`);
+      const rows = [row(paste), row(`//outside.example/?to=${paste}`), row(`//outside.example/#**${paste}**`)];
+      const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+      expect(bodyKeys, paste).toEqual(new Map([[rows[0], new Set(['lake'])]]));
+    }
+  });
+
+  it('keeps completed autolinks separate from inline annotations without joining new keys', async () => {
+    const variant = `${imageBase}/lake-640.webp`;
+    const annotated = `${variant}<sup>1</sup>`;
+    expect(await markdown.renderMarkdown(annotated)).toContain(`<a href="${variant}">${variant}</a><sup>1</sup>`);
+    const rows = [row([
+      annotated, `${imageBase}/pier<sub>2</sub>`, `${imageBase}/peak<span>side</span>`,
+      `${imageBase}/hill<strong>-640.webp</strong>`, `${imageBase}/cove<em>_</em>`,
+      `<p>${imageBase}/raw-640.jpeg<sup>3</sup></p>`, `${imageBase}/<i>invented-640.avif</i>`,
+      `//foreign.example/go?to=<em>${imageBase}/embedded-640.webp</em>`,
+      `https://foreign.example/redirect?to=<strong>${imageBase}/query</strong>`,
+      `https://foreign.example/dir/<em>${imageBase}/path</em>`,
+      `https://foreign.example/#<i>${imageBase}/fragment</i>`,
+      `${imageBase}/beach-640.avif<sup>1</sup>${imageBase}/bay-640.jpeg`,
+      `<strong>${imageBase}/dune</strong><em>${imageBase}/coast</em>`,
+    ].join('\n\n'))];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    expect(bodyKeys.get(rows[0]!)).toEqual(new Set([
+      'lake', 'pier', 'peak', 'hill', 'cove', 'raw', 'beach', 'bay', 'dune', 'coast',
+    ]));
+  });
+
   it('recognizes a new URI after prose punctuation without losing path or scheme boundaries', async () => {
     const src = `${imageBase}/lake`;
     const variant = `${src}-640.webp`;

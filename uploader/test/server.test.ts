@@ -1894,6 +1894,26 @@ describe('media library', () => {
       } finally { await b.app.close(); }
     });
 
+    it('protects decoded and annotated autolinks before promotion without protecting a foreign redirect', async () => {
+      const b = build();
+      const { cookie } = await authed(b);
+      try {
+        const photo = await seed(b.media, 'lake');
+        const input = draftUsing(`${baseUrl}/other`);
+        const variant = `${photo.src}-640.webp`;
+        input.de.bodyMarkdown = variant.replace(':', '&#58;');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `${variant}<sup>1</sup>`;
+        await b.posts.upsertDraft(saved);
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `//outside.example/?to=**${variant.replace(':', '&colon;')}**`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
     it('keeps originals and variants for formatted URL pastes until only a foreign redirect remains', async () => {
       const b = build();
       const { cookie } = await authed(b);

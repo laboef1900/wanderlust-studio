@@ -42,11 +42,15 @@ const closingQuote: Record<string, string> = { '(': ')', '“': '”', '‘': '�
  * query or fragment. Claim the entire network token even for a non-match:
  * a redirect target is not a second paste. Wrappers only disambiguate
  * adjacent URLs and key underscores; punctuation needn't be a known pair. */
-export function visitPastedUrls(text: string, accept: (url: string) => void): void {
-  if (!text.includes('://')) return;
+export function visitPastedUrls(text: string, accept: (url: string) => void, continuing = false): boolean {
+  // An inline element ends the preceding destination. Carry only whether
+  // that token still owns the next fragment, never its text: a superscript
+  // after an autolink can't extend the filename or manufacture another key.
+  let from = continuing ? text.search(/[\s<>]/) : 0;
+  if (from === -1) return true;
   const urls = /([("'“‘«„»]|\*{1,3}|_{1,3}|~~?)?(?:(https?:\/\/)|[\\/?#])/gi;
   const nextWrap = /[,;:]?(?:[("'“‘«„»]|\*{1,3}|_{1,3}|~~?)(?:https?:)?\/\//iy;
-  let from = 0;
+  urls.lastIndex = from;
   for (let match = urls.exec(text); match; match = urls.exec(text)) {
     const [, open, scheme] = match;
     // A slash (including //host), ? or # before the scheme starts a
@@ -68,18 +72,22 @@ export function visitPastedUrls(text: string, accept: (url: string) => void): vo
     urls.lastIndex = end < text.length && close && text.startsWith(close, end) ? end + close.length : end;
     from = urls.lastIndex;
     if (!paste) continue;
-    let url = text.slice(match.index + (open?.length ?? 0), end);
+    const token = text.slice(match.index + (open?.length ?? 0), end);
     // Unicode punctuation can separate a URL from the next word. Keep
     // letters and digits (including non-ASCII look-alikes) in the token.
-    const delimiter = url.search(/[)"'`|]|[^\p{ASCII}\p{L}\p{M}\p{N}]/u);
-    if (delimiter !== -1) url = url.slice(0, delimiter);
+    const delimiter = token.search(/[)"'`|]|[^\p{ASCII}\p{L}\p{M}\p{N}]/u);
+    let url = delimiter === -1 ? token : token.slice(0, delimiter);
     let last = url.length;
     // Never trim a key character, path separator or percent escape.
     while (last && !/[\p{L}\p{M}\p{N}_/\\%-]/u.test(url[last - 1]!)) last--;
     if (close && url.endsWith(close, last)) last -= close.length;
     if (last !== url.length) url = url.slice(0, last);
     accept(url);
+    // A complete path can be followed by a separate inline autolink.
+    // A path separator, query or fragment still owns a nested target.
+    if (end === text.length) return /[?#]/.test(token) || /[/\\]$/.test(url);
   }
+  return from > 0 && from === text.length;
 }
 
 export interface SavedBodySources {
@@ -96,30 +104,24 @@ export function savedBodySources(html: string): SavedBodySources {
   const links: string[] = [];
   const image = (src: string) => { if (src) images.push(src); };
   const link = (href: string) => { if (href) links.push(href); };
-  // An inline style can split one token across nodes, for example
-  // //outside/?to=<strong>https://…</strong>. Keep it together, but
-  // isolate actual links and block boundaries from the surrounding prose.
-  let text = '';
-  function flush() {
-    if (text) visitPastedUrls(text, link);
-    text = '';
-  }
+  // Keep //outside/?to=<strong>https://…</strong> one token across
+  // formatting. Authored links and block boundaries start fresh tokens.
+  let continuing = false;
   function collect(node: RootContent) {
     if (node.type === 'text') {
-      text += node.value;
+      continuing = visitPastedUrls(node.value, link, continuing);
       return;
     }
     if (node.type !== 'element') return;
     const { tagName, properties } = node;
     const formatting = /^(?:em|strong|del|b|i|s|span|sub|sup)$/.test(tagName);
-    if (!formatting) flush();
+    if (!formatting) continuing = false;
     if (tagName === 'img' || tagName === 'source') visitImageAttributes(properties, image);
     if (tagName === 'a' && typeof properties.href === 'string') link(properties.href);
     for (const child of node.children) collect(child);
-    if (!formatting) flush();
+    if (!formatting) continuing = false;
   }
   for (const node of sanitizedBodyTree(html).children) collect(node);
-  flush();
   return { images, links };
 }
 

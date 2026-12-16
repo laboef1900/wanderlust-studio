@@ -69,9 +69,10 @@ export async function prepareBodyUsage(
   // Retained locales still own their prefixed routes for relative resolution.
   const routes: LanguageConfig = { primary: language.primary, locales: ['de', 'en'] };
   async function collect(row: BodyRow, about = false) {
-    // Bare pastes can be GFM links or surrounded by emphasis. Let the
-    // renderer separate Markdown punctuation from the URL in both cases.
-    if (!/[!<\[]|https?:\/\//i.test(row.bodyMarkdown)) return;
+    // GFM recognizes bare URLs after entity and backslash decoding. Any
+    // part of the scheme or its separators can be encoded; let the real
+    // parser decide rather than duplicating its character-reference rules.
+    if (!/[!<\[&\\]|https?:\/\/|www\./i.test(row.bodyMarkdown)) return;
     const { body } = retargetImageOrigins({ heroSrc: '', images: row.images, body: row.bodyMarkdown }, origin);
     const { images, links } = await bodySources(body);
     if (!images.length && !links.length) return;
