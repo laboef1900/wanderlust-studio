@@ -93,19 +93,23 @@ window.MediaAiDialog = (function () {
       // A retry starts clean: update() shows a stale listError before any count.
       s.listError = '';
       update();
+      const scope = {
+        signal: s.controller.signal,
+        isCurrent: () => session === s && dialog.open && !s.controller.signal.aborted,
+      };
       try {
         const all = await ai.collectAll(
-          (page, pageSize) => opts.client.list({ ...s.query, page, pageSize }), s.controller.signal);
-        if (session === s) s.all = all;
+          (page, pageSize) => opts.client.list({ ...s.query, page, pageSize }, scope), scope.signal);
+        if (scope.isCurrent()) s.all = all;
       } catch (error) {
-        if (session === s) {
+        if (scope.isCurrent()) {
           s.listError = 'Could not list the photos in this view: ' + message(error)
             + '. Close the dialog and open it again to retry.';
         }
       } finally {
         s.collecting = false;
       }
-      update();
+      if (scope.isCurrent()) update();
     }
 
     function open(scope, opener) {

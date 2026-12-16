@@ -1,6 +1,6 @@
 # Media: preserve photo edits and report acknowledged actions (#733)
 
-Design D2 · `laboef1900/wanderlust-studio` · `dev` b51fd8e · #720, #721, #722, #727.
+Design D3 · `laboef1900/wanderlust-studio` · `dev` b51fd8e · #720, #721, #722, #727.
 
 Authors must be able to tell which folder they opened and which actions actually succeeded, even if sign-in expires or requests finish out of order. Preserve the existing Editorial Desk layout, keyboard navigation, native dialog and live status surfaces at desktop and phone widths. No new screen, persistence, service, route, provider, database or public-site change.
 
@@ -19,7 +19,14 @@ Treat the session-sensitive UI as high risk. Trust boundary: authenticated, no-s
 
 **Scoped design exception.** For only the five issues above, the owner's #733 task prompt (Scoped authorization for AI design approval) substitutes independent AI approval for human design pauses under Impeccable `reference/shape.md` (Phase 1 and “Confirm and stop”) and any design-stage application of `CLAUDE.md` “Change Risk and Required Rigor” high-risk human approval. Reason: autonomous delivery of the specified fixes. Risk: missed author intent or cross-account loss. Controls: existing design and security contracts, independent high-effort review of this revision before implementation, negative and race tests, real authenticated browser verification and separate integrated review. Expires at final PR handoff or abandonment. No exception to human security/merge approvals, branch protections, data safety or any non-design rule.
 
-**Independent decision:** GPT-6.3 Astra (high) blocked D1 because a stale Resume could override a later account mismatch. D2 adds the queue fence, ordering tests and serialized queue ownership above. The same independent reviewer approved D2 for all five issues. Human review of the security-sensitive change remains required before merge.
+**Independent decision:** GPT-6.3 Astra (high) blocked D1 because a stale Resume could override a later account mismatch. The same independent reviewer approved D2 with queue fencing, ordering tests and serialized ownership, then approved D3's recovery interactions after integrated review. Human review of the security-sensitive change remains required before merge.
+
+## Recovery interactions (D3)
+
+- A bulk run that already attempted a conditional write must account for its result, including **Unknown** after a lost PATCH and a refused probe. Stopping for session expiry cancels inference and prevents further writes, not evidence of an attempted one. Keep cancellation before a write distinct. Exercise both cases in the real client; no replay.
+- A bulk listing belongs to its dialog opening. Abort retired reads and fence their 401 callback at the transport boundary so a late response cannot terminate a newer session. A current 401 still pauses Media. A locally refused action during a pause is not a new server 401 and cannot invalidate an in-flight Resume. When Resume removes the focused control, restore a usable focus target (the open photo, otherwise the grid or empty state) only if focus would be lost. Preserve focus during queue repaints. Test both successful focus recovery and intervening user movement.
+- Keep the move receipt through reconciliation and background updates, but restore the query count on intentional navigation (folder, filter, page). Preserve unrelated recovery evidence and detail warnings. Cover changed queries and a move finishing across navigation.
+- Session owner handles the first two items including transport, bulk accounting and browser focus assertions, then the outcomes owner handles query feedback. Re-run affected suites and authenticated desktop/phone journeys; independently review the complete resulting diff.
 
 ## Delivery and proof
 

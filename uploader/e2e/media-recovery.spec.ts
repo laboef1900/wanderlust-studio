@@ -115,6 +115,7 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
       const [owner] = await Promise.all([page.waitForResponse(studio.base + '/auth/me'), page.waitForResponse(versions), resume.press('Enter')]);
       expect(owner.ok()).toBe(true);
       await expect(resume).toBeHidden();
+      await expect(title).toBeFocused();
       await expect(title).toHaveValue('Harbour');
       await expect(tile).toHaveAttribute('aria-selected', 'true');
       expect(actions).toEqual(Array(index + 1).fill('GET /ai-config'));

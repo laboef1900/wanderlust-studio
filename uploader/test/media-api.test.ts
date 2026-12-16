@@ -34,6 +34,7 @@ interface Api {
   debounce(fn: (...args: unknown[]) => void, ms: number): (...args: unknown[]) => void;
   makeSequence(): { next(): number; isCurrent(ticket: number): boolean };
   makeClient(opts: Record<string, unknown>): Record<string, (...args: never[]) => Promise<unknown>>;
+  savePatch(client: unknown, key: string, patch: Record<string, unknown>, expect: Record<string, unknown>): Promise<unknown>;
   createUploadQueue(client: unknown, opts?: Record<string, unknown>): {
     initialize(ownerId: string): void;
     pause(): void;
@@ -589,6 +590,23 @@ describe('MediaApi upload queue', () => {
 });
 
 describe('MediaApi fetch client', () => {
+  it('distinguishes a blocked local save from both a server 401 and a lost write', async () => {
+    const api = load();
+    const requests: string[] = [];
+    let expired = 0;
+    const client = api.makeClient({
+      canWrite: () => false,
+      onUnauthed: () => { expired++; },
+      fetch: async (url: string) => { requests.push(url); return { status: 401 }; },
+    });
+    const save = api.savePatch(client, 'a', { title: 'Mine' }, { title: '' });
+    await expect(save).rejects.toMatchObject({ notSent: true });
+    await expect(save).rejects.not.toHaveProperty('status');
+    await expect(save).rejects.not.toHaveProperty('unknown');
+    expect(requests).toEqual([]); // Neither a PATCH nor a recovery GET.
+    expect(expired).toBe(0);
+  });
+
   it('routes a 401 through onUnauthed and surfaces a server error message', async () => {
     const api = load();
     let unauthed = 0;

@@ -279,7 +279,10 @@
   }
 
   function fail(err) {
-    if (err && (err.status === 401 || err.code === 'owner_changed')) { sessionEnded(); return; }
+    // The transport has already handled a server 401. A blocked local
+    // action isn't new session evidence and must not supersede Resume.
+    if (err?.status === 401 || err?.notSent) return;
+    if (err?.code === 'owner_changed') { sessionEnded(); return; }
     say('Error: ' + (err && err.message ? err.message : String(err)));
   }
 
@@ -341,9 +344,10 @@
       var focusedKey = active && $('grid').contains(active) ? active.dataset.key : null;
       var losingBulk = !state.selected.length && (active === $('moveSelected') || $('bulkTools').contains(active));
       var losingDetail = $('detail').contains(active) || active === $('detailJump');
+      var losingEmpty = visible.length && active === $('emptyChoosePhotos');
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
-      if (focusedKey || losingBulk || (losingDetail && $('detail').hidden)) {
+      if (focusedKey || losingBulk || losingEmpty || (losingDetail && $('detail').hidden)) {
         if (visible.length) focusCell(Math.max(0, visible.indexOf(focusedKey)));
         else $('emptyChoosePhotos').focus();
       }
@@ -563,6 +567,14 @@
     var focusId = active.uploadId;
     var focusTarget = null;
     box.innerHTML = '';
+    // Capture at removal, not at click: progress may have replaced Resume,
+    // or the author may have moved elsewhere while /auth/me was pending.
+    if (active.sessionAction && !snap.paused && (!document.activeElement || document.activeElement === document.body)) {
+      if ($('dTitle')) $('dTitle').focus();
+      else if (state.items.length) focusCell(0);
+      else if (!$('mediaEmpty').hidden) $('emptyChoosePhotos').focus();
+      else $('fSearch').focus(); // No first listing yet.
+    }
     if (!snap || !snap.total && !snap.paused) { box.hidden = true; return; }
     box.hidden = false;
     box.appendChild(el('p', 'muted', snap.done + ' of ' + snap.total + ' uploaded'
@@ -1571,7 +1583,7 @@
   }
 
   async function saveDetail(key, current) {
-    if (state.detailSaving) return;
+    if (state.detailSaving || !canWrite()) return;
     if (state.detailRecovery && !current) { detailResult(copy.mediaConditionalReview); return; }
     detailResult('');
     var generation = state.detailGeneration;
@@ -1621,9 +1633,6 @@
       if (state.detailKey === key) detailResult(copy.mediaConditionalSaved);
     } catch (error) {
       if ($('detail').dataset.key !== key) return;
-      if (error.status === 401 || (error.probeError && error.probeError.status === 401)) {
-        fail(error.probeError || error);
-      }
       if ($('dTitle') !== titleInput) return;
       if (error.unsupported || error.unknown || error.status === 409) {
         error.patch = patch;

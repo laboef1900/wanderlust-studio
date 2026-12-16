@@ -2418,6 +2418,7 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.described).toEqual([]);
     expect(page.win.location).toMatchObject({ href: '' });
 
+    resumeButton(page).focus();
     resumeButton(page).click();
     await page.flush();
     expect(page.listRequests).toHaveLength(1);
@@ -2428,6 +2429,7 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.uploadRequests).toHaveLength(uploading ? 2 : 0);
     expect(receipts).toBe(uploading ? 1 : 0);
     expect(page.el('dTitle')).toBe(title);
+    expect(page.activeElement()).toBe(title);
     expect(title.value).toBe('Mine');
     expect(page.el('dAltDe').value).toBe('Mein Text');
     expect(page.el('grid').querySelectorAll('.is-selected').map(node => node.dataset.key)).toEqual(['a']);
@@ -2441,6 +2443,63 @@ describe('media conditional save recovery in real consumers', () => {
       version: 1, patch: { title: 'Mine', alt: { de: 'Mein Text' } }, expect: { title: 'a', alt: { de: 'Original' } },
     } }]);
     expect(page.beforeUnload()).toBe(uploading);
+  });
+
+  it.each([false, true])('retains Resume across progress and restores only lost focus (author moved: %s)', async (moved) => {
+    const pending = Promise.withResolvers<unknown>();
+    let resuming = false;
+    const page = loadPage({ request: url => {
+      if (url === captionUrl) return response(401, {});
+      if (url === '/auth/me' && resuming) return pending.promise;
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Mine');
+    page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'port.jpg' }] } });
+    page.el('dSuggest').click();
+    await page.flush();
+    resuming = true;
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    page.uploadRequests[0]!.progress(1, 3);
+    expect(page.activeElement()).toBe(resumeButton(page));
+    const before = page.itemReads.slice();
+    if (moved) {
+      page.el('dSave').focus();
+      page.el('dSave').click(); // A local refusal is not evidence of a new 401.
+      await page.flush();
+      expect(page.itemReads).toEqual(before);
+      expect(page.el('dCompare').textContent).toBe('');
+      expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    }
+    page.uploadRequests[0]!.progress(2, 3);
+    expect(page.activeElement()).toBe(moved ? page.el('dSave') : resumeButton(page));
+    pending.resolve(await response(200, { userId: ownerId, isAdmin: true }));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.listRequests).toHaveLength(1);
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+    await page.flush();
+    expect(page.activeElement()).toBe(page.el(moved ? 'dSave' : 'dTitle'));
+    expect(page.el('dTitle').value).toBe('Mine');
+    expect(page.patches).toEqual([]);
+    expect(page.uploadRequests).toHaveLength(1);
+  });
+
+  it.each([false, true])('hands Resume focus to the grid or empty action without an open photo (empty: %s)', async (empty) => {
+    let expired = false;
+    const page = loadPage({ request: url => url === '/auth/me' && expired ? response(401, {}) : undefined });
+    const items = empty ? [] : [item('a')];
+    await showLibrary(page, items);
+    expired = true;
+    page.focus();
+    await page.flush();
+    expired = false;
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items, total: items.length });
+    await page.flush();
+    expect(page.activeElement()).toBe(empty ? page.el('emptyChoosePhotos') : tiles(page)[0]);
   });
 
   it.each(['mismatch', '401'])('rejects a delayed Resume after a newer %s, and ignores an older 401 after success', async (event) => {
@@ -2549,6 +2608,62 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.patches).toEqual([]);
   });
 
+  it.each(['close gap', 'reopened', 'resumed'])('retires the whole-view transport and ignores its late 401 (%s)', async (stage) => {
+    let signal: AbortSignal | undefined;
+    const page = loadPage({ request: (url, init) => {
+      if (url === captionUrl && stage === 'resumed') return response(401, {});
+      if (url.startsWith('/media?') && init?.signal && !signal) signal = init.signal;
+    } });
+    const items = [item('a')];
+    await showLibrary(page, items);
+    page.el('aiAll').click();
+    const stale = page.listRequests.shift()!;
+    await page.flush();
+    const dialog = page.el('aiDialog');
+    if (stage === 'close gap') {
+      // A native close clears `open` before the queued close event runs.
+      dialog.open = false;
+      expect(signal?.aborted).toBe(false);
+    } else if (stage === 'reopened') {
+      page.el('aiCancel').click();
+      page.el('aiAll').click();
+      page.listRequests.shift()!.resolve({ items, total: 1 });
+      await page.flush();
+    } else {
+      resumeButton(page).click();
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items, total: 1 });
+      await page.flush();
+    }
+    if (stage !== 'close gap') expect(signal?.aborted).toBe(true);
+    stale.fail(401, 'unauthorized');
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.el('out').textContent).toBe('1 photo');
+    if (stage === 'close gap') dialog.dispatch('close');
+    expect(signal?.aborted).toBe(true);
+    if (stage === 'reopened') {
+      expect(dialog.open).toBe(true);
+      expect(page.el('aiStart').disabled).toBe(false);
+      expect(page.el('aiSummary').textContent).toContain('1 of 1 photo');
+    }
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+  });
+
+  it('still pauses Media for a current whole-view listing 401', async () => {
+    const page = loadPage();
+    await showLibrary(page, [item('a')]);
+    page.el('aiAll').click();
+    page.listRequests.shift()!.fail(401, 'unauthorized');
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(resumeButton(page).disabled).toBe(false);
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+  });
+
   it('abandons the whole-view listing when configuration expires, leaving the opener and recovery usable', async () => {
     const page = loadPage({ request: url => url === captionUrl ? response(401, {}) : undefined });
     await showLibrary(page, [item('a')]);
@@ -2591,6 +2706,45 @@ describe('media conditional save recovery in real consumers', () => {
     page.el('aiCancel').click();
     expect(page.el('aiDialog').open).toBe(false);
     expect(resumeButton(page).disabled).toBe(false);
+  });
+
+  it.each(['preflight', 'patch', 'probe'])('retains attempted bulk write evidence on a %s 401 without replay', async (stage) => {
+    let reads = 0, writes = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'PATCH') {
+        writes++;
+        return stage === 'patch' ? response(401, {}) : Promise.reject(new Error('lost'));
+      }
+      if (url === '/media/items/a') {
+        reads++;
+        return stage === 'preflight' || reads === 2 ? response(401, {}) : response(200, item('a'));
+      }
+    } });
+    const items = [item('a'), item('b')];
+    await showLibrary(page, items);
+    page.el('aiAll').click();
+    page.listRequests.shift()!.resolve({ items, total: 2 });
+    await page.flush();
+    page.el('aiStart').click();
+    await page.flush();
+    const attempted = stage !== 'preflight';
+    expect(page.el('aiSummary').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']
+      + (attempted ? ' Saved 0, skipped 0, failed 1, not processed 1.' : ' Saved 0, skipped 0, failed 0, not processed 2.'));
+    expect(page.el('aiFailures').hidden).toBe(!attempted);
+    if (attempted) expect(page.el('aiFailures').querySelector('.media-key')?.textContent).toBe('a');
+    if (stage === 'probe') expect(page.el('aiFailures').textContent).toContain(ui.en['editor.chrome.mediaConditionalUnknown']);
+    expect(page.el('aiBar').value).toBe(attempted ? 1 : 0);
+    page.el('aiCancel').click();
+    page.listRequests.shift()!.resolve({ items, total: 2 });
+    await page.flush();
+    resumeButton(page).click();
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items, total: 2 });
+    await page.flush();
+    expect(page.described).toEqual([items[0]!.thumbSrc]);
+    expect(reads).toBe(stage === 'probe' ? 2 : 1);
+    expect(writes).toBe(attempted ? 1 : 0);
+    expect(page.patches).toEqual([]);
   });
 
   it('displays bulk AI mixed results, never claims nothing changed, and does not replay', async () => {

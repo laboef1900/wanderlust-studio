@@ -389,21 +389,30 @@ window.MediaApi = (function () {
     var fetchImpl = (opts && opts.fetch) || window.fetch.bind(window);
     var XHR = (opts && opts.XMLHttpRequest) || window.XMLHttpRequest;
 
-    async function request(method, url, body, bounded) {
+    async function request(method, url, body, bounded, scope) {
       if (method !== 'GET' && url !== '/media/lookup' && opts && opts.canWrite && !opts.canWrite()) {
-        throw Object.assign(new Error('session_ended'), { status: 401 });
+        throw Object.assign(new Error('session_ended'), { notSent: true });
       }
       var controller = bounded ? new AbortController() : null;
       var timer;
       var init = { method: method, cache: 'no-store' };
       if (controller) init.signal = controller.signal;
+      if (scope) {
+        if (!scope.isCurrent()) throw new Error('read_cancelled');
+        init.signal = scope.signal;
+      }
       if (body !== undefined) {
         init.headers = { 'content-type': 'application/json' };
         init.body = JSON.stringify(body);
       }
       var work = async function () {
         var res = await fetchImpl(url, init);
-        if (res.status === 401) { onUnauthed(); throw Object.assign(new Error('unauthorized'), { status: 401 }); }
+        if (res.status === 401) {
+          // The native dialog can already be closed while its close event
+          // (and hence the abort) is still queued.
+          if (!scope || scope.isCurrent()) onUnauthed();
+          throw Object.assign(new Error('unauthorized'), { status: 401 });
+        }
         var parsed;
         try { parsed = await res.json(); } catch (e) {
           throw Object.assign(new Error('invalid_response'), { status: res.status, unknown: res.ok || res.status >= 500 });
@@ -479,7 +488,7 @@ window.MediaApi = (function () {
     }
 
     return {
-      list: function (state) { return request('GET', '/media' + listQuery(state)); },
+      list: function (state, scope) { return request('GET', '/media' + listQuery(state), undefined, false, scope); },
       get: function (key) { return request('GET', '/media/items/' + key, undefined, true); },
       patch: function (key, patch, expect) {
         var conditional = window.MediaConditional.canonicalizeConditional({ conditional: { version: 1, patch: patch, expect: expect } });
@@ -504,7 +513,7 @@ window.MediaApi = (function () {
   // ---- upload queue -------------------------------------------------------
 
   function isUnknown(error) {
-    return !!error.unknown || !error.status || error.status >= 500 || error.status === 429;
+    return !error.notSent && (!!error.unknown || !error.status || error.status >= 500 || error.status === 429);
   }
 
   /**
