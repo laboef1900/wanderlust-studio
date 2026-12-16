@@ -556,15 +556,17 @@ Identity lives in Postgres with content; operational settings remain in `setting
   accepted. Unchanged stored entries may outlive a host change; restore validates shape without
   binding the dump to its old host. The build revalidates and retargets images to the current
   image origin before rendering. The picker offers ready items, but a save does not verify file
-  existence or dimensions. Deleting a referenced photo can break its portrait until replaced.
+  existence or dimensions. Media deletion checks the saved portrait in **both** locales,
+  even when one is disabled. That check cannot repair a file already missing from storage.
 - Social links are bounded (six), `https:` only, without credentials, whitespace/control
   characters, IP literals or loopback destinations. Labels are plain text. Rendered links use
   escaped text/attribute interpolation and `rel="noopener noreferrer"`, never raw HTML.
 - Identity reaches HTML/JSON-LD/RSS through escaping serializers; admin consumers use
   `textContent`. The unauthenticated copy script exposes only site name, the localized studio
   descriptor and reserved canonical origin, never author identity, social links or credentials.
-- Runtime identity reads use a boot-loaded cache refreshed on successful saves, not a
-  per-request DB lookup. The build captures identity, assets and content in one exported
+- Runtime identity reads normally use a boot-loaded cache refreshed on successful saves.
+  Media usage reads the validated portrait map from Postgres instead: a lost save response
+  can leave that cache behind a committed change. The build captures identity, assets and content in one exported
   PostgreSQL snapshot under the exclusive lock; child loaders import it before reading.
   Malformed snapshots fail closed, preserving the live release. Builder-set internal env
   values override inherited ones. The exporter is bounded by the build deadline and released.
