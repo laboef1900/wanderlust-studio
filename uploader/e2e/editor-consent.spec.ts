@@ -440,3 +440,53 @@ test('a German-only save leaves an English draft recoverable after English is re
     if ((await mode.json()).locales.includes('en')) await switchLanguages(['de']);
   }
 });
+
+test('an old revision arriving while first Publish is pending cannot replace the locked slug', async ({ page }) => {
+  const check = await openEditor(page, '/admin/about.html?key=legal');
+  const slug = page.locator('#deSlug');
+  await expect(slug).toHaveValue('legal');
+  await slug.fill('legal-notice');
+  await title(page).fill('New legal notice');
+  await savePage(page);
+  const revision = page.getByRole('button', { name: /Restore the revision/ }).first();
+  const dialog = page.getByRole('dialog');
+  const publishPath = studio.base + '/pages/legal/publish';
+  const proceed = Promise.withResolvers<void>();
+  await page.route(publishPath, async route => {
+    await proceed.promise;
+    await route.continue();
+  });
+  const publish = page.waitForResponse(publishPath, { timeout: 120_000 });
+  try {
+    await whileHeld(page, '**/pages/legal/revisions/*', () => revision.click(), async () => {
+      await page.locator('#publishBtn').click();
+      await Promise.all([
+        page.waitForRequest(publishPath),
+        dialog.getByRole('button', { name: 'Publish', exact: true }).click(),
+      ]);
+      await expect(slug).not.toBeEditable();
+      await title(page).fill('Typing during publish');
+    });
+    await expect(page.locator('#actionError')).toHaveText(ui.en['editor.chrome.pagesChanged']);
+    await expect(dialog).toBeHidden();
+  } finally { proceed.resolve(); }
+  expect((await publish).status()).toBe(200);
+  await page.unroute(publishPath);
+  await expect(page.locator('#unpublishBtn')).toBeVisible();
+  await expect(title(page)).toHaveValue('Typing during publish');
+  await expect(slug).not.toBeEditable();
+  await expect(slug).toHaveValue('legal-notice');
+  expect(await storedPage('legal')).toMatchObject({ title: 'New legal notice', slug: 'legal-notice' });
+
+  await revision.click();
+  await dialog.getByRole('button', { name: 'Load revision' }).click();
+  await expect(title(page)).toHaveValue('Legal notice');
+  await expect(slug).toHaveValue('legal-notice');
+  await page.locator('#saveBtn').click();
+  const saved = page.waitForResponse(r => r.url() === studio.base + '/pages/legal' && r.request().method() === 'PUT',
+    { timeout: 120_000 });
+  await dialog.getByRole('button', { name: 'Save & rebuild' }).click();
+  expect((await saved).status()).toBe(200);
+  expect(await storedPage('legal')).toMatchObject({ title: 'Legal notice', slug: 'legal-notice' });
+  check('PUT /pages/legal', 'POST /pages/legal/publish', 'PUT /pages/legal');
+});
