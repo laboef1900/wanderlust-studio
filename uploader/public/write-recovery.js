@@ -397,7 +397,7 @@ window.WriteRecovery = (function () {
       attempts.pop(); // The sole attempt: no prior evidence or edits at dispatch.
       pristineSave = null;
     }
-    async function probe(checked = false, awaitingId = null) {
+    async function probe(checked = false, awaitingId = null, onRead) {
       if (!owner || paused) return false;
       verifiedScope = null;
       needsProbe = true;
@@ -416,6 +416,7 @@ window.WriteRecovery = (function () {
         if (!canAdopt(body.ownerUserId)) { observeOwner(body.ownerUserId); return false; }
         if (!validContent(body) || options.validateStored && !options.validateStored(body, resource())
           || !(body.lastSaveId === null || (options.kind === 'pages' ? uuid.test(body.lastSaveId) : typeof body.lastSaveId === 'string'))) throw new Error('unsupported');
+        onRead?.(body);
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
         if (matched) return await adopt(body, matched, false, checked) && (awaitingId === null || matched.saveId === awaitingId);
         // A 409 may be the replay of our own commit. Only an unmatched,
@@ -426,6 +427,9 @@ window.WriteRecovery = (function () {
         }
         if (unsafeRestore || body.updatedAt !== options.base()) compareStored(body);
         else {
+          // A pre-creation draft may be back at its null base after deletion.
+          // Keep the explicit choice, but never offer the old stored page.
+          if (options.kind === 'pages' && comparison) comparison = body;
           const version = options.languageUpdatedAt?.();
           if (pageVersion(version)) verifiedScope = { base: body.updatedAt, time: Date.parse(version) };
           needsProbe = false;
@@ -500,13 +504,13 @@ window.WriteRecovery = (function () {
     }
     // Restoring, Check again and resuming the account share the same read
     // lock. An initial restore must not race a second probe from the panel.
-    async function checkStored(checked = false) {
+    async function checkStored(checked = false, onRead) {
       if (busy || paused) return false;
       // A pristine page without an installed base needs its initial GET and
       // restore offer, not a conflict comparison against an empty manuscript.
       if (options.resumeInitial && pageDecisionReady() && options.resumeInitial()) return false;
       busy = true;
-      try { return await probe(checked); } finally { busy = false; render(); }
+      try { return await probe(checked, null, onRead); } finally { busy = false; render(); }
     }
     check.addEventListener('click', () => checkStored(true));
     resume.addEventListener('click', async () => {
@@ -527,8 +531,11 @@ window.WriteRecovery = (function () {
           pauseMessage = '';
         }
         paused = false; render();
-        await checkStored(true);
-        if (!paused && epoch === ownerEpoch) options.onResumed?.(comparison);
+        // Only this Continue's validated read establishes presence. A retained
+        // comparison can outlive a failed probe or a return to the local base.
+        let current;
+        await checkStored(true, body => { current = body; });
+        if (current && !paused && epoch === ownerEpoch) options.onResumed?.(current);
       } catch (_) { /* stays paused, never a replay */ }
       finally {
         if (resumingEpoch === epoch) { resumingEpoch = null; render(); }

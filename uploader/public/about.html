@@ -719,10 +719,10 @@
       // Keep the latest request even on failure. Only a later Continue may
       // retry it; an empty list is complete and a receipt starts its own read.
       let revisionRead = null;
-      function resumeRevisions(comparison) {
-        // An unsafe base blocks writes, not history. A probe can confirm
-        // deletion elsewhere while the old page stays installed for review.
-        if (!storedPage || pageDeleted || currentRead() || (comparison ?? storedPage).updatedAt === null) return;
+      function resumeRevisions(current = storedPage) {
+        // The validated read can confirm deletion even while the old page
+        // remains installed for review. An unsafe base alone blocks only writes.
+        if (!storedPage || pageDeleted || currentRead() || current.updatedAt === null) return;
         if (revisionRead?.complete || revisionRead?.epoch === writeRecovery.ownerEpoch()) return;
         loadRevisions().catch(() => {});
       }
