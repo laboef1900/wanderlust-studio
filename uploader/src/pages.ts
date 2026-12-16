@@ -56,7 +56,7 @@ export interface PageSaveOptions {
   expectAbsent?: boolean;
   validate?: (pair: StoredPagePair, language: LanguageConfig, client?: DbClient) => Promise<void>;
 }
-interface PageRemovalVersions { updatedAt: Date; navigationUpdatedAt: Date }
+interface PageRemovalVersions { updatedAt: Date; navigationUpdatedAt: Date; languageUpdatedAt: Date }
 export interface PageRemoval extends PageRemovalVersions {
   key: string; titles: Record<Locale, string>; paths: string[]; revisions: number;
   navigation: PageNavReference[]; bodyReferences: number; published: boolean;
@@ -130,18 +130,20 @@ function stamp(pair: StoredPagePair, mode: LanguageConfig): void {
 }
 type ExistingPage = StoredPagePair & { updatedAt: Date };
 interface NavigationSnapshot { config: Navigation; updatedAt: Date }
-function assertRemovalCurrent(pair: ExistingPage, nav: NavigationSnapshot, reviewed: PageRemovalVersions): void {
-  if (reviewed.updatedAt.getTime() !== pair.updatedAt.getTime() || reviewed.navigationUpdatedAt.getTime() !== nav.updatedAt.getTime()) {
-    throw new PageError('Page or navigation changed. Review deletion again.', 'conflict');
+function assertRemovalCurrent(pair: ExistingPage, mode: LanguageState, nav: NavigationSnapshot, reviewed: PageRemovalVersions): void {
+  if (reviewed.updatedAt.getTime() !== pair.updatedAt.getTime()
+    || reviewed.navigationUpdatedAt.getTime() !== nav.updatedAt.getTime()
+    || reviewed.languageUpdatedAt.getTime() !== mode.updatedAt.getTime()) {
+    throw new PageError('Page, navigation or language changed. Review deletion again.', 'conflict');
   }
 }
-function removal(pair: ExistingPage, mode: LanguageConfig, nav: NavigationSnapshot, revisions: number, bodies: readonly string[]): PageRemoval {
+function removal(pair: ExistingPage, mode: LanguageState, nav: NavigationSnapshot, revisions: number, bodies: readonly string[]): PageRemoval {
   const paths = pagePaths(pair, mode);
   // Unpublishing retains slug claims and inbound body links, but removes live paths.
   const referencedPaths = pair.status === 'published' ? paths : assignedPagePaths(pair, mode);
   return { key: pair.key, titles: { de: pair.de.title, en: pair.en.title }, paths, revisions,
     navigation: pageNavReferences(nav.config, pair.key), bodyReferences: bodies.filter((body) => referencedPaths.some((path) => body.includes(path))).length,
-    updatedAt: pair.updatedAt, navigationUpdatedAt: nav.updatedAt, published: pair.status === 'published' };
+    updatedAt: pair.updatedAt, navigationUpdatedAt: nav.updatedAt, languageUpdatedAt: mode.updatedAt, published: pair.status === 'published' };
 }
 function fixed(key: string): void { if (key === 'about') throw new PageError('About cannot be deleted or unpublished.', 'page_fixed'); }
 function requireExisting(pair: StoredPagePair | undefined): asserts pair is ExistingPage {
@@ -194,10 +196,10 @@ export function memoryPageStore(language: LanguageStore = memoryLanguageStore(),
       return { ...structuredClone(pair), galleryWarnings };
     });
   }
-  async function info(pair: ExistingPage, mode: LanguageConfig): Promise<PageRemoval> {
+  async function info(pair: ExistingPage, mode: LanguageState): Promise<PageRemoval> {
     const bodies = [...pairs.values()].filter((p) => p.key !== pair.key).flatMap((p) => [p.de.bodyMarkdown, p.en.bodyMarkdown]);
     const stories = await options.storyBodies?.() ?? memoryStoryBodies(language);
-    // The returned dates and link labels must not grant write access to either store.
+    // The returned dates and link labels must not grant write access to the stores.
     return structuredClone(removal(pair, mode, nav, revisions.get(pair.key)?.length ?? 0, bodies.concat(stories)));
   }
   const store: PageStore = {
@@ -223,7 +225,7 @@ export function memoryPageStore(language: LanguageStore = memoryLanguageStore(),
       return language.runExclusive(async (mode) => {
         fixed(key);
         const pair = pairs.get(key); requireExisting(pair);
-        assertRemovalCurrent(pair, nav, reviewed);
+        assertRemovalCurrent(pair, mode, nav, reviewed);
         const result = await info(pair, mode);
         nav.config = withoutPageNavigation(nav.config, key);
         nav.updatedAt = new Date(Math.max(Date.now(), nav.updatedAt.getTime() + 1));
@@ -327,7 +329,7 @@ export function pgPageStore(pool: DbPool, options: { imageOrigin?: string } = {}
     if (!rows[0]) throw new Error('Navigation singleton is missing');
     return { config: validateNavigation(rows[0].config), updatedAt: rows[0].updated_at };
   }
-  async function info(client: DbClient, pair: ExistingPage, mode: LanguageConfig, nav: NavigationSnapshot): Promise<PageRemoval> {
+  async function info(client: DbClient, pair: ExistingPage, mode: LanguageState, nav: NavigationSnapshot): Promise<PageRemoval> {
     const { key } = pair;
     const revs = await client.query<{ count: string }>('SELECT count(*) FROM page_revisions WHERE key=$1', [key]);
     const bodies = await client.query<{ body: string }>(`SELECT body_markdown AS body FROM posts UNION ALL SELECT published_snapshot->>'body_markdown' FROM posts WHERE published_snapshot IS NOT NULL UNION ALL SELECT body_markdown FROM pages WHERE key<>$1`, [key]);
@@ -372,7 +374,7 @@ export function pgPageStore(pool: DbPool, options: { imageOrigin?: string } = {}
         await lockContentNamespaces(client);
         // A writer may commit while we wait. Check, report and prune only the row we locked.
         const nav = await readNavigation(client, true);
-        assertRemovalCurrent(pair, nav, reviewed);
+        assertRemovalCurrent(pair, mode, nav, reviewed);
         const result = await info(client, pair, mode, nav);
         await client.query('DELETE FROM pages WHERE key=$1', [key]);
         await client.query('DELETE FROM page_revisions WHERE key=$1', [key]);

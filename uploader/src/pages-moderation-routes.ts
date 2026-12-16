@@ -169,13 +169,15 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
   app.delete<PageRoute>('/pages/:key', { preHandler: requireAdmin }, async (req, reply) => {
     try {
       const body = req.body;
-      if (!isPlainObject(body) || Object.keys(body).length !== 2 || !Object.hasOwn(body, 'updatedAt') || !Object.hasOwn(body, 'navigationUpdatedAt')) {
+      if (!isPlainObject(body) || Object.keys(body).length !== 3 || !Object.hasOwn(body, 'updatedAt')
+        || !Object.hasOwn(body, 'navigationUpdatedAt') || !Object.hasOwn(body, 'languageUpdatedAt')) {
         throw new PageError('Invalid page deletion payload.');
       }
       const updatedAt = parseStrictIsoUtc(body.updatedAt);
       const navigationUpdatedAt = parseStrictIsoUtc(body.navigationUpdatedAt);
-      if (!updatedAt || !navigationUpdatedAt) throw new PageError('Invalid page deletion timestamps.');
-      const removed = await cfg.pages.remove(req.params.key, { updatedAt, navigationUpdatedAt });
+      const languageUpdatedAt = parseStrictIsoUtc(body.languageUpdatedAt);
+      if (!updatedAt || !navigationUpdatedAt || !languageUpdatedAt) throw new PageError('Invalid page deletion timestamps.');
+      const removed = await cfg.pages.remove(req.params.key, { updatedAt, navigationUpdatedAt, languageUpdatedAt });
       return pageRebuild(reply, removed, removed.published);
     } catch (error) { return pageFailure(error, reply); }
   });

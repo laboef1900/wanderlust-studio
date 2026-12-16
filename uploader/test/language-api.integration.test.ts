@@ -32,6 +32,7 @@ const modes: [LanguageConfig, LanguageConfig, LanguageConfig, LanguageConfig] = 
   { primary: 'de', locales: ['de', 'en'] }, { primary: 'en', locales: ['en', 'de'] },
   { primary: 'de', locales: ['de'] }, { primary: 'en', locales: ['en'] },
 ];
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
@@ -84,7 +85,7 @@ async function fixture(initial: LanguageConfig = modes[0]!, pool?: DbPool, onboa
       shared: { date: '2026-10-27', countryCode: 'DE', region: 'europe', coordinates: { lat: 1, lng: 2 } },
       de: locale('de'), en: locale('en') });
   }
-  return { app, language, posts, pages, media, cookies, login, put, story, build, dir,
+  return { app, language, posts, pages, navigation, media, cookies, login, put, story, build, dir,
     failBuild: () => { outcome = { ok: false, attemptId: 'failed', code: 'internal', error: buildFailureMessage('internal') }; },
     recoverBuild: () => { outcome = { ok: true, attemptId: 'recovered-release', release: 'recovered-release' }; } };
 }
@@ -375,6 +376,10 @@ describe('editable page API lifecycle', () => {
     de: { title: 'Kontakt', bodyMarkdown: 'Schreib mir.', images: {}, slug: 'kontakt' },
     en: { title: 'Contact', bodyMarkdown: 'Write to me.', images: {}, slug: 'contact' },
   });
+  interface DeletionTokens { updatedAt: string | Date; navigationUpdatedAt: string | Date; languageUpdatedAt: string | Date }
+  function deletionTokens({ updatedAt, navigationUpdatedAt, languageUpdatedAt }: DeletionTokens) {
+    return { updatedAt, navigationUpdatedAt, languageUpdatedAt };
+  }
   it.each(['about', 'contact', 'privacy', 'legal'])('requires and privately reconciles the captured owner/save identity for %s', async key => {
     const f = await fixture();
     const before = await f.pages.get(key);
@@ -439,8 +444,7 @@ describe('editable page API lifecycle', () => {
     const review = await f.app.inject({ url: '/pages/contact/deletion', cookies: f.cookies });
     expect(review.statusCode).toBe(200);
     expect(review.headers['cache-control']).toBe('no-store');
-    const { updatedAt, navigationUpdatedAt } = review.json();
-    const deleted = await f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies: f.cookies, payload: { updatedAt, navigationUpdatedAt } });
+    const deleted = await f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies: f.cookies, payload: deletionTokens(review.json()) });
     expect(deleted.statusCode).toBe(200); expect(f.build).toHaveBeenCalledTimes(2);
     expect(deleted.json().saved).toEqual(review.json());
     for (const path of ['/pages/contact/revisions', '/pages/contact/revisions/' + rev.id, '/pages/contact/preview?locale=en']) {
@@ -448,18 +452,19 @@ describe('editable page API lifecycle', () => {
     }
   });
 
-  it('requires both canonical deletion tokens and rejects stale or missing pages without building', async () => {
+  it('requires all three canonical deletion tokens and rejects stale or missing pages without building', async () => {
     const f = await fixture();
     await f.pages.save({ key: 'contact', de: { locale: 'de', ...payload().de }, en: { locale: 'en', ...payload().en } });
     await f.pages.publish('contact');
     const published = await f.pages.get('contact');
-    const { updatedAt, navigationUpdatedAt } = (await f.app.inject({ url: '/pages/contact/deletion', cookies: f.cookies })).json();
-    const tokens = { updatedAt, navigationUpdatedAt };
+    const tokens = deletionTokens((await f.app.inject({ url: '/pages/contact/deletion', cookies: f.cookies })).json());
+    const { updatedAt, navigationUpdatedAt, languageUpdatedAt } = tokens;
     const request = { method: 'DELETE', url: '/pages/contact', cookies: f.cookies } as const;
-    for (const body of [undefined, {}, [], { updatedAt }, { navigationUpdatedAt }, { ...tokens, extra: true }]) {
+    for (const body of [undefined, {}, [], { updatedAt }, { navigationUpdatedAt }, { updatedAt, navigationUpdatedAt },
+      { updatedAt, languageUpdatedAt }, { navigationUpdatedAt, languageUpdatedAt }, { ...tokens, extra: true }]) {
       expect((await f.app.inject({ ...request, payload: body })).statusCode).toBe(400);
     }
-    for (const key of ['updatedAt', 'navigationUpdatedAt']) {
+    for (const key of Object.keys(tokens)) {
       for (const invalid of [null, 0, false, '', '2026-12-16', '2026-12-16T00:00:00Z', '2026-12-16T00:00:00.000+00:00', '2026-02-30T00:00:00.000Z']) {
         expect((await f.app.inject({ ...request, payload: { ...tokens, [key]: invalid } })).statusCode).toBe(400);
       }
@@ -482,8 +487,8 @@ describe('editable page API lifecycle', () => {
     const published = await f.pages.get('contact');
     const history = await f.pages.listRevisions('contact');
     const review = async () => (await f.app.inject({ url: '/pages/contact/deletion', cookies: f.cookies })).json();
-    const remove = ({ updatedAt, navigationUpdatedAt }: { updatedAt: string; navigationUpdatedAt: string }) =>
-      f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies: f.cookies, payload: { updatedAt, navigationUpdatedAt } });
+    const remove = (info: DeletionTokens) =>
+      f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies: f.cookies, payload: deletionTokens(info) });
     const first = await review();
     expect(first.navigation).toEqual([]);
     const config = structuredClone(DEFAULT_NAVIGATION);
@@ -510,6 +515,38 @@ describe('editable page API lifecycle', () => {
     expect((await f.app.inject({ url: '/settings/navigation', cookies: f.cookies })).json().config).toEqual(DEFAULT_NAVIGATION);
   });
 
+  it.skipIf(!databaseUrl)('refuses deletion when re-enabling a previously published URL changes only the PostgreSQL language version', async () => {
+    const f = await fixture(modes[0], await consentPool());
+    await f.pages.save({ key: 'contact', de: { locale: 'de', ...payload().de }, en: { locale: 'en', ...payload().en } });
+    await f.pages.publish('contact');
+    const published = await f.pages.get('contact');
+    expect(published.en.publishedAt).toBeInstanceOf(Date);
+    const history = await f.pages.listRevisions('contact');
+    expect(history).toHaveLength(1);
+    const { config, updatedAt } = await f.navigation.get();
+    config.footer.push({ kind: 'page', target: 'contact' });
+    const nav = await f.navigation.save(config, updatedAt.toISOString());
+    const review = async () => (await f.app.inject({ url: '/pages/contact/deletion', cookies: f.cookies })).json();
+    const disabled = await f.put(modes[2]);
+    expect(disabled.statusCode).toBe(200);
+    const first = await review();
+    expect(first).toMatchObject({ paths: ['/kontakt/'], languageUpdatedAt: disabled.json().updatedAt,
+      navigation: [{ slot: 'footer', index: 1 }], navigationUpdatedAt: nav.updatedAt.toISOString() });
+
+    const enabled = await f.put(modes[0]);
+    expect(enabled.statusCode).toBe(200);
+    expect(enabled.json().updatedAt).not.toBe(first.languageUpdatedAt);
+    f.build.mockClear();
+    const stale = await f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies: f.cookies, payload: deletionTokens(first) });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().code).toBe('conflict');
+    expect(f.build).not.toHaveBeenCalled();
+    expect(await f.pages.get('contact')).toEqual(published);
+    expect(await f.pages.listRevisions('contact')).toEqual(history);
+    expect(await f.navigation.get()).toMatchObject({ config, updatedAt: nav.updatedAt });
+    expect(await review()).toEqual({ ...first, paths: ['/kontakt/', '/en/contact/'], languageUpdatedAt: enabled.json().updatedAt });
+  });
+
   it('keeps page reads at session level and every mutation/deletion scope admin-only', async () => {
     const f = await fixture(); const author = await f.login(false);
     await f.pages.save({ key: 'contact', de: { locale: 'de', ...payload().de }, en: { locale: 'en', ...payload().en } });
@@ -520,10 +557,10 @@ describe('editable page API lifecycle', () => {
     for (const [method, path] of [['PUT', '/pages/contact'], ['POST', '/pages/contact/publish'], ['POST', '/pages/contact/unpublish']] as const) {
       expect((await injectAuthoring(f.app, { method, url: path, cookies: author, payload: payload() })).statusCode).toBe(403);
     }
-    const { updatedAt, navigationUpdatedAt } = await f.pages.removalInfo('contact');
+    const tokens = deletionTokens(await f.pages.removalInfo('contact'));
     for (const [cookies, status] of [[undefined, 401], [author, 403]] as const) {
       expect((await f.app.inject({ url: '/pages/contact/deletion', cookies })).statusCode).toBe(status);
-      expect((await f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies, payload: { updatedAt, navigationUpdatedAt } })).statusCode).toBe(status);
+      expect((await f.app.inject({ method: 'DELETE', url: '/pages/contact', cookies, payload: tokens })).statusCode).toBe(status);
     }
     expect(f.build).not.toHaveBeenCalled();
     expect((await injectAuthoring(f.app, { method: 'PUT', url: '/pages/new-kind', cookies: f.cookies, payload: payload() })).json()).toMatchObject({ code: 'unknown_page_kind' });
@@ -531,7 +568,7 @@ describe('editable page API lifecycle', () => {
     const about = await f.pages.removalInfo('about');
     for (const [method, path] of [['DELETE', '/pages/about'], ['POST', '/pages/about/unpublish']] as const) {
       const response = await f.app.inject({ method, url: path, cookies: f.cookies,
-        ...(method === 'DELETE' ? { payload: { updatedAt: about.updatedAt, navigationUpdatedAt: about.navigationUpdatedAt } } : {}) });
+        ...(method === 'DELETE' ? { payload: deletionTokens(about) } : {}) });
       expect(response.statusCode).toBe(409);
       expect(response.json().code).toBe('page_fixed');
     }
@@ -632,25 +669,26 @@ describe('revision restoration with a disabled language', () => {
   });
 });
 
-const databaseUrl = process.env.TEST_DATABASE_URL;
+async function consentPool() {
+  const schema = `consent_${randomUUID().replaceAll('-', '')}`;
+  const observer = new pg.Pool({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
+  cleanups.push(async () => {
+    await pool.end();
+    await observer.query(`DROP SCHEMA ${schema} CASCADE`);
+    await observer.end();
+  });
+  await observer.query(`CREATE SCHEMA ${schema}`);
+  await ensureSchema(pool);
+  return pool;
+}
+
 for (const backend of ['memory', 'postgres'] as const) {
   const suite = backend === 'postgres' && !databaseUrl ? describe.skip : describe;
   suite(`${backend} draft consent during language activation`, () => {
     it.each(['de', 'en'] as const)('refuses a pending restore when %s becomes enabled after consent validation', async (secondary) => {
       const primary = secondary === 'de' ? 'en' : 'de';
-      let pool: pg.Pool | undefined;
-      if (backend === 'postgres') {
-        const schema = `consent_${randomUUID().replaceAll('-', '')}`;
-        const observer = new pg.Pool({ connectionString: databaseUrl });
-        pool = new pg.Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
-        cleanups.push(async () => {
-          await pool!.end();
-          await observer.query(`DROP SCHEMA ${schema} CASCADE`);
-          await observer.end();
-        });
-        await observer.query(`CREATE SCHEMA ${schema}`);
-        await ensureSchema(pool);
-      }
+      const pool = backend === 'postgres' ? await consentPool() : undefined;
       const f = await fixture({ primary, locales: [primary, secondary] }, pool);
       const original = await f.story();
       const tk = original.translationKey;

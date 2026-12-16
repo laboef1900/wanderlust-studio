@@ -86,6 +86,7 @@ describe('closed page lifecycle', () => {
     copy.navigation[0]!.label!.en = 'Replaced';
     copy.updatedAt.setTime(1);
     copy.navigationUpdatedAt.setTime(2);
+    copy.languageUpdatedAt.setTime(3);
     expect(await pages.removalInfo('contact')).toEqual(reviewed);
     const edit = pages.save({ key: 'contact', de: { ...content('de'), title: 'Edited' } }, reviewed.updatedAt);
     const removal = pages.remove('contact', reviewed);
@@ -94,6 +95,20 @@ describe('closed page lifecycle', () => {
     expect(await pages.get('contact')).toEqual(saved);
     expect(await pages.listRevisions('contact')).toHaveLength(1);
     expect(await pages.removalInfo('contact')).toMatchObject({ navigation: reviewed.navigation, navigationUpdatedAt: reviewed.navigationUpdatedAt });
+  });
+
+  it('rejects a deletion queued behind a language change even when the page and navigation stay unchanged', async () => {
+    const { pages, language } = fixture();
+    await pages.save(page());
+    await pages.publish('contact');
+    const reviewed = await pages.removalInfo('contact');
+    const change = language.update({ primary: 'de', locales: ['de'] });
+    const removal = pages.remove('contact', reviewed);
+    const mode = await change;
+    await expect(removal).rejects.toMatchObject({ code: 'conflict' });
+    const fresh = await pages.removalInfo('contact');
+    expect(fresh).toEqual({ ...reviewed, languageUpdatedAt: mode.updatedAt, paths: ['/de-contact/'] });
+    expect(await pages.remove('contact', fresh)).toEqual(fresh);
   });
 
   it.each(['de', 'en'] as const)('counts assigned draft links in %s-primary namespaces without advertising public paths', async (primary) => {
