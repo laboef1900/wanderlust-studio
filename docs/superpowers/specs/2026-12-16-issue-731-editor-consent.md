@@ -101,3 +101,12 @@ Full review at `ed1d778` verified D9; accept the remaining four findings. Pages 
 At `feb3e167` independent review verified D10 but found one remaining #719 interaction. When sign-in interrupts an offer on an installed form, Continue restarts the page GET. Do not allow a Save, revision replacement, competing page decision or concurrent receipt probe against the previous base during that read. Use a page-local current-read identity, not a global busy flag across the offer. Release before evaluating a new draft offer. A stale completion cannot release a newer read; even a stale 401 pauses the owner. Preserve typed input, leave independent identity controls alone, and release or safely retry on failure. No replay, stash or dismissal merely from resuming.
 
 Pages owns this client fence and DOM regressions. Hold the resumed GET returning B, attempt Save on A while held, ensure no stale PUT is sent, then verify exact sibling bytes, fresh-session offer, acceptance and failure paths. Exercise input while held and out-of-order owners. Retain D10 receipt tests for genuine conflicts. Main verifies the integrated result and independent review checks the final diff.
+
+## D12 — apply refusal and authentication precedence to revision eligibility
+
+Full review at `a81b9cdd` verified D11. Two #717 corrections apply the existing #304 and D10 rules without changing protocols:
+
+* A page PUT receiving 401 or `403 owner_changed` is definitely refused. Before pausing or redirecting and stashing, remove only the attempt newly created by this dispatch. Keep all edits including typing after dispatch, earlier unknown attempts (including reuse of the same ID), exact sibling records and the current owner binding. Never infer an acknowledgement. After same-owner recovery on an unchanged base, allow revision comparison without forcing a live save. Test both refusal paths and uncertain-retry controls; no changes to post write semantics.
+* On gallery warning navigation, forward a 401 before discarding obsolete diagnostics, just as on reopen. Ignore stale selections and status. Test an intervening edit, a warning read returning 401 during pending revision consent, preserved draft and no installation, plus a stale non-auth control. Exercise the shared warning callers.
+
+Pages owns the two client fixes and regressions; Main integrates, reruns the affected tests and journeys, and renews review.
