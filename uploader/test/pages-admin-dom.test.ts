@@ -558,6 +558,150 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.reads()).toBe(3);
   });
 
+  async function restartOffer(key = 'contact') {
+    const storage = await localDraft(key), original = [...storage];
+    const held = Promise.withResolvers<Reply>(), newer = Promise.withResolvers<Reply>();
+    let auth = 0, reads = 0, stored: Reply;
+    const h = await editor(key, key === 'about' ? 'published' : 'draft', false, {
+      storage, nativeConfirm: true, revisions: [revision], intercept(url, init) {
+        if (url === '/auth/me') {
+          if (++auth === 1) return response({}, 401);
+          if (auth === 3) return response({ userId: otherOwner });
+        }
+        if (url === '/pages/' + key && !init.method) {
+          if (++reads === 2) return held.promise;
+          if (reads === 3 && auth >= 4) return newer.promise;
+          return stored;
+        }
+      },
+    });
+    const changed = (title: string, updatedAt = nextNavigation) => response({ ...h.page,
+      de: { ...h.page.de, title }, updatedAt, ownerUserId: owner, lastSaveId: null });
+    stored = changed('Stored B');
+    h.dispatch('focus'); await settle();
+    await answer(h.dom, 'ok');
+    h.resume().click(); await settle();
+    expect(h.reads()).toBe(2);
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.el('deTitle').value).toBe('de title');
+    return { h, held, newer, stored, changed, original };
+  }
+
+  it.each(['same tab', 'fresh session'])('serializes the restarted GET before offering the exact sibling draft in a %s', async where => {
+    const { h, held, stored, original } = await restartOffer();
+    h.el('saveBtn').click(); h.restore().click(); h.el('publishBtn').click(); h.el('deleteBtn').click();
+    h.check().click(); await settle();
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.requests.filter(r => r.url.endsWith('/rev-1') || r.url.endsWith('/deletion'))).toEqual([]);
+    expect(h.reads()).toBe(2);
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect([...h.storage]).toEqual(original);
+    held.resolve(stored); await settle();
+    expect(h.el('deTitle').value).toBe('Stored B');
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    expect(h.session.size).toBe(0);
+    h.flushStash(); h.hide();
+    expect([...h.storage]).toEqual(original);
+    let reviewer = h;
+    if (where === 'fresh session') {
+      await answer(h.dom, 'cancel');
+      reviewer = await editor('contact', 'draft', false, { storage: h.storage, nativeConfirm: true,
+        intercept: url => url === '/pages/contact' ? stored : undefined });
+      expect([...reviewer.storage]).toEqual(original);
+    }
+    await answer(reviewer.dom, 'ok');
+    expect(reviewer.el('deTitle').value).toBe('Local heading');
+    expect(reviewer.editors[0]!.value()).toBe('Local de body');
+    expect(reviewer.dom.document.querySelector('.write-recovery')!.textContent).toContain('Stored B');
+    for (const [key, raw] of original) expect(reviewer.storage.get(key)).toBe(raw);
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(pageWrites(reviewer.requests)).toEqual([]);
+  });
+
+  it.each(['Check again', 'Save'])('keeps input on base A and blocks a concurrent probe until an explicit %s', async action => {
+    const { h, held, stored, original } = await restartOffer();
+    h.el('deTitle').value = 'New heading'; h.el('deTitle').fire('input');
+    h.editors[1]!.codemirror.replaceSelection('New ');
+    h.check().click(); h.el('saveBtn').click(); h.restore().click(); await settle();
+    expect(h.reads()).toBe(2);
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.requests.some(r => r.url.endsWith('/rev-1'))).toBe(false);
+    held.resolve(stored); await settle();
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.el('deTitle').value).toBe('New heading');
+    expect(h.editors[1]!.value()).toBe('New en body');
+    expect(h.el('actionStatus').textContent).toBe(copy.en.pagesChanged);
+    expect(h.el('actionError').hidden).toBe(true);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(JSON.parse([...h.storage.values()].at(-1)!)).toMatchObject({
+      recovery: { baseUpdatedAt: stamp, attempts: [] }, payload: { de: { title: 'New heading' }, en: { bodyMarkdown: 'New en body' } },
+    });
+    if (action === 'Check again') {
+      h.check().click(); await settle();
+      expect(h.reads()).toBe(3);
+      expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain('Stored B');
+      expect(pageWrites(h.requests)).toEqual([]);
+    } else {
+      h.el('saveBtn').click(); await settle();
+      expect(pageWrites(h.requests)).toHaveLength(1);
+      expect(JSON.parse(String(pageWrites(h.requests)[0]!.init.body))).toMatchObject({
+        updatedAt: stamp, de: { title: 'New heading' }, en: { bodyMarkdown: 'New en body' },
+      });
+    }
+    for (const [key, raw] of original) expect(h.storage.get(key)).toBe(raw);
+  });
+
+  it.each(['success', 'failure', '401'])('does not release a newer restarted GET on stale %s', async result => {
+    const { h, held, newer, stored, changed, original } = await restartOffer();
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(h.reads()).toBe(3);
+    if (result === 'failure') held.reject(new Error('old request failed'));
+    else held.resolve(result === '401' ? response({}, 401) : stored);
+    await settle();
+    expect(h.resume().hidden).toBe(result !== '401');
+    h.el('saveBtn').click(); h.restore().click(); h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.requests.some(r => r.url.endsWith('/rev-1'))).toBe(false);
+    expect(pageWrites(h.requests)).toEqual([]);
+    newer.resolve(changed('Stored C', revision.savedAt)); await settle();
+    if (result === '401') {
+      expect(h.el('adminConfirm').open).toBe(false);
+      expect(h.el('deTitle').value).toBe('de title');
+      h.resume().click(); await settle();
+    }
+    expect(h.el('deTitle').value).toBe(result === '401' ? 'Stored B' : 'Stored C');
+    expect(h.el('adminConfirm').open).toBe(true);
+    expect([...h.storage]).toEqual(original);
+    expect(h.session.size).toBe(0);
+  });
+
+  it.each(['HTTP', 'network', 'decode'])('releases a restarted GET after %s failure without replacing independent identity edits', async failure => {
+    const { h, held, original } = await restartOffer('about');
+    h.el('deGear').value = 'New camera'; h.el('deGear').fire('input');
+    expect(h.el('deGearSave').disabled).toBe(false);
+    h.el('saveBtn').click(); h.el('unpublishBtn').click(); await settle();
+    expect(h.el('adminConfirm').open).toBe(false);
+    if (failure === 'network') held.reject(new Error('offline'));
+    else if (failure === 'decode') held.resolve({ ok: true, status: 200, json: async () => { throw new SyntaxError(); } });
+    else held.resolve(response({}, 503));
+    await settle();
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('actionStatus').textContent).not.toBe('');
+    expect([...h.storage]).toEqual(original);
+    expect(h.session.size).toBe(0);
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.el('deTitle').value).toBe('Stored B');
+    expect(h.el('deGear').value).toBe('New camera');
+    expect(h.requests.filter(r => r.url === '/settings/identity')).toHaveLength(1);
+    expect(h.el('adminConfirm').open).toBe(true);
+    expect([...h.storage]).toEqual(original);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it('reconciles rather than reinstalling a page when real input interrupted the prompt', async () => {
     const storage = await localDraft();
     const [key, raw] = [...storage][0]!;

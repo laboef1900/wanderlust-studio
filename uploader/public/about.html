@@ -294,7 +294,7 @@
       let loadBlocked = true;
       let confirmingSave = false;
       let setupComplete = false;
-      let initialEpoch = -1;
+      let pageRead = null;
       let lifecycleEpoch = 0;
       let pendingDraft = null;
 
@@ -629,12 +629,15 @@
         }
       }
       function hasUnsaved() { return !storedPage || guard.isDirty(); }
+      function currentRead() {
+        return pageRead?.epoch === writeRecovery.ownerEpoch() ? pageRead : null;
+      }
       // A receipt, rebase or stored-form replacement can change the page even
       // if the guard generation happens to match the one at dialog opening.
-      function pageContext() {
+      function pageContext(read = null) {
         const page = storedPage, base = loadedUpdatedAt, owner = writeRecovery.ownerId(), epoch = writeRecovery.ownerEpoch();
         const lifecycle = lifecycleEpoch;
-        return () => lifecycle === lifecycleEpoch && storedPage === page && loadedUpdatedAt === base
+        return () => currentRead() === read && lifecycle === lifecycleEpoch && storedPage === page && loadedUpdatedAt === base
           && writeRecovery.ownerEpoch() === epoch && writeRecovery.canAdopt(owner);
       }
       function pageDecision({ saving = false } = {}) {
@@ -826,44 +829,54 @@
       // Only the page GET is restarted. Identity controls and their unsaved
       // values are independent, and the old GET cannot win after an A→B→A.
       function resumeInitial() {
+        // Claim Check again even if typing has since made the form dirty:
+        // a probe must not race the current owner's replacement read.
+        if (currentRead()) return true;
         if (storedPage && (!pendingDraft || pendingDraft.page !== storedPage
           || pendingDraft.generation !== guard.snapshot() || guard.isDirty())) return false;
         const epoch = writeRecovery.ownerEpoch();
-        if (setupComplete && initialEpoch !== epoch && writeRecovery.canAdopt(writeRecovery.ownerId())) {
-          initialEpoch = epoch;
-          const context = pageContext();
-          loadPage(context).catch(error => {
-            if (context()) setStatus(error?.message || PagesUI.text('Failed'));
-          });
+        if (setupComplete && pendingDraft?.epoch !== epoch && writeRecovery.canAdopt(writeRecovery.ownerId())) {
+          pageRead = { epoch };
+          void loadPage(pageRead);
         }
         return true;
       }
 
-      async function loadPage(context) {
-        const res = await fetch('/pages/' + KEY, { cache: 'no-store' });
-        if (res.status === 401) { pausePage(); return; }
-        if (!context()) return;
-        if (!res.ok) { setStatus('Could not load the page (HTTP ' + res.status + '). Reload to try again.'); return; }
-        const p = await res.json();
-        if (!context()) return;
-        if (!writeRecovery.canAdopt(p.ownerUserId)) {
-          writeRecovery.observeOwner(p.ownerUserId);
+      async function loadPage(read) {
+        const context = pageContext(read);
+        try {
+          const res = await fetch('/pages/' + KEY, { cache: 'no-store' });
+          if (res.status === 401) { pausePage(); return; }
+          if (!context()) return;
+          if (!res.ok) { setStatus('Could not load the page (HTTP ' + res.status + '). Reload to try again.'); return; }
+          const p = await res.json();
+          if (!context()) return;
+          if (!writeRecovery.canAdopt(p.ownerUserId)) {
+            writeRecovery.observeOwner(p.ownerUserId);
+            return;
+          }
+          if (p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) { setStatus(PagesUI.text('Failed')); return; }
+          // A restarted read leaves the installed form editable. Input still
+          // belongs to the old base and must not be rebased by a read.
+          if (guard.isDirty()) { showErr(''); setStatus(PagesUI.text('Changed')); return; }
+          pendingDraft = null;
+          showErr(''); setStatus('');
+          fill('de', p.de); fill('en', p.en);
+          acceptSaved(p);
+          enMDE.codemirror.refresh();
+          guard.markClean(guard.snapshot(), true);
+          loadBlocked = false;
+          $('saveBtn').disabled = false;
+          for (const control of pageContent) control.removeAttribute('inert');
+          loadRevisions().catch(() => {});
+        } catch (error) {
+          if (context()) setStatus(error?.message || PagesUI.text('Failed'));
           return;
+        } finally {
+          // Release before opening a draft decision, never on behalf of a
+          // newer Continue that superseded this read.
+          if (pageRead === read) pageRead = null;
         }
-        if (p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) { setStatus(PagesUI.text('Failed')); return; }
-        // Only manuscript controls start inert. Never fill over input that
-        // reached the guard before this authenticated baseline was available.
-        if (guard.isDirty()) { setStatus(PagesUI.text('Changed')); return; }
-        pendingDraft = null;
-        showErr(''); setStatus('');
-        fill('de', p.de); fill('en', p.en);
-        acceptSaved(p);
-        enMDE.codemirror.refresh();
-        guard.markClean(guard.snapshot(), true);
-        loadBlocked = false;
-        $('saveBtn').disabled = false;
-        for (const control of pageContent) control.removeAttribute('inert');
-        loadRevisions().catch(() => {});
         const stash = guard.tryRestore(item => !eligibleDraft(item));
         if (!stash || guard.wasDismissed(stash)) return;
         pendingDraft = { stash, page: storedPage, generation: guard.snapshot(), epoch: writeRecovery.ownerEpoch(), current: pageDecision() };
