@@ -181,3 +181,84 @@ test('hidden selections count toward the cap and only the corrected set is delet
   await expect(page.getByRole('link', { name: 'Edit Browser fixture' }).filter({ hasText: 'Browser fixture' })).toBeVisible();
   expect((await studio.pool.query('SELECT DISTINCT translation_key FROM posts')).rows).toEqual([{ translation_key: studio.tk }]);
 });
+
+test('a stale editor cannot publish a language it never showed for review', async ({ studio, page, context }) => {
+  const api = studio.base + '/journey-admin';
+  const { rows: [photo] } = await studio.pool.query<{ src: string }>(
+    `SELECT hero_image->>'src' AS src FROM posts WHERE translation_key=$1 AND locale='de'`, [studio.tk]);
+  const de = {
+    title: 'Bergtour', slug: 'bergtour', intro: 'Erster Tag\r\nZweiter Tag', omitted: false,
+    heroImage: { src: photo!.src, width: 640, height: 480, alt: 'Berg\nim Nebel' },
+  };
+  const en = { ...de, title: 'Mountain hike', slug: 'mountain-hike', intro: 'Day one', omitted: true };
+  const members = [studio.tk];
+  const create = await page.request.post(api, { data: { de, en, members } });
+  expect(create.status()).toBe(201);
+  const { id, updatedAt } = await create.json();
+  const resource = `${api}/${id}`;
+  const editor = `${studio.base}/admin/journey-editor.html?id=`;
+  const writes: string[] = [];
+  page.on('request', req => {
+    if (req.url().startsWith(api) && req.method() !== 'GET') writes.push(req.method());
+  });
+  await page.goto(editor + id.toUpperCase());
+  await expect(page.locator('#journey-de-intro')).toHaveValue('Erster Tag\nZweiter Tag');
+  await expect(page.locator('#journey-en-title')).toHaveCount(0);
+  await page.locator('#journeyPublish').click();
+  const published = page.waitForResponse(/\/publish$/, { timeout: 120_000 });
+  await page.locator('#publishDialogConfirm').click();
+  const release = await published;
+  expect(release.request().postDataJSON()).toEqual({ baseUpdatedAt: updatedAt });
+  expect(await release.json()).toMatchObject({ saved: { de, status: 'published' }, build: { ok: true } });
+  expect(writes).toEqual(['POST']);
+
+  // Browser controls normalize line endings. Editing a different field must not
+  // replace either stored string with what the browser happened to display.
+  await page.locator('#journey-de-title').fill('Neue Bergtour');
+  const draft = page.waitForResponse(res => res.request().method() === 'PUT');
+  await page.locator('#journeySave').click();
+  const revised = { ...de, title: 'Neue Bergtour' };
+  const saved = await (await draft).json();
+  expect(saved).toMatchObject({ de: revised, en });
+
+  const language = await page.request.put(studio.base + '/language', {
+    data: { primary: 'de', locales: ['de', 'en'] }, timeout: 120_000,
+  });
+  expect(await language.json()).toMatchObject({ locales: ['de', 'en'], build: { ok: true } });
+  const second = await context.newPage();
+  await second.goto(editor + id);
+  await second.locator('#journeyPublish').click();
+  await second.getByRole('checkbox', { name: 'English' }).check();
+  const coverage = second.waitForResponse(resource);
+  const bilingual = second.waitForResponse(resource + '/publish', { timeout: 120_000 });
+  await second.locator('#publishDialogConfirm').click();
+  const included = { ...en, omitted: false };
+  const both = await (await coverage).json();
+  expect(both).toMatchObject({ de: revised, en: included });
+  const publishedBoth = await bilingual;
+  expect(publishedBoth.request().postDataJSON()).toEqual({ baseUpdatedAt: both.updatedAt });
+  expect(await publishedBoth.json()).toMatchObject({ saved: { en: included }, build: { ok: true } });
+  await second.locator('#journey-tab-en').click();
+  await second.locator('#journey-en-title').fill('Unreviewed English edits');
+  const edited = second.waitForResponse(resource);
+  await second.locator('#journeySave').click();
+  expect(await (await edited).json()).toMatchObject({ en: { title: 'Unreviewed English edits' } });
+  await second.close();
+
+  // Unpublish refreshes the first tab's revision, but not its language list.
+  await page.locator('#journeyUnpublish').click();
+  const unpublish = page.waitForResponse(/\/unpublish$/, { timeout: 120_000 });
+  await page.locator('#adminConfirmOk').click();
+  const latest = (await (await unpublish).json()).saved;
+  expect(latest).toMatchObject({ status: 'draft', en: { omitted: false, title: 'Unreviewed English edits' } });
+  await page.locator('#journeyPublish').click();
+  await expect(page.locator('#journeyError')).toContainText(/reload/i);
+  await expect(page.locator('#publishDialog')).not.toBeVisible();
+  await page.locator('#journey-de-title').fill('Unsaved change');
+  await page.locator('#journeySave').click();
+  await expect(page.locator('#journeyError')).toBeFocused();
+  await expect(page.locator('#journey-de-title')).toHaveValue('Unsaved change');
+  await expect(page.locator('#journeyStatus')).toContainText('Unsaved');
+  expect(writes).toEqual(['POST', 'PUT', 'POST']);
+  expect(await (await page.request.get(resource)).json()).toMatchObject(latest);
+});
