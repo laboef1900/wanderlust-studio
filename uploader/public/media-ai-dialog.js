@@ -273,7 +273,15 @@ window.MediaAiDialog = (function () {
       $('aiStart').disabled = true;
       if (dialog.open) {
         dialog.close();
-        s.opener.focus({ preventScroll: true });
+        // Let the pause finish painting recovery. Respect native focus
+        // restoration and any move away from this dialog in the meantime.
+        queueMicrotask(() => {
+          const active = document.activeElement;
+          if (session || (active && active !== document.body && !dialog.contains(active))) return;
+          s.opener.focus({ preventScroll: true });
+          // A refresh can hide the entire selection bar or disable All.
+          if (document.activeElement !== s.opener) $('uploadQueue').querySelector('a')?.focus();
+        });
       }
     }
 

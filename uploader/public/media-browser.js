@@ -245,13 +245,14 @@
   // this panel's save and any session or refresh problem independently visible.
   function renderStatus() {
     var move = state.moveResult;
-    var text = [state.sessionMessage, state.detailPanel.result?.message, move?.message,
+    var detail = state.detailPanel.result;
+    var text = [state.sessionMessage, detail?.message, move?.message,
       state.gridStale && copy.mediaGridStale, state.notice].filter(Boolean).join(' ');
     // After navigation, a delayed receipt belongs alongside the new total,
     // not in its place. Never pair it with a total from a still-pending view.
-    var receipt = move || state.detailPanel.result;
+    var olderReceipt = (move && move.viewId !== state.viewId) || (detail && detail.viewId !== state.viewId);
     if (!text) text = photos(state.total);
-    else if (receipt && receipt.viewId !== state.viewId && state.listedViewId === state.viewId) {
+    else if (olderReceipt && state.listedViewId === state.viewId) {
       text += ' · ' + photos(state.total);
     }
     if ($('out').textContent !== text) $('out').textContent = text;
@@ -260,8 +261,8 @@
     state.notice = msg;
     renderStatus();
   }
-  function detailResult(message) {
-    state.detailPanel.result = message ? { viewId: state.viewId, message: message } : null;
+  function detailResult(message, viewId = state.viewId) {
+    state.detailPanel.result = message ? { viewId: viewId, message: message } : null;
     say('');
   }
   function photos(n) { return window.AdminFormat.count(n, 'photo'); }
@@ -1604,6 +1605,7 @@
     if (state.detailRecovery && !current) { detailResult(copy.mediaConditionalReview); return; }
     detailResult('');
     var generation = state.detailGeneration;
+    var viewId = state.viewId;
     var panel = state.detailPanel;
     var titleInput = $('dTitle');
     var refreshListing = false;
@@ -1642,12 +1644,12 @@
         });
         state.detailRecovery = null;
         $('dCompare').innerHTML = '';
-        detailResult(copy.mediaConditionalNewer);
+        detailResult(copy.mediaConditionalNewer, viewId);
         return;
       }
       state.detailDirty = false;
       renderDetail();
-      if (state.detailKey === key) detailResult(copy.mediaConditionalSaved);
+      if (state.detailKey === key) detailResult(copy.mediaConditionalSaved, viewId);
     } catch (error) {
       if ($('detail').dataset.key !== key) return;
       if ($('dTitle') !== titleInput) return;
@@ -1777,6 +1779,10 @@
     }
   }
 
+  // Only the shared count is sequenced. Every submission, including Move
+  // again, still owns its panel, evidence and listing reconciliation.
+  var moves = api.makeSequence();
+
   // Each uncertain operation keeps its own bounded read/control. A listing,
   // filter change or later operation cannot erase evidence about selected keys.
   async function folderMoveOperation(operation) {
@@ -1825,6 +1831,7 @@
       if (busy || (operation.kind === 'move' && !canWrite())) return;
       var retry = !again.hidden;
       var viewId = state.viewId;
+      var moveTicket = operation.kind === 'move' ? moves.next() : null;
       var restore = window.AdminFocus.hold(again);
       if (operation.kind === 'move' && state.moveResult) {
         state.moveResult = null;
@@ -1850,11 +1857,13 @@
           return;
         }
         panel.remove();
-        state.moveResult = {
-          viewId: viewId,
-          message: fill(acknowledged.moved === 1 ? copy.moveOne : copy.moveCount, { count: acknowledged.moved }),
-        };
-        say('');
+        if (moves.isCurrent(moveTicket)) {
+          state.moveResult = {
+            viewId: viewId,
+            message: fill(acknowledged.moved === 1 ? copy.moveOne : copy.moveCount, { count: acknowledged.moved }),
+          };
+          say('');
+        }
         void reload();
       } catch (error) {
         if (api.isUnknown(error)) { busy = false; await probe(); }
@@ -1958,6 +1967,7 @@
       focusCell(Math.max(0, keys.indexOf(anchor)));
     });
     $('rescan').addEventListener('click', async function () {
+      if (!canWrite()) return;
       say('Reconciling…');
       try {
         var r = await client.rescan();
