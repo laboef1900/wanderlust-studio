@@ -421,6 +421,7 @@ maybe('pgPostStore (integration)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       translationKey: created.translationKey,
+      slug: 'de-slug',
       title: 'T',
       heroImage: { src: 'https://i/h' },
       bodyMarkdown: '## b',
@@ -455,9 +456,9 @@ maybe('pgPostStore (integration)', () => {
       de: loc('de', 'https://i/new'), en: loc('en', 'https://i/new'),
     });
     const rows = await store.usageRows();
-    expect(rows.map((r) => [r.locale, r.source, r.heroImage.src])).toEqual([
-      ['de', 'working', 'https://i/new'], ['de', 'published', 'https://i/old'],
-      ['en', 'working', 'https://i/new'], ['en', 'published', 'https://i/old'],
+    expect(rows.map((r) => [r.locale, r.source, r.slug, r.heroImage.src])).toEqual([
+      ['de', 'working', 'de-snap', 'https://i/new'], ['de', 'published', 'de-snap', 'https://i/old'],
+      ['en', 'working', 'en-snap', 'https://i/new'], ['en', 'published', 'en-snap', 'https://i/old'],
     ]);
     // The snapshot's jsonb columns round-trip as the same shapes as the working columns.
     expect(rows[1]).toMatchObject({ title: 'T', bodyMarkdown: '![b](https://i/old)', images: { 'https://i/old': { width: 10, height: 10 } } });

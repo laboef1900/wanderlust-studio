@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SHIKI_CSS } from './shiki-classes';
 import { MARKDOWN_FEATURES } from './markdown-features';
-import { MARKDOWN_OPTIONS, renderMarkdown } from './render-markdown';
+import { MARKDOWN_OPTIONS, renderMarkdown, renderMarkdownForUsage } from './render-markdown';
 
 // astro.config.mjs uses MARKDOWN_OPTIONS itself (#285), so build and preview
 // cannot diverge; what remains to pin is the processor wiring and gallery class.
@@ -78,6 +78,17 @@ describe('renderMarkdown', () => {
     const html = await renderMarkdown('![Old town](https://img.example.com/trips/x/old-town)');
     expect(html).toContain('<img src="https://img.example.com/trips/x/old-town"');
     expect(html).toContain('alt="Old town"');
+  });
+
+  it('reports relative Markdown image paths but not authored markers or code samples', async () => {
+    const body = [
+      '![x](here-640.webp) ![y](../elsewhere-640.avif?size=1)',
+      '`![not an image](code-640.webp)`',
+      `<img __ASTRO_IMAGE_='{"src":"forged-640.webp"}'>`,
+    ].join('\n\n');
+    const { code, localImagePaths } = await renderMarkdownForUsage(body);
+    expect(localImagePaths).toEqual(['here-640.webp', '../elsewhere-640.avif?size=1']);
+    expect(code).toBe(await renderMarkdown(body));
   });
 
   it('renders bold and smart punctuation like the build does', async () => {

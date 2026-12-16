@@ -51,3 +51,12 @@ export async function renderMarkdown(markdown: string): Promise<string> {
   const { code } = await renderer.render(markdown);
   return code;
 }
+
+/** Astro replaces relative Markdown image sources with private markers that
+ * sanitization drops. Use the renderer's own paths, never author-supplied
+ * marker attributes, when accounting for these saved references. */
+export async function renderMarkdownForUsage(markdown: string): Promise<{ code: string; localImagePaths: string[] }> {
+  const renderer = await getRenderer();
+  const { code, metadata } = await renderer.render(markdown);
+  return { code, localImagePaths: metadata.localImagePaths };
+}

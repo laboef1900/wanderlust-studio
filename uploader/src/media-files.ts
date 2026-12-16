@@ -1,9 +1,14 @@
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import sharp from 'sharp';
+import { retargetImageOrigin } from '../../site/src/lib/images.js';
+import type { IdentityPortraitMap } from '../../site/src/lib/site-identity.js';
+import type { BodyUsage } from './media-body-usage.js';
+import { bodyImageKey } from './publish-gate.js';
+import { hostedImageKey } from './hosted-image-key.js';
 import { assertSafeKey } from './storage.js';
 import type { PostUsageRow } from './posts.js';
-import type { PagePair } from './pages.js';
+import type { PageContent, PagePair } from './pages.js';
 import { assertWorkWritable, type WorkCancellationOptions } from './work-cancellation.js';
 import type { StoredJourney } from './journeys.js';
 import type { ImageFormat } from './variants.js';
@@ -22,222 +27,127 @@ export const VARIANT_FILE_RE = /-(\d+)\.(avif|webp|jpeg)$/;
 // full-resolution original on disk.
 export const ORIGINAL_FILE_RE = /-orig\.[a-z0-9]+$/i;
 
-export interface UsageRef {
+interface ContentUsage {
   kind: 'post' | 'page' | 'journey';
   key: string;
   title: string;
-  /**
-   * `published`: the version the blog serves references the image — a post's
-   * `published_snapshot`, or a page (pages have no snapshot; the working copy
-   * is what gets built). `working`: the editable copy references it. A post
-   * that is `published` but not `working` has had the photo swapped out in a
-   * draft save and needs a republish (or unpublish) before the photo can go.
-   */
+  // Saved versions, not evidence of what is served. Pages have no snapshot:
+  // both legacy flags refer to the same saved content.
   published: boolean;
   working: boolean;
 }
 
-const KEY_CHAR_RE = /[a-z0-9/_-]/;
-const VARIANT_SUFFIX_RE = /^-(\d+)\.(?:avif|webp|jpeg)/;
-const SAFE_CANDIDATE_URL_RE = /^[a-z]+:\/\/[^/]+\/([a-z0-9/_-]+)$/;
+type AddUse = (photo: string | null, working: boolean, published: boolean) => void;
 
-/**
- * True when `text` references `src` as a whole URL: the occurrence may carry a
- * `-{width}.{avif|webp|jpeg}` variant suffix (a hand-written direct variant
- * link) but must not be followed by another key character — so `…/hero` does
- * not match inside `…/hero2` or `…/hero-2`.
- */
-function textReferences(src: string, text: string): boolean {
-  if (!src || !text) return false;
-  let pos = 0;
-  while ((pos = text.indexOf(src, pos)) !== -1) {
-    let end = pos + src.length;
-    const rest = text.slice(end);
-    const variant = VARIANT_SUFFIX_RE.exec(rest);
-    if (variant) end += variant[0].length;
-    if (end >= text.length || !KEY_CHAR_RE.test(text[end]!)) return true;
-    pos += 1;
-  }
-  return false;
+export type UsageRef = ContentUsage
+  | { kind: 'portrait'; key: 'de' | 'en'; working: true; published: false }
+  | { kind: 'release'; working: false; published: false };
+
+export interface ImageUsageOptions {
+  imageBase: string;
+  aboutPortrait?: IdentityPortraitMap;
+  releaseKeys?: ReadonlySet<string>;
+  bodyKeys?: BodyUsage;
 }
 
-interface UsageLocale {
-  heroImage?: { src: string };
-  titleImage?: { src: string };
-  images?: Record<string, unknown>;
-  bodyMarkdown: string;
-}
-
-function localeUses(src: string, l: UsageLocale): boolean {
-  // Match both header images, map keys and body using the same variant-tolerant,
-  // boundary-safe matcher, including hand-pasted direct variant URLs.
-  if (l.heroImage && textReferences(src, l.heroImage.src)) return true;
-  if (l.titleImage && textReferences(src, l.titleImage.src)) return true;
-  if (l.images && Object.keys(l.images).some((k) => textReferences(src, k))) return true;
-  return textReferences(src, l.bodyMarkdown);
-}
-
-function groupPostRows(posts: PostUsageRow[]): Map<string, PostUsageRow[]> {
-  const byKey = new Map<string, PostUsageRow[]>();
-  for (const r of posts) {
-    const rows = byKey.get(r.translationKey) ?? [];
-    rows.push(r);
-    byKey.set(r.translationKey, rows);
-  }
-  return byKey;
-}
-
-function postUsageFromGroups(src: string, byKey: Map<string, PostUsageRow[]>): UsageRef[] {
-  const refs: UsageRef[] = [];
-  for (const [key, rows] of byKey) {
-    const using = rows.filter((r) => localeUses(src, r));
-    if (using.length > 0) {
-      refs.push({
-        kind: 'post', key, title: rows.map((r) => r.title).find((t) => t) || key,
-        published: using.some((r) => r.source === 'published'),
-        working: using.some((r) => r.source === 'working'),
-      });
-    }
-  }
-  return refs;
+/** Single-item observations and deletion use the very same index as the list. */
+export function imageUsage(
+  src: string, posts: PostUsageRow[], pages: PagePair[], journeys: StoredJourney[] = [], options?: ImageUsageOptions,
+): UsageRef[] {
+  return imageUsageBatch([src], posts, pages, journeys, options).get(src)!;
 }
 
 /**
- * Which posts/pages reference the image `src` (hero, images map, or body
- * markdown). Posts arrive as flat per-locale rows (PostStore.usageRows) so a
- * stranded single-locale row — invisible to PostStore.get() — still guards
- * its images against deletion, and a published post's snapshot rows guard
- * what the live site still renders after a draft swapped the photo out (#115).
- */
-export function imageUsage(src: string, posts: PostUsageRow[], pages: PagePair[], journeys: StoredJourney[] = []): UsageRef[] {
-  const refs = postUsageFromGroups(src, groupPostRows(posts));
-  for (const pg of pages) {
-    if (localeUses(src, pg.de) || localeUses(src, pg.en)) {
-      refs.push({ kind: 'page', key: pg.key, title: pg.de.title || pg.en.title || pg.key, published: true, working: true });
-    }
-  }
-  for (const journey of journeys) {
-    const working = [journey.de, journey.en].some(locale => locale.heroImage?.src === src);
-    const retained = Object.values(journey.publishedSnapshot?.locales ?? {}).some(locale => locale.heroImage.src === src);
-    if (working || retained) refs.push({
-      kind: 'journey', key: journey.id, title: journey.de.title || journey.en.title || journey.id,
-      working, published: retained && journey.status === 'published',
-    });
-  }
-  return refs;
-}
-
-/**
- * Single-pass batch lookup for `GET /media`: indexes candidate keys across
- * posts, pages and journeys once instead of scanning the full corpus per item.
+ * Index the requested items by storage key. Each saved locale is scanned once,
+ * including stranded/omitted rows and snapshots independent of the active site.
  */
 export function imageUsageBatch(
   srcs: readonly string[],
   posts: PostUsageRow[],
   pages: PagePair[],
   journeys: StoredJourney[] = [],
+  options?: ImageUsageOptions,
 ): Map<string, UsageRef[]> {
   const result = new Map<string, UsageRef[]>();
-  if (srcs.length === 0) return result;
-  const byPostKey = groupPostRows(posts);
-  const wanted = new Set<string>();
-  const fallback: string[] = [];
+  if (!srcs.length) return result;
+  const imageBase = options?.imageBase.replace(/\/+$/, '') ?? new URL(srcs[0]!).origin;
+  const origin = new URL(imageBase).origin;
+  const byKey = new Map<string, UsageRef[]>();
   for (const src of srcs) {
-    const m = SAFE_CANDIDATE_URL_RE.exec(src);
-    if (m) wanted.add(m[1]!);
-    else fallback.push(src);
+    const refs: UsageRef[] = [];
+    byKey.set(hostedImageKey(src, imageBase), refs);
+    result.set(src, refs);
   }
-  const candidatePosts = new Map<string, Set<string>>();
-  const candidatePages = new Map<string, Set<PagePair>>();
-  const journeyRefs = new Map<string, UsageRef[]>();
-  const scanRe = /\/([a-z0-9/_-]+?)(?:-\d+\.(?:avif|webp|jpeg))?(?![a-z0-9/_-])/g;
-  const collect = (text: string, onHit: (key: string) => void) => {
-    if (!text) return;
-    scanRe.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = scanRe.exec(text)) !== null) {
-      const key = m[1]!;
-      if (wanted.has(key)) onHit(key);
+
+  // Only registered HTTP(S) fields are portable. Keep the whole pathname;
+  // bodyImageKey checks the configured mount and removes only a variant suffix.
+  function registered(src: string | undefined): string | null {
+    if (!src) return null;
+    const url = retargetImageOrigin(src, origin);
+    return url.startsWith(`${origin}/`) ? bodyImageKey(url, imageBase, origin) : null;
+  }
+
+  function content(kind: ContentUsage['kind'], key: string, title: string): AddUse {
+    const seen = new Map<string, ContentUsage>();
+    return (photo, working, published) => {
+      if (photo === null) return;
+      const refs = byKey.get(photo);
+      if (!refs) return;
+      const ref = seen.get(photo);
+      if (ref) {
+        ref.working ||= working;
+        ref.published ||= published;
+      } else {
+        const first = { kind, key, title, working, published };
+        seen.set(photo, first);
+        refs.push(first);
+      }
+    };
+  }
+
+  function collect(row: PostUsageRow | PageContent, add: AddUse) {
+    const working = !('source' in row) || row.source === 'working';
+    const published = !('source' in row) || row.source === 'published';
+    if ('heroImage' in row) {
+      add(registered(row.heroImage?.src), working, published);
+      add(registered(row.titleImage?.src), working, published);
     }
-  };
-  const collectLocale = (l: UsageLocale, onHit: (key: string) => void) => {
-    if (l.heroImage?.src) collect(l.heroImage.src, onHit);
-    if (l.titleImage?.src) collect(l.titleImage.src, onHit);
-    if (l.images) for (const k of Object.keys(l.images)) collect(k, onHit);
-    collect(l.bodyMarkdown, onHit);
-  };
-  if (wanted.size > 0) {
-    for (const r of posts) {
-      collectLocale(r, (key) => {
-        let set = candidatePosts.get(key);
-        if (!set) { set = new Set(); candidatePosts.set(key, set); }
-        set.add(r.translationKey);
-      });
+    for (const src of Object.keys(row.images)) add(registered(src), working, published);
+    // Keep literal current-host links (even outside image markup) without
+    // interpreting an arbitrary foreign URL as another registered image.
+    for (const [url] of row.bodyMarkdown.matchAll(/(?<![\w+./:-])https?:\/\/[^\s<>"'`()\[\]|,]+/gi)) {
+      add(bodyImageKey(url.replace(/[.!;:]$/, ''), imageBase, origin), working, published);
     }
-    for (const pg of pages) {
-      const hit = (key: string) => {
-        let set = candidatePages.get(key);
-        if (!set) { set = new Set(); candidatePages.set(key, set); }
-        set.add(pg);
-      };
-      collectLocale(pg.de, hit);
-      collectLocale(pg.en, hit);
-    }
+    const keys = options?.bodyKeys?.get(row);
+    if (keys) for (const photo of keys) add(photo, working, published);
+  }
+
+  for (const [key, rows] of Map.groupBy(posts, row => row.translationKey)) {
+    const add = content('post', key, rows.find(row => row.title)?.title || key);
+    for (const row of rows) collect(row, add);
+  }
+  for (const page of pages) {
+    const add = content('page', page.key, page.de.title || page.en.title || page.key);
+    collect(page.de, add);
+    collect(page.en, add);
   }
   for (const journey of journeys) {
-    const ref: UsageRef = {
-      kind: 'journey', key: journey.id, title: journey.de.title || journey.en.title || journey.id,
-      working: false, published: false,
-    };
-    const seen = new Map<string, { working: boolean; published: boolean }>();
-    for (const locale of [journey.de, journey.en]) {
-      const s = locale.heroImage?.src;
-      if (s) seen.set(s, { ...(seen.get(s) ?? { working: false, published: false }), working: true });
-    }
-    const pub = journey.status === 'published';
+    const add = content('journey', journey.id, journey.de.title || journey.en.title || journey.id);
+    add(registered(journey.de.heroImage?.src), true, false);
+    add(registered(journey.en.heroImage?.src), true, false);
     for (const locale of Object.values(journey.publishedSnapshot?.locales ?? {})) {
-      const s = locale.heroImage.src;
-      seen.set(s, { ...(seen.get(s) ?? { working: false, published: false }), published: pub });
-    }
-    for (const [s, flags] of seen) {
-      const list = journeyRefs.get(s) ?? [];
-      list.push({ ...ref, ...flags });
-      journeyRefs.set(s, list);
+      // Even an unpublished journey can retain a protected snapshot.
+      add(registered(locale.heroImage.src), false, journey.status === 'published');
     }
   }
-  for (const src of srcs) {
-    const m = SAFE_CANDIDATE_URL_RE.exec(src);
-    if (!m) {
-      result.set(src, imageUsage(src, posts, pages, journeys));
-      continue;
+  for (const key of ['de', 'en'] as const) {
+    const photo = registered(options?.aboutPortrait?.[key]?.src);
+    if (photo !== null) byKey.get(photo)?.push({ kind: 'portrait', key, working: true, published: false });
+  }
+  if (options?.releaseKeys) {
+    for (const [photo, refs] of byKey) {
+      if (options.releaseKeys.has(photo)) refs.push({ kind: 'release', working: false, published: false });
     }
-    const key = m[1]!;
-    const refs: UsageRef[] = [];
-    const postKeys = candidatePosts.get(key);
-    if (postKeys) {
-      for (const tk of postKeys) {
-        const rows = byPostKey.get(tk)!;
-        const using = rows.filter((r) => localeUses(src, r));
-        if (using.length > 0) {
-          refs.push({
-            kind: 'post', key: tk, title: rows.map((r) => r.title).find((t) => t) || tk,
-            published: using.some((r) => r.source === 'published'),
-            working: using.some((r) => r.source === 'working'),
-          });
-        }
-      }
-    }
-    const pageMatches = candidatePages.get(key);
-    if (pageMatches) {
-      for (const pg of pageMatches) {
-        if (localeUses(src, pg.de) || localeUses(src, pg.en)) {
-          refs.push({ kind: 'page', key: pg.key, title: pg.de.title || pg.en.title || pg.key, published: true, working: true });
-        }
-      }
-    }
-    const jRefs = journeyRefs.get(src);
-    if (jRefs) refs.push(...jRefs);
-    result.set(src, refs);
   }
   return result;
 }

@@ -1,10 +1,14 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readdir, symlink } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import sharp from 'sharp';
 import { deleteMedia, imageUsage, imageUsageBatch, listVariantFiles, VARIANT_FILE_RE } from '../src/media-files.js';
+import { prepareBodyUsage } from '../src/media-body-usage.js';
+import * as markdown from '../../site/src/lib/render-markdown.js';
+import type { StoredJourney } from '../src/journeys.js';
+import type { LanguageConfig } from '../src/language.js';
 import type { PostUsageRow } from '../src/posts.js';
 import type { PagePair } from '../src/pages.js';
 
@@ -41,6 +45,7 @@ function post(over: {
     translationKey: over.tk ?? 'p1',
     locale,
     source: over.source ?? 'working',
+    slug: 'story',
     title: over.title ?? 'Titel',
     heroImage: { src: over.heroSrc ?? 'https://img.example/other/hero', width: 9, height: 9, alt: 'a' },
     bodyMarkdown: over.body ?? '## body',
@@ -64,10 +69,8 @@ describe('imageUsage', () => {
     expect(refs).toEqual([{ kind: 'post', key: 'p1', title: 'Trip', published: false, working: true }]);
   });
 
-  // #115: the snapshot rows are what the blog serves. A photo only the
-  // published version still renders is reported as `published` and not
-  // `working`, so the caller can say "republish first" instead of "remove
-  // the reference" (the draft already did that).
+  // #115: published snapshot rows protect the next build after a draft save.
+  // Whether the active release still uses the photo is independent (#700).
   it('flags usage that survives only in the published snapshot', () => {
     const rows = [
       ...post({ tk: 'p1', title: 'Trip', heroSrc: 'https://img.example/other/new' }),
@@ -123,6 +126,172 @@ describe('imageUsage', () => {
 
   it('returns [] when nothing references the src', () => {
     expect(imageUsage(SRC, post({}), [page({})])).toEqual([]);
+  });
+});
+
+describe('hosted photo identity across origins', () => {
+  const imageBase = 'https://new.example/media';
+  const old = 'http://old.example:3000/media';
+  const key = 'trips/a/photo';
+  const src = `${imageBase}/${key}`;
+  const moved = `${old}/${key}`;
+  const dims = { width: 800, height: 600 };
+  const hero = (src: string) => ({ ...dims, src, alt: 'private portrait description' });
+
+  it('combines both story versions, mapped inline/gallery photos, pages and journey versions by full key', () => {
+    const rows = [
+      ...post({ tk: 'both', heroSrc: moved }),
+      ...post({ tk: 'both', source: 'published', heroSrc: src }),
+      { ...post({ tk: 'title', source: 'published' })[0]!, titleImage: hero(moved) },
+      ...post({ tk: 'inline', body: `![x](${moved})`, images: { [moved]: dims } }),
+      ...post({ tk: 'gallery', body: '```gallery\n' + moved + '\n```', images: { [moved]: dims } }),
+      ...post({ tk: 'map-only', images: { [`${moved}-640.jpeg?version=1#here`]: dims } }),
+    ];
+    const pages = [page({ images: { [moved]: dims } })];
+    const locale = { title: 'Tour', intro: '', slug: 'tour', heroImage: hero(moved), omitted: false, publishedAt: null };
+    const journey: StoredJourney = {
+      id: 'j1', status: 'published', createdAt: new Date(0), updatedAt: new Date(0), publishedAt: new Date(0),
+      members: [], hasUnpublishedChanges: true, de: locale, en: { ...locale, omitted: true },
+      publishedSnapshot: { version: 1, members: [], locales: { de: { ...locale, heroImage: hero(src) } } },
+    };
+    const snapshotOnly = { ...journey, id: 'j2', de: { ...locale, heroImage: null }, en: { ...locale, heroImage: null },
+      publishedSnapshot: { version: 1 as const, members: [], locales: { de: locale } } };
+    const journeys = [journey, snapshotOnly, { ...snapshotOnly, id: 'j3', status: 'draft' as const }];
+    const expected = [
+      { kind: 'post', key: 'both', title: 'Titel', working: true, published: true },
+      { kind: 'post', key: 'title', title: 'Titel', working: false, published: true },
+      ...['inline', 'gallery', 'map-only'].map(key => ({ kind: 'post', key, title: 'Titel', working: true, published: false })),
+      { kind: 'page', key: 'about', title: 'About', working: true, published: true },
+      { kind: 'journey', key: 'j1', title: 'Tour', working: true, published: true },
+      { kind: 'journey', key: 'j2', title: 'Tour', working: false, published: true },
+      { kind: 'journey', key: 'j3', title: 'Tour', working: false, published: false },
+    ];
+    const batch = imageUsageBatch([src, `${src}-2`], rows, pages, journeys, { imageBase });
+    expect(batch.get(src)).toEqual(expected);
+    expect(batch.get(`${src}-2`)).toEqual([]);
+    expect(imageUsage(src, rows, pages, journeys, { imageBase })).toEqual(expected);
+  });
+
+  it('does not invent mount prefixes or match nested, foreign, sibling or filename look-alikes', async () => {
+    const other = [
+      `${old}2/${key}`, `https://old.example/${key}`, `${old}/nested/${key}`,
+      `${moved}/nested`, `${moved}2`, `${moved}-2`, `${moved}.jpg`, `${moved}-640.webp.bak`,
+      `${moved}-640.webp2`, `${moved}-640.jpeg/extra`, `ftp://old.example/media/${key}`,
+    ];
+    const links = [
+      moved, `https://new.example.evil/media/${key}`, `https://new.example@evil.example/media/${key}`,
+      `https://evil.example/redirect?to=${src}`, `https://evil.example/${src}`, `${src}.png`, `${src}Upper`,
+      `${src}-640.jpg`, `${src}-640.avif.jpg`, `${src}-640.webp-more`, `${src}/more`, `${src}-2`,
+    ];
+    const rows = post({
+      heroSrc: other[0], images: Object.fromEntries(other.map(url => [url, dims])),
+      body: links.map(url => `[link](${url}) ![x](${url})`).join('\n'),
+    });
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, { primary: 'de', locales: ['de'] });
+    expect(imageUsage(src, rows, [], [], { imageBase, bodyKeys })).toEqual([]);
+    expect(imageUsageBatch([src], rows, [], [], { imageBase, bodyKeys }).get(src)).toEqual([]);
+  });
+
+  it.each(['avif', 'webp', 'jpeg'])('keeps unregistered current-host direct %s links with search and hash', format => {
+    const rows = post({ body: `[photo](${src}-640.${format}?download=1#full)` });
+    expect(imageUsage(src, rows, [], [], { imageBase })).toEqual([
+      { kind: 'post', key: 'p1', title: 'Titel', working: true, published: false },
+    ]);
+  });
+
+  it('keeps one private-data-free portrait ref per saved locale and one independent live ref', () => {
+    const aboutPortrait = { de: hero(src), en: hero(moved) };
+    const releaseKeys = new Set([key, 'another']);
+    const de = { kind: 'portrait', key: 'de', working: true, published: false };
+    const en = { ...de, key: 'en' };
+    const live = { kind: 'release', working: false, published: false };
+    const options = { imageBase, aboutPortrait, releaseKeys };
+    expect(imageUsage(src, [], [], [], options)).toEqual([de, en, live]);
+    expect(imageUsageBatch([src], [], [], [], options).get(src)).toEqual([de, en, live]);
+    const replacement = `${imageBase}/new`;
+    const changed = { de: hero(replacement), en: aboutPortrait.en };
+    const batch = imageUsageBatch([src, replacement], [], [], [], { imageBase, aboutPortrait: changed });
+    expect(batch.get(src)).toEqual([en]);
+    expect(batch.get(replacement)).toEqual([de]);
+    expect(imageUsage(src, [], [], [], { imageBase, aboutPortrait: {}, releaseKeys })).toEqual([live]);
+    expect(imageUsage(src, [], [], [], { imageBase, aboutPortrait: {}, releaseKeys: new Set() })).toEqual([]);
+  });
+});
+
+describe('saved body image aliases before promotion', () => {
+  const imageBase = 'https://img.example';
+  const language: LanguageConfig = { primary: 'de', locales: ['de'] };
+  const row = (body: string) => post({ body })[1]!;
+  const expected = { kind: 'post', key: 'p1', title: 'Titel', working: true, published: false };
+
+  it('resolves sanitized Markdown and picture sources without treating foreign images or code as local', async () => {
+    const rows = [row([
+      '![root](/root-640.jpeg#part)', '![network](//img.example/net-640.avif?x=1)',
+      '![relative](photo-640.webp)', '![encoded](/%65ncoded-640.webp)', '![escaped](/esc\\-640.webp)',
+      '<picture><source srcset="/one-640.webp 1x, /two-1280.webp 2x"><img src="&#47;entity-640.jpeg"></picture>',
+      '![foreign](//img.example.bad/foreign-640.webp)', '`![code](/code-640.webp)`',
+    ].join('\n\n'))];
+    const bodyKeys = await prepareBodyUsage(rows, [], imageBase, language);
+    const keys = ['root', 'net', 'en/story/photo', 'encoded', 'esc', 'one', 'two', 'entity'];
+    const urls = [...keys, 'foreign', 'code', 'photo'].map(key => `${imageBase}/${key}`);
+    const batch = imageUsageBatch(urls, rows, [], [], { imageBase, bodyKeys });
+    for (const url of urls) {
+      const uses = keys.includes(url.slice(imageBase.length + 1)) ? [expected] : [];
+      expect(batch.get(url), url).toEqual(uses);
+      expect(imageUsage(url, rows, [], [], { imageBase, bodyKeys }), url).toEqual(uses);
+    }
+  });
+
+  it('uses the snapshot slug, current draft slug, locale root and fixed or localized page routes independently', async () => {
+    const body = '![x](here-640.webp)';
+    const rows = [row(body), { ...row(body), source: 'published' as const, slug: 'old' }, { ...row(body), slug: '', translationKey: 'draft' }];
+    const about = page({ body });
+    const basic = page({ key: 'notes', body });
+    basic.de.slug = 'notizen';
+    basic.en.slug = 'notes';
+    const pages = [about, basic];
+    const check = async (mode: LanguageConfig) => {
+      const bodyKeys = await prepareBodyUsage(rows, pages, imageBase, mode);
+      return (path: string) => imageUsage(`${imageBase}/${path}here`, rows, pages, [], { imageBase, bodyKeys });
+    };
+    const de = await check(language);
+    expect(de('en/old/')).toEqual([{ ...expected, working: false, published: true }]);
+    expect(de('en/story/')).toEqual([expected]);
+    expect(de('en/')).toEqual([{ ...expected, key: 'draft' }]);
+    for (const path of ['uber-mich/', 'en/about-me/']) expect(de(path)).toMatchObject([{ kind: 'page', key: 'about' }]);
+    for (const path of ['notizen/', 'en/notes/']) expect(de(path)).toMatchObject([{ kind: 'page', key: 'notes' }]);
+    const en = await check({ primary: 'en', locales: ['en'] });
+    expect(en('story/')).toEqual([expected]);
+    expect(en('en/story/')).toEqual([]);
+    expect(en('de/uber-mich/')).toMatchObject([{ kind: 'page', key: 'about' }]);
+  });
+
+  it('re-resolves cached sources against the current base and invalidates draft edits without a publication', async () => {
+    const rows = [row('![draft](/mount/pic-640.webp)')];
+    const lookup = async (base: string, key: string) => {
+      const bodyKeys = await prepareBodyUsage(rows, [], base, language);
+      return imageUsage(`${base}/${key}`, rows, [], [], { imageBase: base, bodyKeys });
+    };
+    expect(await lookup(imageBase, 'mount/pic')).toEqual([expected]);
+    expect(await lookup(`${imageBase}/mount`, 'pic')).toEqual([expected]);
+    expect(await lookup(`${imageBase}/mount2`, 'pic')).toEqual([]);
+    rows[0]!.bodyMarkdown = '![draft](/mount/edit-640.webp)';
+    expect(await lookup(imageBase, 'mount/pic')).toEqual([]);
+    expect(await lookup(imageBase, 'mount/edit')).toEqual([expected]);
+  });
+
+  it('propagates cold render failures, retries, and shares successful parses across concurrent scans', async () => {
+    const rows = [row('plain text'), row('![retry](/retry-640.webp)')];
+    const render = vi.spyOn(markdown, 'renderMarkdownForUsage').mockRejectedValueOnce(new Error('render failed'));
+    try {
+      const scan = () => prepareBodyUsage(rows, [], imageBase, language);
+      await expect(scan()).rejects.toThrow('render failed');
+      const [first, second] = await Promise.all([scan(), scan()]);
+      for (const bodyKeys of [first, second]) {
+        expect(imageUsage(`${imageBase}/retry`, rows, [], [], { imageBase, bodyKeys })).toEqual([expected]);
+      }
+      expect(render).toHaveBeenCalledTimes(2);
+    } finally { render.mockRestore(); }
   });
 });
 
@@ -299,12 +468,14 @@ describe('imageUsageBatch', () => {
     const posts: PostUsageRow[] = [
       {
         translationKey: 'tk-1', locale: 'de', source: 'working', title: 'One',
+        slug: 'one',
         heroImage: { src: `${base}/trips/a/hero`, width: 800, height: 600, alt: '' },
         bodyMarkdown: `Inline ![x](${base}/trips/a/inline-640.webp) and sibling ${base}/trips/a/hero-2`,
         images: {},
       },
       {
         translationKey: 'tk-1', locale: 'de', source: 'published', title: 'One',
+        slug: 'one',
         heroImage: { src: `${base}/trips/a/hero`, width: 800, height: 600, alt: '' },
         bodyMarkdown: 'No inline anymore',
         images: {},
