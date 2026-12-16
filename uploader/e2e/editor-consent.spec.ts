@@ -358,7 +358,14 @@ test('an expired session during draft consent cannot reveal or dismiss a private
     headers: { Origin: studio.base }, data: { username: studio.username, password: studio.password },
   });
   expect(login.ok()).toBe(true);
-  await resume.click();
+  await whileHeld(review, '**/pages/legal', () => resume.click(), async () => {
+    // The old form is already visible. It must not send even an unchanged
+    // PUT or create a new recovery candidate before the refreshed GET lands.
+    const save = review.locator('#saveBtn');
+    if (await save.isEnabled()) await save.click();
+    expect(await records(review, 'page:legal')).toEqual(original);
+    check();
+  });
   await expect(restore).toBeFocused();
   await restore.press('Enter');
   await expect(title(review)).toHaveValue('Private local heading');
@@ -384,6 +391,8 @@ test('a German-only save leaves an English draft recoverable after English is re
   await switchLanguages(['de', 'en']);
   try {
     await bilingual.goto(path);
+    // Setup selects the primary tab after resolving the language catalogue.
+    await expect(bilingual.locator('#saveBtn')).toBeEnabled();
     await bilingual.locator('#tabbtn-en').click();
     await bilingual.locator('#enTitle').fill('Local English heading');
     await expect.poll(localCopies).toHaveLength(1);
