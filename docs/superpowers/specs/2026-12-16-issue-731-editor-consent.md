@@ -110,3 +110,9 @@ Full review at `a81b9cdd` verified D11. Two #717 corrections apply the existing 
 * On gallery warning navigation, forward a 401 before discarding obsolete diagnostics, just as on reopen. Ignore stale selections and status. Test an intervening edit, a warning read returning 401 during pending revision consent, preserved draft and no installation, plus a stale non-auth control. Exercise the shared warning callers.
 
 Pages owns the two client fixes and regressions; Main integrates, reruns the affected tests and journeys, and renews review.
+
+## D13 — recover the interrupted list, not the form
+
+At `e850d0b7` all previous cases passed review. One #717 regression remains: a revision list held across an owner pause is correctly ignored but a dirty, installed page does not load it again. After explicit same-owner Continue with validated scope, ensure a missing/interrupted revision list on an installed page gets one fresh request under the current epoch, including when the form remains dirty. Do not refill, rebase, save, restore or dismiss to reload a list. Coordinate with the existing initial-read and receipt paths; a late response cannot overwrite newer results or clear a newer request. Keep 401 precedence, no automatic retry loop and no interruption of normal typing.
+
+Pages owns this client fix and test. Hold the first list on a published page, edit, reject Save with `403 owner_changed`, Continue on unchanged base, complete old and new lists out of order, then verify fresh revision consent, no extra PUT and preserved edits on Cancel. Include a repeat pause or failed-read control. Main verifies the combined result; renew independent review.
