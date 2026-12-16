@@ -4,6 +4,11 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Media deletion (#730, #700, #702, #703):** saved content, About portraits and the active
+  release protect hosted photos across rebuild failures and image-host changes. Legacy releases
+  need a successful rebuild to establish live usage. [Design and recovery](../superpowers/specs/2026-12-16-issue-730-media-protection.md).
+  **Rollback:** suspend photo deletion if reverting to an image without these checks; no migration.
+
 - **Story translation (#684):** Hero and title images, framing, local alt text, country and key
   facts travel with the reviewed draft. Shared route and waypoint data stay unchanged. The
   [design](../superpowers/specs/2026-12-06-issue-684-translation-details.md) records the privacy

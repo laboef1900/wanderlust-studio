@@ -631,6 +631,13 @@ operable (arrows move, `Space` toggles, `Shift`+arrow extends, `Ctrl/Cmd`+`A` se
 The detail panel on the right edits title, both alt texts, both captions, tags and folder;
 camera, lens and capture date are read-only, read from the photo's EXIF.
 
+**Before deleting a photo**, check where it is used. Removing it from a draft does not change
+the published version. For an About portrait, replace or clear it in each language that uses it
+and save each change. A language you previously turned off can still have a saved portrait.
+If only the live site still uses the photo, check the last build, fix any failure and rebuild.
+The old site keeps its photos until the new site goes live. If Media cannot verify live usage
+after an upgrade, run **Rebuild site now** and refresh Media before trying again.
+
 **Generate details with AI.** Uses **Settings → AI models → Photo descriptions** (the same vision
 model as the editor's alt-text suggestions); the browser sends each photo's display image
 straight to that provider, so its charges and privacy policy apply.

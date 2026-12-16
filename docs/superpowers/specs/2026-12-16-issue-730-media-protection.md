@@ -142,6 +142,11 @@ failure and recovery tests, independent full-diff review, protected CI and unmer
 at final handoff or abandonment. No other waiver: human approval of the change before merge
 remains required (CLAUDE.md Git Workflow, Definition of Done, #700).
 
+Independent reviewer: OMP `openai-codex/gpt-6.3-astra`, high, Orca `ctx_29f4b707e226`
+(r1 changes required) and `ctx_921398fb5eb9` (**r2 approved** at
+`772692196658571595be4c6f6b5044393658acb3`, 2026-12-16). Bound concurrent cold body
+rendering as well as cache memory. This approval covers the design, not a merge.
+
 ## r1 review dispositions — normative for r2
 
 The independent high-effort GPT-6.3 Astra review of `ed9db599f4` required changes. Both
