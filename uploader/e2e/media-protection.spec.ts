@@ -253,8 +253,19 @@ test('saved portraits and migrated heroes stay protected until their replacement
   for (const key of [mountain, lake]) {
     await inspect(page, key, []);
     const confirmRemoval = await confirmDelete(page, key);
-    const deleted = await confirmRemoval();
-    expect(deleted.status()).toBe(200);
+    // Retirement already removes the tile and announces success. Let the
+    // subsequent list and folder reads finish before navigating away.
+    const responses = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'GET' && r.url().startsWith(base + '/media?')),
+      page.waitForResponse(r => r.request().method() === 'GET' && r.url() === base + '/media/folders'),
+      confirmRemoval(),
+    ]);
+    for (const response of responses) {
+      expect(response.status()).toBe(200);
+      expect(await response.finished()).toBeNull();
+    }
+    await expect(page.locator('#out')).toHaveText('Photo deleted.');
+    await expect(tile(page, valley)).toBeFocused();
     await expect(tile(page, key)).toHaveCount(0);
     expect(await files(key)).toEqual([]);
     expect((await pool.query('SELECT key FROM media WHERE key=$1', [key])).rowCount).toBe(0);
