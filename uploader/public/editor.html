@@ -3230,7 +3230,7 @@
       async function unpublishNow(title) {
         const ok = await AdminConfirm.ask({
           title: 'Unpublish this story?',
-          body: '"' + title + '" is removed from the live site now (the site rebuilds; this can take several minutes) and returns to your drafts.',
+          body: BuildReporting.text('confirmUnpublish', { title, suffix: '' }) + ' ' + BuildReporting.text('confirmRebuild'),
           confirmLabel: 'Unpublish',
           danger: true,
         });

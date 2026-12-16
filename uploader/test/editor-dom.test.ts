@@ -6315,17 +6315,24 @@ describe('publication projection refresh in the real editor DOM', () => {
     vm.runInContext('publicationRefresh.stop()', h.ctx);
   });
 
-  it('uses the post-action projection rather than published acknowledgement and preserves the action-owned token', async () => {
+  it.each([
+    [publication('draft'), ui.en['editor.chrome.publicationDraft']],
+    [{ ...publication('draft'), live: { de: 'live', en: 'live' } }, 'Draft in the CMS — still on the live site'],
+    [{ availability: 'missing' }, ui.en['editor.chrome.publicationMissing']],
+    [{ availability: 'unavailable' }, ui.en['editor.chrome.publicationUnavailable']],
+  ] as const)('shows the fresh badge %s beside a site-level publish receipt and preserves the action token', async (observed, badge) => {
     clock();
     const owned = '2026-10-29T10:00:00.000Z', committed = '2026-10-29T10:02:00.000Z';
-    let current = publication('draft');
+    const release = '1793000000000-1-0001';
+    let current: unknown = publication('draft');
     let afterPublish = false;
     const h = await loadEditor({ clock: true, isAdmin: true, search: '?tk=tk1', confirm: true,
       fetch: async (url, init) => {
         if (url === '/posts/tk1/publish') {
           afterPublish = true;
-          current = { ...publication('draft'), live: { de: 'live', en: 'live' } };
-          return response({ published: true, updatedAt: committed, publication: current, build: { ok: true }, altAudit: { images: [] } });
+          current = observed;
+          return response({ published: true, updatedAt: committed, publication: current,
+            build: { ok: true, release, liveRelease: release }, altAudit: { images: [] } });
         }
         if (url === '/posts/tk1') return response({ ...fullPair(), publication: current,
           updatedAt: afterPublish ? '2026-10-29T10:03:00.000Z' : init?.method === 'PUT' ? '2026-10-29T10:01:00.000Z' : owned });
@@ -6336,10 +6343,10 @@ describe('publication projection refresh in the real editor DOM', () => {
     await flush();
     publishThroughDialog(h.el);
     await flush();
-    expect(h.el('publicationState').textContent).toBe('Draft in the CMS — still on the live site');
+    expect(h.el('publicationState').textContent).toBe(badge);
     expect(h.el('unpublishBtn').hidden).toBe(true);
     expect(h.api.buildPayload().updatedAt).toBe(committed);
-    expect(h.el('actionStatus').textContent).toContain(ui.en['admin.build.publish']);
+    expect(h.el('actionStatus').textContent).toMatch(/^Published in the CMS\. The site was rebuilt and released\. The live site is serving the version built \d/);
     vm.runInContext('publicationRefresh.stop()', h.ctx);
   });
 

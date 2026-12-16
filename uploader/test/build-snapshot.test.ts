@@ -18,6 +18,7 @@ function capturePool(languageRows: unknown[], databaseSnapshot = '00000003-00000
   const release = vi.fn();
   const query = vi.fn(async (sql: string) => {
     if (sql.startsWith('BEGIN ')) return { rows: [] };
+    if (sql === "SELECT set_config('idle_in_transaction_session_timeout', $1, true)") return { rows: [] };
     if (sql === 'SELECT pg_export_snapshot() AS snapshot') return { rows: [{ snapshot: databaseSnapshot }] };
     if (sql === 'SELECT * FROM site_identity WHERE id = true') return { rows: [identityRow] };
     if (sql.includes('FROM site_language')) return { rows: languageRows };
@@ -28,6 +29,43 @@ function capturePool(languageRows: unknown[], databaseSnapshot = '00000003-00000
   const connect = vi.fn(async () => client);
   return { pool: { connect } as unknown as pg.Pool, release, query, connect };
 }
+
+describe('build snapshot deadline', () => {
+  it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_647 - 30_000 + 1])('rejects unsupported timeout %s before acquisition', async timeoutMs => {
+    const fixture = capturePool([languageRow]);
+    await expect(withBuildSnapshot(fixture.pool, { timeoutMs }, async () => {})).rejects.toThrow(RangeError);
+    expect(fixture.connect).not.toHaveBeenCalled();
+  });
+
+  it('accepts the largest deadline with room for finite exporter cleanup', async () => {
+    const fixture = capturePool([languageRow]);
+    await withBuildSnapshot(fixture.pool, { timeoutMs: 2_147_483_647 - 30_000 }, async snapshot => {
+      expect(snapshot.signal.aborted).toBe(false);
+    });
+    expect(fixture.query).toHaveBeenCalledWith("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", ['2147483647ms']);
+  });
+
+  it('counts acquisition against the deadline and destroys a late connection', async () => {
+    const fixture = capturePool([languageRow]);
+    const acquired = Promise.withResolvers<void>();
+    const connect = fixture.connect.getMockImplementation()!;
+    fixture.connect.mockImplementationOnce(async () => { await acquired.promise; return connect(); });
+    vi.useFakeTimers();
+    try {
+      const result = expect(withBuildSnapshot(fixture.pool, { timeoutMs: 1 }, async () => {}))
+        .rejects.toMatchObject({ name: 'BuildSnapshotTimeoutError', timeoutMs: 1 });
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      acquired.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.query).not.toHaveBeenCalled();
+      expect(fixture.release).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      acquired.resolve();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('build language capture integrity', () => {
   it.each([

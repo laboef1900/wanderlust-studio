@@ -233,8 +233,8 @@ export interface PostStore {
   publish(translationKey: string, tokens: PublishTokens, validate?: PublishValidation): Promise<PublishResult>;
   /** Flip a pair back to draft (the "emergency brake" — the live site drops it on the next build). */
   unpublish(translationKey: string): Promise<{ previousUpdatedAt: Date; updatedAt: Date }>;
-  /** Hard-delete both locale rows, freeing their slugs for reuse. */
-  remove(translationKey: string): Promise<void>;
+  /** Hard-delete both locale rows and report whether either was published under the deletion lock. */
+  remove(translationKey: string): Promise<{ wasPublished: boolean }>;
   /** The pair's stored stop route, or null (none, invalid or DE/EN mismatch). Throws not_found. */
   getStopRoute(translationKey: string): Promise<StoredStopRoute | null>;
   /**
@@ -953,12 +953,14 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
     },
     async remove(tk) {
       return language.runExclusive(() => withPair(tk, async () => {
-        if (!byKey.has(tk)) throw new PostError('post not found');
+        const pair = byKey.get(tk);
+        if (!pair) throw new PostError('post not found', 'not_found');
         await opts.comments?.removeByTranslationKey(tk);
         scrubMemoryJourneyReferences(language, [tk]);
         receipts.delete(tk);
         byKey.delete(tk);
         revisionsByKey.delete(tk);
+        return { wasPublished: pair.rowStatus.de === 'published' || pair.rowStatus.en === 'published' };
       }));
     },
     async listRevisions(tk) {
@@ -1623,8 +1625,13 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
           await client.query('BEGIN');
           await readLanguage(client, true);
           await lockPostPair(client, tk);
-          const rows = await client.query('SELECT locale FROM posts WHERE translation_key=$1 ORDER BY locale FOR UPDATE', [tk]);
-          if (rows.rowCount === 0) throw new PostError('post not found', 'not_found');
+          const { rows } = await client.query<{ locale: Locale; status: PostStatus }>(
+            'SELECT locale, status FROM posts WHERE translation_key=$1 ORDER BY locale FOR UPDATE', [tk],
+          );
+          // Even single-language installs store both rows. Never scrub a stranded pair.
+          const de = rows.find(row => row.locale === 'de');
+          const en = rows.find(row => row.locale === 'en');
+          if (!de || !en) throw new PostError('post not found', 'not_found');
           await scrubJourneyReferences(client, [tk]);
           const sources = await client.query<{ source_id: string }>('DELETE FROM post_routes WHERE translation_key=$1 RETURNING source_id', [tk]);
           await enqueueRouteCleanup(client, [
@@ -1636,13 +1643,13 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
           await client.query('DELETE FROM comments WHERE translation_key=$1', [tk]);
           writable();
           await client.query('COMMIT');
+          return { wasPublished: de.status === 'published' || en.status === 'published' };
         } catch (error) {
           await client.query('ROLLBACK').catch(() => {});
           throw error;
         } finally { client.release(); }
       };
-      if (options.routeFiles) await options.routeFiles.gate.runExclusive(remove);
-      else await remove();
+      return options.routeFiles ? options.routeFiles.gate.runExclusive(remove) : remove();
     },
     async listRevisions(tk) {
       return consistentRead(async (client, language) => {

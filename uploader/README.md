@@ -412,6 +412,9 @@ never-published secondary can be explicitly omitted. Save never updates the live
 Only admins publish, unpublish or delete. Publication validates every requested locale,
 including a nonblank plain-text introduction and a canonical unsuffixed hero backed by a
 ready media row. Per-locale slugs remain locked after first publication, even after unpublish.
+The review lists missing fields and lets you return to them. Canceling a slug change
+stops publication. If the draft saves but publication fails, keep editing that same
+draft. A successful build can omit a journey whose only members are drafts.
 The story editor shows its claiming journey read-only. Deleting a journey leaves stories
 and their URLs untouched; deleting a story removes every journey reference transactionally.
 

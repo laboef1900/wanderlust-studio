@@ -136,8 +136,9 @@ Authors save ordered working copies; admins publish, unpublish and delete throug
 history and the persistent language lock before rebuilding. Slug locks survive unpublish.
 The public journey collection is the separate #310 read path: it uses only committed journey
 snapshots and resolves members through published `trips` in the same build snapshot. A locale
-without any published member has no public journey page. Journeys do not enter story numbering,
-RSS, region statistics or the global story map. No MDX export, preview or revision store is added.
+without any published member produces no journey page in that build. The CMS can report
+eligibility, not whether an older release still serves the page. Journeys do not enter story
+numbering, RSS, region statistics or the global story map. No MDX export, preview or revision store is added.
 
 ## Content pipeline (keyboard → published page)
 
@@ -227,6 +228,9 @@ browser/CLI failures use a fixed classified code and safe copy, with an operator
 The loaders' pool (`site/src/lib/loader-pool.ts`) carries connection and query timeouts, so a
 silently hung Postgres fails the build within about a minute rather than running into the
 deadline. The exported-snapshot deadline is classified as `build_timeout` as well.
+Only the exporting transaction gets a longer PostgreSQL idle-in-transaction limit: the
+build deadline plus 30 seconds for cleanup. Importing the snapshot from another connection
+does not keep the exporter active. Ordinary app and loader timeouts are unchanged.
 
 **Build reporting (#297):** the builder durably records the latest running/completed attempt
 in `site/build-state.json`, outside the public `current` tree. Restart turns a previous
@@ -237,9 +241,15 @@ Rebuild recovery. Best-effort record writes cannot reverse a successful promotio
 
 Mutation responses separately acknowledge what the CMS committed and whether the build
 succeeded. Editor and About adopt their own acknowledged timestamp even when generation
-fails, so the next save uses the correct concurrency token. Publish/unpublish/delete/bulk
-messages never infer per-story liveness from a generic build failure. Fix the reported
-cause, then explicitly rebuild; do not resubmit an already acknowledged mutation.
+fails, so the next save uses the correct concurrency token. Several changes may share
+one queued build. A successful promotion names a site release, not the fate of an individual
+story or journey. Fix a reported build failure and explicitly rebuild; do not resubmit an
+already acknowledged mutation.
+
+Single and bulk story deletion decide whether to rebuild from the publication state
+of the complete pair locked and removed in the transaction. A successful removal of
+published content requests a build after commit (once per batch), even when an earlier
+build is running. Failed removals and draft-only deletions do not request one.
 
 **Publication observations (#317):** the trips loader records the exact locale snapshots and
 render-observed gallery occurrences from the same exported PostgreSQL snapshot used for the
