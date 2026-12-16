@@ -16,9 +16,9 @@ window.MediaAiDialog = (function () {
   function message(error) { return error && error.message ? String(error.message) : String(error); }
 
   /**
-   * opts: { client, imageOrigin, view() → { selectedItems, total, description, query },
+   * opts: { client, imageOrigin, canWrite(), onUnauthed(), view() → { selectedItems, total, description, query },
    *         onFinished(message) }
-   * Returns { open(scope) } where scope is 'selected' or 'all'.
+   * Returns { open(scope, opener), pause() } where scope is 'selected' or 'all'.
    */
   function attach(opts) {
     const $ = (id) => document.getElementById(id);
@@ -69,16 +69,19 @@ window.MediaAiDialog = (function () {
 
     async function loadConfig(s) {
       try {
-        const config = await window.AltSuggest.loadConfig(null,
-          AbortSignal.any([s.controller.signal, AbortSignal.timeout(15000)]));
-        if (session !== s) { config.captionApiKey = null; return; }
+        const signal = AbortSignal.any([s.controller.signal, AbortSignal.timeout(15000)]);
+        const config = await window.AltSuggest.loadConfig(() => {
+          if (session === s && dialog.open && !signal.aborted) opts.onUnauthed();
+        }, signal);
+        if (session !== s || !dialog.open) { config.captionApiKey = null; return; }
+        if (signal.aborted) { config.captionApiKey = null; signal.throwIfAborted(); }
         s.config = config;
         const why = window.LLM.mixedContentWarning(config.captionBaseUrl, location.protocol);
         $('aiDestination').textContent = 'Photos are sent to ' + config.captionBaseUrl + ' (model ' + config.lmModel + ').'
           + (config.captionProvider === 'lm-studio' ? '' : ' The provider may charge per photo.')
           + (why ? ' ' + why : '');
       } catch (error) {
-        if (session !== s) return;
+        if (session !== s || !dialog.open) return;
         s.configError = 'Could not load the photo-description settings: ' + message(error);
       }
       update();
@@ -105,10 +108,11 @@ window.MediaAiDialog = (function () {
       update();
     }
 
-    function open(scope) {
-      if (!dialog || typeof dialog.showModal !== 'function' || session) return;
+    function open(scope, opener) {
+      if (!dialog || typeof dialog.showModal !== 'function' || session || !opts.canWrite()) return;
       const view = opts.view();
       const s = {
+        opener,
         controller: new AbortController(), config: null, configError: '', listError: '',
         selected: view.selectedItems, all: null, collecting: false, query: view.query,
         running: false, done: false,
@@ -196,7 +200,7 @@ window.MediaAiDialog = (function () {
 
     async function start() {
       const s = session;
-      if (!s || s.running || s.done || !s.config) return;
+      if (!s || !dialog.open || s.running || s.done || !s.config || !opts.canWrite()) return;
       const chosen = fields();
       const overwrite = replace();
       const items = usable(scopeItems(s) || []).filter((item) => ai.needsWork(item, chosen, overwrite));
@@ -231,6 +235,7 @@ window.MediaAiDialog = (function () {
         opts.onFinished('AI details: the run stopped unexpectedly.');
         return;
       }
+      if (s.expired) report.stopped = 'session';
       finish(report);
       opts.onFinished('AI details: saved ' + report.saved + ', skipped ' + report.skipped
         + ', failed ' + report.failed.length + (report.stopped ? ' (stopped)' : '') + '.');
@@ -240,6 +245,32 @@ window.MediaAiDialog = (function () {
       session.controller.abort();
       $('aiCancel').textContent = 'Stopping…';
       $('aiCancel').disabled = true;
+    }
+
+    function release() {
+      if (!session) return;
+      session.controller.abort();
+      if (session.config) session.config.captionApiKey = null;
+      session = null;
+    }
+
+    function pause() {
+      const s = session;
+      if (!s || s.done) return;
+      if (s.running) {
+        s.expired = true;
+        stop();
+        return;
+      }
+      // close events are queued. Retire the request before the loader's
+      // catch can display a settings error or a new opening can use it.
+      release();
+      $('aiSummary').textContent = copy.uploadNeedsAuth;
+      $('aiStart').disabled = true;
+      if (dialog.open) {
+        dialog.close();
+        s.opener.focus({ preventScroll: true });
+      }
     }
 
     if (dialog) {
@@ -252,19 +283,14 @@ window.MediaAiDialog = (function () {
       dialog.addEventListener('cancel', (ev) => {
         if (session && session.running) { ev.preventDefault(); stop(); }
       });
-      dialog.addEventListener('close', () => {
-        if (!session) return;
-        session.controller.abort();
-        if (session.config) session.config.captionApiKey = null;
-        session = null;
-      });
+      dialog.addEventListener('close', () => { if (!dialog.open) release(); });
       $('aiScopeAll').addEventListener('change', () => { if (session) collect(session); });
       for (const id of ['aiScopeSelected', 'aiFieldTitle', 'aiFieldAlt', 'aiFieldCaption', 'aiFieldTags', 'aiReplace']) {
         $(id).addEventListener('change', update);
       }
     }
 
-    return { open };
+    return { open, pause };
   }
 
   return { attach };

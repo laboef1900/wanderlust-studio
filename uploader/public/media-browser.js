@@ -69,15 +69,32 @@
     queue: null,
   };
 
+  function sessionEnded() { uploads.pause(); }
+  function canWrite() { return !!state.me && !state.queue?.paused; }
   var client = api.makeClient({
-    onUnauthed: function () { uploads.pause(); say(copy.uploadNeedsAuth); },
-    canWrite: function () { return !!state.me && !uploads.snapshot().paused; },
+    onUnauthed: sessionEnded,
+    canWrite: canWrite,
   });
   // Upload completion means the original was accepted, not that encoding is
   // ready. Reload the current query so the server supplies its actual status
   // and applies the author's folder, filters, sorting and page.
   var refreshUploads = api.debounce(function () { reload(undefined, true); }, 200);
-  var uploads = api.createUploadQueue(client, {
+  var uploads = api.createUploadQueue({
+    // Resume owns its 401: the ordinary client's immediate callback would
+    // let a superseded /auth/me pause an already resumed session.
+    me: api.makeClient().me, uploadOne: client.uploadOne, receipt: client.receipt,
+  }, {
+    onResume: activate,
+    onPause: function (ownerChanged) {
+      if (state.suggest) {
+        var restore = state.suggest.restore;
+        cancelSuggest();
+        suggestStatus(false, copy.uploadNeedsAuth);
+        restore($('dSuggest'));
+      }
+      if (aiDialog) aiDialog.pause();
+      say(ownerChanged ? copy.uploadOwnerChanged : copy.uploadNeedsAuth);
+    },
     onChange: function (snap) {
       var previousDone = state.queue ? state.queue.done : 0;
       state.queue = snap;
@@ -86,12 +103,12 @@
     },
   });
   window.addEventListener('beforeunload', function (event) {
-    if (!uploads.snapshot().unsettled) return;
+    if (!state.detailDirty && !state.queue?.unsettled) return;
     event.preventDefault(); event.returnValue = '';
   });
   window.addEventListener('focus', async function () {
     try { uploads.observeOwner((await client.me()).userId); }
-    catch (error) { if (error.status === 401) uploads.pause(); }
+    catch (_) { /* The client handles 401; a failed read cannot resume the queue. */ }
   });
 
   var detailRefresh = window.PublicationRefresh.create({
@@ -116,7 +133,7 @@
       renderImpact();
       renderVersions();
     },
-    unauthorized: function () { uploads.pause(); say(copy.uploadNeedsAuth); },
+    unauthorized: sessionEnded,
   });
   // Reuse item responses for observation only, never for form values or write
   // acknowledgement. savePatch alone owns validation and the one recovery GET.
@@ -243,7 +260,7 @@
   }
 
   function fail(err) {
-    if (err && (err.status === 401 || err.code === 'owner_changed')) { uploads.pause(); say(copy.uploadNeedsAuth); return; }
+    if (err && (err.status === 401 || err.code === 'owner_changed')) { sessionEnded(); return; }
     say('Error: ' + (err && err.message ? err.message : String(err)));
   }
 
@@ -333,12 +350,16 @@
 
   function renderFolders() {
     var list = $('folderTree');
+    var focused = list.contains(document.activeElement) ? document.activeElement.dataset.folder : undefined;
+    var focusTarget;
     list.innerHTML = '';
     $('mediaFolderLabel').textContent = copy.mediaFolders + ' · ' + (state.folder || copy.mediaAllPhotos);
     var mk = function (path, label, depth) {
       var li = document.createElement('li');
       var btn = el('button', 'folder-btn' + (state.folder === path ? ' is-current' : ''), label);
       btn.type = 'button';
+      btn.dataset.folder = path;
+      if (path === focused) focusTarget = btn;
       btn.setAttribute('aria-current', state.folder === path ? 'true' : 'false');
       btn.style.paddingLeft = (0.4 + depth * 0.8) + 'rem';
       btn.addEventListener('click', function () {
@@ -351,6 +372,9 @@
     };
     mk('', copy.mediaAllPhotos, 0);
     api.folderTree(state.folders).forEach(function (n) { mk(n.path, n.name, n.depth + 1); });
+    if (focused !== undefined) {
+      (focusTarget || list.querySelector('.is-current') || list.querySelector('button')).focus({ preventScroll: true });
+    }
   }
 
   function renderGrid() {
@@ -507,7 +531,8 @@
   function renderQueue() {
     var box = $('uploadQueue');
     var snap = state.queue;
-    var focusId = box.contains(document.activeElement) ? document.activeElement.dataset.uploadId : undefined;
+    var active = box.contains(document.activeElement) ? document.activeElement.dataset : {};
+    var focusId = active.uploadId;
     var focusTarget = null;
     box.innerHTML = '';
     if (!snap || !snap.total && !snap.paused) { box.hidden = true; return; }
@@ -530,17 +555,19 @@
       var login = el('a', '', copy.uploadSignIn);
       login.href = '/login?next=%2Fadmin%2F'; login.target = '_blank'; login.rel = 'noopener';
       var resume = el('button', 'btn-secondary', copy.uploadResume); resume.type = 'button';
-      resume.addEventListener('click', async function () {
-        var me = await uploads.resume();
-        if (!me) { say(copy.uploadOwnerChanged); return; }
-        await activate(me);
-      });
+      resume.addEventListener('click', function () { uploads.resume(); });
       var stop = el('button', 'btn-secondary', copy.uploadStop); stop.type = 'button';
       stop.addEventListener('click', async function () {
         // The same states stopWaiting() removes: unsent, and the definitely refused or rejected.
         var count = uploads.snapshot().items.filter(function (item) { return ['queued', 'needs-auth', 'failed', 'retryable', 'refused', 'rejected'].indexOf(item.state) !== -1; }).length;
         if (count && await window.AdminConfirm.ask({ title: copy.uploadStop, body: copy.uploadStopConfirm.replace('{count}', count), confirmLabel: copy.uploadStop, danger: true })) uploads.stopWaiting();
       });
+      login.dataset.sessionAction = 'login';
+      resume.dataset.sessionAction = 'resume';
+      stop.dataset.sessionAction = 'stop';
+      if (active.sessionAction) {
+        focusTarget = [login, resume, stop].find(function (button) { return button.dataset.sessionAction === active.sessionAction; });
+      }
       banner.append(login, resume, stop); box.appendChild(banner);
     }
     snap.items.forEach(function (i) {
@@ -1296,13 +1323,19 @@
    */
   async function suggestDetail(item, url) {
     if (state.suggest || !url) return;
-    var request = { key: item.key, controller: new AbortController() };
+    if (!canWrite()) { suggestStatus(false, copy.uploadNeedsAuth); return; }
+    var request = { key: item.key, controller: new AbortController(), restore: window.AdminFocus.hold($('dSuggest')) };
     var signal = request.controller.signal;
     state.suggest = request;
     suggestStatus(true, 'Asking the photo model…');
     var config = null;
     try {
-      config = await window.AltSuggest.loadConfig(null, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+      var loading = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+      config = await window.AltSuggest.loadConfig(function () {
+        if (state.suggest === request && !loading.aborted) sessionEnded();
+      }, loading);
+      if (state.suggest !== request) return;
+      loading.throwIfAborted();
       var suggestion = await window.MediaAi.suggest(url, config, signal);
       if (state.suggest !== request || $('detail').dataset.key !== item.key) return;
       suggestStatus(false, applySuggestion(item.key, suggestion));
@@ -1313,7 +1346,10 @@
         + (why || 'Check the photo-description settings, or fill in the fields by hand.'));
     } finally {
       if (config) config.captionApiKey = null;
-      if (state.suggest === request) state.suggest = null;
+      if (state.suggest === request) {
+        state.suggest = null;
+        request.restore($('dSuggest'));
+      }
     }
   }
 
@@ -1811,9 +1847,9 @@
         await reload('Re-queued ' + photos(res.queued) + '.');
       } catch (e) { fail(e); }
     });
-    $('aiSelected').addEventListener('click', function () { aiDialog.open('selected'); });
+    $('aiSelected').addEventListener('click', function () { aiDialog.open('selected', $('aiSelected')); });
     $('aiAll').addEventListener('click', function () {
-      aiDialog.open(state.selected.length ? 'selected' : 'all');
+      aiDialog.open(state.selected.length ? 'selected' : 'all', $('aiAll'));
     });
     $('clearSelection').addEventListener('click', function () {
       var anchor = state.anchor;
@@ -1849,6 +1885,8 @@
   function bindAi() {
     aiDialog = window.MediaAiDialog.attach({
       client: client,
+      canWrite: canWrite,
+      onUnauthed: sessionEnded,
       imageOrigin: imageOrigin(),
       view: function () {
         return {
@@ -1876,6 +1914,7 @@
       $('deleteFolder').hidden = true;
     }
     if (initialized) {
+      if ($('dSuggestStatus')?.textContent === copy.uploadNeedsAuth) $('dSuggestStatus').textContent = '';
       detailRefresh.start(false);
       await reload();
       await detailRefresh.refresh();

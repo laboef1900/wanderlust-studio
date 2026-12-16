@@ -14,6 +14,7 @@ const src = readFileSync('public/media-api.js', 'utf8');
 interface QueueSnapshot {
   items: { id: number; name: string; state: string; progress: number; error: string | null; result: unknown }[];
   total: number; done: number; failed: number; rejected: number; refused: number; waiting: number; active: number;
+  paused: boolean; currentOwnerId: string | null;
 }
 interface Api {
   UPLOAD_CONCURRENCY: number;
@@ -35,6 +36,7 @@ interface Api {
   makeClient(opts: Record<string, unknown>): Record<string, (...args: never[]) => Promise<unknown>>;
   createUploadQueue(client: unknown, opts?: Record<string, unknown>): {
     initialize(ownerId: string): void;
+    pause(): void;
     observeOwner(ownerId: string | null): void;
     resume(): Promise<unknown>;
     check(id: number): Promise<void>;
@@ -484,6 +486,78 @@ describe('MediaApi upload queue', () => {
     expect(instances).toHaveLength(3);
     q.clearFinished();
     expect(q.snapshot().items.filter((i) => i.state === 'refused')).toEqual([]);
+  });
+
+  it.each([0, 1])('requires a fresh Resume after an intervening account change or pause (%i waiting)', async (waiting) => {
+    const owner = randomUUID(), other = randomUUID();
+    const reads = Array.from({ length: 3 }, () => Promise.withResolvers<{ userId: string }>());
+    const sent: string[] = [], activated: string[] = [];
+    let index = 0;
+    const q = load().createUploadQueue({
+      me: () => reads[index++]!.promise,
+      uploadOne: async (photo: { name: string }, fields: { expectedOwnerId: string; uploadId: string }) => {
+        sent.push(fields.expectedOwnerId);
+        return { ownerUserId: fields.expectedOwnerId, uploadId: fields.uploadId, state: 'accepted',
+          key: photo.name, src: 'https://images.test/a', width: 8, height: 6 };
+      },
+    }, { onResume: (me: { userId: string }) => activated.push(me.userId) });
+    q.initialize(owner);
+    q.pause();
+    if (waiting) q.add([file('waiting.jpg')]);
+
+    const first = q.resume();
+    q.observeOwner(other);
+    reads[0]!.resolve({ userId: owner });
+    expect(await first).toBe(false);
+    expect(q.snapshot()).toMatchObject({ paused: true, currentOwnerId: other, waiting });
+    q.observeOwner(owner);
+    const second = q.resume();
+    q.pause(); // Another request saw a 401 while /auth/me was pending.
+    reads[1]!.resolve({ userId: owner });
+    expect(await second).toBe(false);
+    expect(q.snapshot()).toMatchObject({ paused: true, waiting });
+    expect(activated).toEqual([]);
+    expect(sent).toEqual([]);
+
+    const fresh = q.resume();
+    reads[2]!.resolve({ userId: owner });
+    await fresh;
+    expect(activated).toEqual([owner]);
+    expect(sent).toEqual(waiting ? [owner] : []);
+    expect(q.snapshot().paused).toBe(false);
+  });
+
+  it('drops superseded Resume results, including a late refusal after success', async () => {
+    const owner = randomUUID();
+    const reads = Array.from({ length: 3 }, () => Promise.withResolvers<{ userId: string }>());
+    let index = 0, activated = 0;
+    const q = load().createUploadQueue({ me: () => reads[index++]!.promise }, { onResume: () => activated++ });
+    q.initialize(owner);
+    q.pause();
+    const first = q.resume(), second = q.resume(), latest = q.resume();
+    reads[0]!.resolve({ userId: owner });
+    expect(await first).toBe(false);
+    expect(q.snapshot().paused).toBe(true);
+    reads[2]!.resolve({ userId: owner });
+    await latest;
+    reads[1]!.reject(Object.assign(new Error('unauthorized'), { status: 401 }));
+    expect(await second).toBe(false);
+    expect(q.snapshot().paused).toBe(false);
+    expect(activated).toBe(1);
+  });
+
+  it('does not activate if a fresh pause intervenes at the pump handoff', async () => {
+    const owner = randomUUID();
+    let activated = false;
+    const q = load().createUploadQueue({ me: async () => ({ userId: owner }) }, {
+      onChange: (snap: QueueSnapshot) => { if (!snap.paused) q.pause(); },
+      onResume: () => { activated = true; },
+    });
+    q.initialize(owner);
+    q.pause();
+    expect(await q.resume()).toBe(false);
+    expect(q.snapshot().paused).toBe(true);
+    expect(activated).toBe(false);
   });
 
   it('pauses a mid-batch 401 in place and resumes only explicitly as its captured owner', async () => {

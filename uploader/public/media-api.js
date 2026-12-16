@@ -618,7 +618,15 @@ window.MediaApi = (function () {
     var currentOwner = null;
     var owner = null;
     function notify() { onChange(snapshot()); }
-    function pause() { paused = true; notify(); }
+    // A pause is new evidence even if the queue was already paused. It and
+    // every explicit Resume supersede any earlier /auth/me still in flight.
+    var resumes = makeSequence();
+    function pause(ownerChanged) {
+      resumes.next();
+      paused = true;
+      notify();
+      if (o.onPause) o.onPause(ownerChanged);
+    }
     function pump() {
       while (!paused && running < concurrency) {
         var next = items.find(function (i) { return i.waiting; });
@@ -648,19 +656,29 @@ window.MediaApi = (function () {
     return {
       initialize: function (id) { if (!owner) { owner = id; currentOwner = id; } },
       pause: pause,
-      observeOwner: function (id) { currentOwner = id; if (id !== owner) pause(); },
+      observeOwner: function (id) { currentOwner = id; if (id !== owner) pause(true); },
       resume: async function () {
+        var ticket = resumes.next();
         var me;
-        try { me = await client.me(); } catch (_) { pause(); return false; }
+        try { me = await client.me(); }
+        catch (_) {
+          if (resumes.isCurrent(ticket)) pause();
+          return false;
+        }
+        if (!resumes.isCurrent(ticket)) return false;
         currentOwner = me.userId;
         if (!owner && items.length === 0) owner = currentOwner;
-        if (!owner || currentOwner !== owner) { pause(); return false; }
+        if (!owner || currentOwner !== owner) { pause(true); return false; }
         paused = false;
         items.forEach(function (i) {
           var s = i.attempt.snapshot().state;
           if (s === 'queued' || s === 'needs-auth') i.waiting = true;
         });
         pump();
+        // Hand off synchronously, after pump's notifications, so another
+        // pause cannot slip between accepting the account and activation.
+        if (paused || !resumes.isCurrent(ticket)) return false;
+        if (o.onResume) await o.onResume(me);
         return me;
       },
       add: function (files, fields) {

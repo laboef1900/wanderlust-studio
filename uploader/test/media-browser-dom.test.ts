@@ -14,8 +14,11 @@ import type { ChangedDescriptions } from '../src/media-store.js';
 // paints, an AI suggestion lands only in its own photo's panel and saves
 // nothing, and the bulk dialog saves only what it says — are exercised here
 // against a tree-shaped DOM stub whose ids come from the REAL markup, the same
-// precedent as editor-dom.test.ts. The model itself is stubbed at the
-// AltSuggest/LLM seam; media-ai.js and media-ai-dialog.js run for real.
+// precedent as editor-dom.test.ts. The configuration loader runs for real;
+// image preparation and inference are stubbed at the AltSuggest/LLM seam.
+const altSuggestSrc = readFileSync('public/alt-suggest.js', 'utf8');
+const captionUrl = '/ai-config?purpose=caption';
+const ownerId = '11111111-1111-4111-8111-111111111111';
 const apiSrc = readFileSync('public/media-api.js', 'utf8');
 const adminUiSrc = readFileSync('public/admin-ui.js', 'utf8');
 const aiSrc = readFileSync('public/media-ai.js', 'utf8');
@@ -235,13 +238,14 @@ interface Page {
   urlState(): string;
   flush(): Promise<void>;
   focus(): void;
+  beforeUnload(): boolean;
   visibility(hidden: boolean): void;
   lifecycle(type: 'pagehide' | 'pageshow', persisted: boolean): void;
 }
 
 function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' | 'en'; folders?: string[]; prompt?: string | null; xhr?: new () => object; mobile?: boolean;
   search?: string;
-  request?: (url: string, init?: { method?: string; body?: string }) => Promise<unknown> | undefined } = {}): Page {
+  request?: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => Promise<unknown> | undefined } = {}): Page {
   const focusState = { activeElement: null as FakeNode | null };
   const roots = new Map<string, FakeNode>();
   for (const id of pageIds) {
@@ -284,7 +288,12 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
     if (url.startsWith('/media/items/') && (init?.method ?? 'GET') === 'GET') itemReads.push(url);
     const override = opts.request?.(url, init);
     if (override) return override;
-    if (url === '/auth/me') return ok({ authenticated: true, userId: '11111111-1111-4111-8111-111111111111', username: 'simon', isAdmin: opts.isAdmin ?? true });
+    if (url === '/auth/me') return ok({ authenticated: true, userId: ownerId, username: 'simon', isAdmin: opts.isAdmin ?? true });
+    if (url === captionUrl) return ok({
+      captionProvider: 'lm-studio', captionBaseUrl: 'http://localhost:1234/v1', captionApiKey: null,
+      lmModel: 'vision', captionPrompt: 'Describe', captionMaxEdge: 768, captionTimeoutMs: 60000,
+      captionMaxTokens: 8000,
+    });
     if (url.startsWith('/media/folders')) return ok(opts.folders ?? []);
     if (init?.method === 'DELETE' && url.startsWith('/media/items/')) {
       const key = url.slice('/media/items/'.length);
@@ -398,15 +407,6 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
       },
     },
     EditorGalleryImageOrigin: 'https://img.example',
-    AltSuggest: {
-      loadConfig: async () => ({
-        captionProvider: 'lm-studio', captionBaseUrl: 'http://localhost:1234/v1', captionApiKey: null,
-        lmModel: 'vision', captionPrompt: 'Describe', captionMaxEdge: 768, captionTimeoutMs: 60000,
-        captionMaxTokens: 8000,
-      }),
-      // The prepared "image" is the URL itself, so the model stub sees which photo it got.
-      prepHosted: async (url: string) => ({ dataUrl: url }),
-    },
     LLM: {
       mixedContentWarning: () => '',
       describePhoto: (_base: string, _model: string, _guidance: string, dataUrl: string, _timeout: number, _maxTokens: number, signal: AbortSignal) => {
@@ -420,6 +420,9 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   // The page's own load order: shared presentation helpers before every module that formats.
   vm.runInContext(apiSrc, ctx);
   vm.runInContext(adminUiSrc, ctx);
+  vm.runInContext(altSuggestSrc, ctx);
+  // The prepared "image" is the URL itself, so the model stub sees which photo it got.
+  Object.assign(ctx.AltSuggest as object, { prepHosted: async (url: string) => ({ dataUrl: url }) });
   vm.runInContext(aiSrc, ctx);
   vm.runInContext(dialogSrc, ctx);
   vm.runInContext(refreshSrc, ctx);
@@ -429,6 +432,11 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   return { el, activeElement: () => focusState.activeElement, win: ctx, timers, listRequests, uploadRequests, patches, deletions, rows, versions, itemReads, described, selectMenus, confirms, confirmAnswer, prompts, promptAnswer, flush,
     urlState: () => { const last = urlWrites.at(-1) ?? ''; return last.includes('?') ? last.slice(last.indexOf('?')) : ''; },
     focus: () => windowEvents.dispatch('focus'),
+    beforeUnload: () => {
+      let warned = false;
+      windowEvents.dispatch('beforeunload', { preventDefault() { warned = true; } });
+      return warned;
+    },
     lifecycle: (type, persisted) => windowEvents.dispatch(type, { persisted }),
     visibility: (hidden) => {
       const document = ctx.document;
@@ -548,6 +556,35 @@ describe('media detail navigation', () => {
 });
 
 describe('media-browser current folder', () => {
+  it('keeps prefix siblings and repeated leaves in visual order, navigating and focusing by full path', async () => {
+    const page = loadPage({ folders: [
+      'Iceland 2024/Reykjavik', 'Iceland/Reykjavik/Port', 'Iceland 2024',
+      'Iceland/Reykjavik', 'Iceland', 'Iceland/Reykjavik-East',
+    ] });
+    await showLibrary(page, []);
+    const buttons = () => page.el('folderTree').querySelectorAll('.folder-btn');
+    expect(buttons().map(button => button.textContent)).toEqual([
+      'All photos', 'Iceland', 'Reykjavik', 'Port', 'Reykjavik-East', 'Iceland 2024', 'Reykjavik',
+    ]);
+    for (const [index, path] of [[6, 'Iceland 2024/Reykjavik'], [2, 'Iceland/Reykjavik'], [3, 'Iceland/Reykjavik/Port'], [0, '']] as const) {
+      const button = buttons()[index]!;
+      button.focus();
+      button.click();
+      const request = page.listRequests.shift()!;
+      expect(new URL(request.url, 'https://app.example').searchParams.get('folder')).toBe(path);
+      request.resolve({ items: [], total: 0 });
+      await page.flush();
+      expect(page.activeElement()).toBe(buttons()[index]);
+      expect(buttons().filter(b => b.getAttribute('aria-current') === 'true')).toEqual([buttons()[index]]);
+      expect(page.el('mediaFolderLabel').textContent).toContain(path || 'All photos');
+    }
+    buttons()[2]!.click();
+    page.el('fSearch').focus();
+    page.listRequests.shift()!.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+  });
+
   it('exposes only the selected folder across nested, sibling and All photos navigation', async () => {
     const page = loadPage({ folders: ['Trips', 'Trips/North', 'Trips/South'] });
     await page.flush();
@@ -1962,9 +1999,265 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('dUnsaved').hidden).toBe(false);
     expect(page.el('out').textContent).toContain('Session ended');
     expect(page.win.location).toMatchObject({ href: '' });
+    expect(page.el('uploadQueue').querySelector('.upload-session')?.textContent).toContain(ui.en['editor.chrome.uploadResume']);
+    expect(page.beforeUnload()).toBe(true);
     page.el('dSave').click();
     await page.flush();
     expect(writes).toBe(1); // paused queue fences all media writes
+  });
+
+  function resumeButton(page: Page) {
+    return page.el('uploadQueue').querySelectorAll('button').find(button => button.textContent === ui.en['editor.chrome.uploadResume'])!;
+  }
+
+  it.each([
+    ['dSuggest', false], ['aiSelected', false], ['dSuggest', true], ['aiSelected', true],
+  ] as const)('keeps edits in place on %s configuration expiry (active upload: %s)', async (entry, uploading) => {
+    const refused = Promise.withResolvers<unknown>();
+    let configs = 0, receipts = 0;
+    let signedIn = ownerId;
+    const page = loadPage({ request: (url) => {
+      if (url === captionUrl) { configs++; return refused.promise; }
+      if (url === '/auth/me') return response(200, { userId: signedIn, isAdmin: true });
+      if (url.startsWith('/upload/receipts/')) {
+        receipts++;
+        return response(200, { state: 'pending', ownerUserId: ownerId, uploadId: url.split('/').pop() });
+      }
+    } });
+    await open(page, item('a', 'Original'), [item('b')]);
+    expect(page.beforeUnload()).toBe(false);
+    if (uploading) {
+      page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'port.jpg' }, { name: 'sea.jpg' }] } });
+      expect(page.beforeUnload()).toBe(true);
+      page.uploadRequests[0]!.progress(1, 4);
+      page.uploadRequests[1]!.resolve({ state: 'pending' });
+      await page.flush();
+    }
+    const queue = page.el('uploadQueue');
+    const states = () => queue.querySelectorAll('.upload-row__state').map(node => node.textContent);
+    const originalStates = uploading ? ['25%', ui.en['editor.chrome.uploadUnknown']] : [];
+    expect(states()).toEqual(originalStates);
+    const title = page.el('dTitle');
+    change(page, 'dTitle', 'Mine');
+    change(page, 'dAltDe', 'Mein Text');
+    expect(page.beforeUnload()).toBe(true);
+    const opener = page.el(entry);
+    opener.focus();
+    opener.click();
+    if (entry === 'aiSelected') {
+      expect(page.el('aiDialog').open).toBe(true);
+      page.el('aiCancel').focus();
+    }
+    refused.resolve(await response(401, {}));
+    await page.flush();
+    expect(page.win.location).toMatchObject({ href: '', pathname: '/admin/media.html' });
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el(entry === 'dSuggest' ? 'dSuggestStatus' : 'aiSummary').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.activeElement()).toBe(opener);
+    expect(queue.hidden).toBe(false);
+    expect(queue.querySelector('a')).toMatchObject({
+      href: '/login?next=%2Fadmin%2F', target: '_blank', rel: 'noopener', textContent: ui.en['editor.chrome.uploadSignIn'],
+    });
+    expect(states()).toEqual(originalStates);
+    expect(page.beforeUnload()).toBe(true);
+    expect(page.el('dTitle')).toBe(title);
+    expect(page.el('dUnsaved').hidden).toBe(false);
+    expect(page.el('grid').querySelectorAll('.is-selected').map(node => node.dataset.key)).toEqual(['a']);
+
+    signedIn = '22222222-2222-4222-8222-222222222222';
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadOwnerChanged']);
+    expect(page.activeElement()).toBe(resumeButton(page));
+    signedIn = ownerId;
+    page.focus();
+    await page.flush();
+    page.el('dSuggest').click();
+    page.el('aiSelected').click();
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.listRequests).toEqual([]);
+    expect(page.patches).toEqual([]);
+    expect(configs).toBe(1);
+    expect(page.described).toEqual([]);
+    expect(page.win.location).toMatchObject({ href: '' });
+
+    resumeButton(page).click();
+    await page.flush();
+    expect(page.listRequests).toHaveLength(1);
+    page.listRequests.shift()!.resolve({ items: [item('a', 'Changed elsewhere'), item('b')], total: 2 });
+    await page.flush();
+    expect(queue.querySelector('.upload-session')).toBeNull();
+    expect(states()).toEqual(originalStates);
+    expect(page.uploadRequests).toHaveLength(uploading ? 2 : 0);
+    expect(receipts).toBe(uploading ? 1 : 0);
+    expect(page.el('dTitle')).toBe(title);
+    expect(title.value).toBe('Mine');
+    expect(page.el('dAltDe').value).toBe('Mein Text');
+    expect(page.el('grid').querySelectorAll('.is-selected').map(node => node.dataset.key)).toEqual(['a']);
+    expect(page.el('dSuggestStatus').textContent).toBe('');
+    expect(page.patches).toEqual([]);
+    expect(page.described).toEqual([]);
+    expect(configs).toBe(1);
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+      version: 1, patch: { title: 'Mine', alt: { de: 'Mein Text' } }, expect: { title: 'a', alt: { de: 'Original' } },
+    } }]);
+    expect(page.beforeUnload()).toBe(uploading);
+  });
+
+  it.each(['mismatch', '401'])('rejects a delayed Resume after a newer %s, and ignores an older 401 after success', async (event) => {
+    const stale = Promise.withResolvers<unknown>(), lateRefusal = Promise.withResolvers<unknown>();
+    const me = { userId: ownerId, isAdmin: true };
+    const answers = [response(200, me), stale.promise,
+      event === '401' ? response(401, {}) : response(200, { userId: 'other' }),
+      lateRefusal.promise, response(200, me)];
+    let configs = 0;
+    const page = loadPage({ request: (url) => {
+      if (url === '/auth/me') return answers.shift();
+      if (url === captionUrl) { configs++; return response(401, {}); }
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Mine');
+    page.el('dSuggest').click();
+    await page.flush();
+    page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'waiting.jpg' }] } });
+    resumeButton(page).click();
+    page.focus();
+    await page.flush();
+    stale.resolve(await response(200, me));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(event === '401'
+      ? ui.en['editor.chrome.uploadNeedsAuth'] : ui.en['editor.chrome.uploadOwnerChanged']);
+    page.el('aiSelected').click();
+    page.el('dSave').click();
+    await page.flush();
+    expect(configs).toBe(1);
+    expect(page.patches).toEqual([]);
+    expect(page.described).toEqual([]);
+    expect(page.listRequests).toEqual([]);
+    expect(page.uploadRequests).toEqual([]);
+    resumeButton(page).click();
+    resumeButton(page).click();
+    await page.flush();
+    expect(page.uploadRequests).toHaveLength(1);
+    expect(page.uploadRequests[0]!.fields.get('expectedOwnerId')).toBe(ownerId);
+    expect(page.listRequests).toHaveLength(1);
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+    await page.flush();
+    lateRefusal.resolve(await response(401, {}));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.el('out').textContent).toBe('1 photo');
+    expect(page.el('dTitle').value).toBe('Mine');
+    expect(page.patches).toEqual([]);
+    expect(configs).toBe(1);
+  });
+
+  it.each(['dSuggest', 'aiSelected'])('ignores a stale %s configuration 401 after switching photos or reopening the dialog', async (entry) => {
+    const first = Promise.withResolvers<unknown>();
+    let reads = 0;
+    let signal: AbortSignal | undefined;
+    const page = loadPage({ request: (url, init) => {
+      if (url === captionUrl && ++reads === 1) { signal = init?.signal; return first.promise; }
+    } });
+    await open(page, item('a'), [item('b')]);
+    page.el(entry).click();
+    if (entry === 'aiSelected') {
+      page.el('aiCancel').click();
+      page.el(entry).click();
+    } else tiles(page)[1]!.click();
+    expect(signal?.aborted).toBe(true);
+    first.resolve(await response(401, {}));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.win.location).toMatchObject({ href: '' });
+    expect(page.described).toEqual([]);
+    if (entry === 'aiSelected') {
+      expect(page.el('aiDialog').open).toBe(true);
+      expect(page.el('aiStart').disabled).toBe(false);
+    } else expect(page.el('detail').dataset.key).toBe('b');
+  });
+
+  it('retires prepared bulk settings and a pending suggestion on pause, even if its config arrives after Resume', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const prepared = { captionApiKey: 'test', captionBaseUrl: 'https://example.test', lmModel: 'vision' };
+    const late = { ...prepared };
+    let expired = false, reads = 0;
+    const page = loadPage({ request: (url) => {
+      if (url === captionUrl) return ++reads === 1 ? pending.promise : response(200, prepared);
+      if (url === '/auth/me' && expired) return response(401, {});
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Mine');
+    page.el('dSuggest').click();
+    page.el('aiSelected').click();
+    await page.flush();
+    expect(page.el('aiStart').disabled).toBe(false);
+    expired = true;
+    page.focus();
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(prepared.captionApiKey).toBeNull();
+    expired = false;
+    resumeButton(page).click();
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+    pending.resolve(await response(200, late));
+    page.el('aiStart').click();
+    await page.flush();
+    expect(late.captionApiKey).toBeNull();
+    expect(page.el('dTitle').value).toBe('Mine');
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+  });
+
+  it('abandons the whole-view listing when configuration expires, leaving the opener and recovery usable', async () => {
+    const page = loadPage({ request: url => url === captionUrl ? response(401, {}) : undefined });
+    await showLibrary(page, [item('a')]);
+    page.el('aiAll').focus();
+    page.el('aiAll').click();
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.activeElement()).toBe(page.el('aiAll'));
+    expect(resumeButton(page).disabled).toBe(false);
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 201 });
+    await page.flush();
+    expect(page.listRequests).toEqual([]);
+    expect(page.el('aiSummary').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+    expect(page.win.location).toMatchObject({ href: '' });
+  });
+
+  it('cancels an active bulk run on a changed account and never saves a late model result', async () => {
+    const model = Promise.withResolvers<Details>();
+    let signal: AbortSignal | undefined;
+    let switched = false;
+    const page = loadPage({
+      request: url => switched && url === '/auth/me' ? response(200, { userId: 'other' }) : undefined,
+      describe: (_url, current) => { signal = current; return model.promise; },
+    });
+    await open(page);
+    page.el('aiSelected').click();
+    await page.flush();
+    page.el('aiStart').click();
+    await page.flush();
+    switched = true;
+    page.focus();
+    await page.flush();
+    expect(signal?.aborted).toBe(true);
+    model.resolve(DETAILS);
+    await page.flush();
+    expect(page.el('aiSummary').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.patches).toEqual([]);
+    page.el('aiCancel').click();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(resumeButton(page).disabled).toBe(false);
   });
 
   it('displays bulk AI mixed results, never claims nothing changed, and does not replay', async () => {
