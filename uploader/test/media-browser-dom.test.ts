@@ -71,6 +71,7 @@ class FakeNode {
   /** Page roots stand in for the document; everything else is connected through a parent. */
   root = false;
   listeners: Record<string, Listener[]> = {};
+  private captureListeners: Record<string, Listener[]> = {};
   constructor(public tagName: string, private focusState?: { activeElement: FakeNode | null }) {}
   get isConnected(): boolean { return this.root || (this.parent?.isConnected ?? false); }
   get innerHTML(): string { return ''; }
@@ -104,19 +105,31 @@ class FakeNode {
     if (this.disabled || !this.isConnected) return;
     for (let n: FakeNode | null = this; n; n = n.parent) if (n.hidden) return;
     this.focused = true;
-    if (this.focusState) this.focusState.activeElement = this;
+    if (this.focusState && this.focusState.activeElement !== this) {
+      this.focusState.activeElement = this;
+      this.dispatchBubbling('focusin');
+    }
+  }
+  blur(): void {
+    if (this.focusState?.activeElement === this) this.focusState.activeElement = null;
   }
   scrollIntoView(): void {}
-  click(): void { this.dispatch('click'); }
+  click(): void { this.dispatchBubbling('click'); }
   showModal(): void { this.open = true; }
   close(): void { this.open = false; this.dispatch('close'); }
   setAttribute(k: string, v: string): void { this.attrs[k] = v; }
   getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
   removeAttribute(k: string): void { delete this.attrs[k]; }
   classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
-  addEventListener(type: string, fn: Listener): void { (this.listeners[type] ??= []).push(fn); }
+  addEventListener(type: string, fn: Listener, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : options?.capture;
+    const listeners = capture ? this.captureListeners : this.listeners;
+    (listeners[type] ??= []).push(fn);
+  }
   dispatch(type: string, ev: Record<string, unknown> = {}): void {
-    for (const fn of this.listeners[type] ?? []) fn({ type, preventDefault() {}, ...ev });
+    const event = { type, preventDefault() {}, ...ev };
+    for (const fn of this.captureListeners[type] ?? []) fn(event);
+    for (const fn of this.listeners[type] ?? []) fn(event);
   }
   /** Page roots bubble on to these (the document, then the window). */
   bubbleTo: FakeNode[] = [];
@@ -128,6 +141,10 @@ class FakeNode {
     for (let n: FakeNode | null = this; n; n = n.parent) {
       path.push(n);
       if (!n.parent) path.push(...n.bubbleTo);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      for (const fn of path[i]!.captureListeners[type] ?? []) fn(event);
+      if (stopped) return;
     }
     for (const n of path) {
       for (const fn of n.listeners[type] ?? []) fn(event);
@@ -1601,6 +1618,33 @@ describe('folder and move ambiguous outcomes', () => {
     again!.click(); await page.flush();
     expect(creates).toBe(2);
   });
+  it('keeps a refused folder retry distinct from the absent folder and a locally blocked attempt', async () => {
+    let creates = 0;
+    const page = loadPage({ prompt: 'Iceland', request: (url, init) => {
+      if (url === '/media/folders' && init?.method === 'POST') return reply({}, ++creates === 1 ? 503 : 401);
+    } });
+    await showLibrary(page, []);
+    page.el('newFolder').click();
+    await page.flush();
+    const panel = page.el('out').adjacent[0]!;
+    const [check, again] = panel.querySelectorAll('button');
+    again!.click();
+    await page.flush();
+    const refusal = ui.en['editor.chrome.folderRetryRejected'];
+    expect(panel.textContent).toContain(refusal);
+    expect(panel.textContent).toContain(ui.en['editor.chrome.folderAbsent'] + ' Iceland');
+    expect(panel.textContent).not.toContain(ui.en['editor.chrome.moveRetryRejected']);
+    check!.click();
+    await page.flush();
+    expect(panel.textContent).not.toContain(refusal);
+    expect(again!.hidden).toBe(false);
+    again!.click();
+    await page.flush();
+    expect(panel.textContent).not.toContain(refusal);
+    expect(panel.textContent).toContain(ui.en['editor.chrome.folderAbsent'] + ' Iceland');
+    expect(creates).toBe(2);
+  });
+
   it('installs a recovered folder in the tree and move targets from the one authoritative read', async () => {
     let creates = 0; let reads = 0;
     const page = loadPage({ prompt: 'Iceland', request: (url, init) => {
@@ -1882,6 +1926,125 @@ describe('folder and move ambiguous outcomes', () => {
     expect(lookups).toBe(status === 503 ? 1 : 0);
     expect(moves).toBe(2);
   });
+
+  it.each([[401, 'en'], [403, 'de']] as const)(
+    'keeps one HTTP %s retry refusal with the checked keys through refresh and reauthentication (%s)', async (status, locale) => {
+      const writes: unknown[] = [];
+      let lookups = 0;
+      const page = loadPage({ locale, folders: ['Trips'], request: (url, init) => {
+        if (url === '/media/move') {
+          writes.push(JSON.parse(init!.body!));
+          if (writes.length === 1) return reply({}, 503);
+          if (writes.length === 2 || (status === 403 && writes.length === 3)) return reply({ error: 'refused' }, status);
+          return reply({ ok: true, moved: 1 });
+        }
+        if (url === '/media/lookup') return reply({ items: [{ key: 'a', folder: ++lookups === 1 ? 'Observed' : 'Changed' }] });
+      } });
+      await showLibrary(page, [item('a')]);
+      tiles(page)[0]!.click();
+      page.el('moveTarget').value = 'Trips';
+      page.el('moveSelected').click();
+      await page.flush();
+      const refresh = page.listRequests.shift()!;
+      const panel = page.el('out').adjacent[0]!;
+      const [check, again] = panel.querySelectorAll('button');
+      const copy = ui[locale];
+      const refusal = copy['editor.chrome.moveRetryRejected'];
+      function expectRefusal() {
+        expect(panel.isConnected).toBe(true);
+        expect(panel.textContent.split(refusal)).toHaveLength(2);
+        expect(panel.textContent).toContain(copy['editor.chrome.moveStored']);
+        expect(panel.textContent).toContain(copy['editor.chrome.movePolicy']);
+        expect(panel.textContent).toContain('a: Observed');
+        expect(panel.querySelectorAll('button').filter(b => !b.hidden && !b.disabled).map(b => b.textContent))
+          .toEqual([copy['editor.chrome.writeCheckAgain'], copy['editor.chrome.moveAgain']]);
+        expect(page.el('out').textContent).not.toContain('refused');
+        expect(page.el('out').textContent).not.toContain(refusal);
+      }
+      again!.focus();
+      again!.click();
+      await page.flush();
+      expectRefusal();
+      refresh.resolve({ items: [], total: 0 });
+      await page.flush();
+      expectRefusal();
+      expect(page.el('bulkTools').hidden).toBe(true);
+      if (status === 401) {
+        expect(page.el('out').textContent).toContain(copy['editor.chrome.uploadNeedsAuth']);
+        page.el('uploadQueue').querySelectorAll('button').find(b => b.dataset.sessionAction === 'resume')!.click();
+        again!.click(); // still paused; no new request or lost refusal
+        expectRefusal();
+        await showLibrary(page, []);
+        expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+        expectRefusal();
+        expect(writes).toHaveLength(2);
+        expect(lookups).toBe(1);
+      } else {
+        again!.click();
+        expect(panel.textContent).not.toContain(refusal);
+        await page.flush();
+        expectRefusal();
+        expect(lookups).toBe(1);
+        check!.click();
+        expect(panel.textContent).not.toContain(refusal);
+        await showLibrary(page, []);
+        expect(panel.textContent).toContain('a: Changed');
+        expect(panel.textContent).not.toContain('a: Observed');
+        expect(panel.textContent).not.toContain(refusal);
+        expect(writes).toHaveLength(3);
+        expect(lookups).toBe(2);
+      }
+      again!.click();
+      expect(panel.textContent).not.toContain(refusal);
+      await showLibrary(page, []);
+      expect(writes).toHaveLength(status === 401 ? 3 : 4);
+      for (const write of writes) expect(write).toEqual({ keys: ['a'], folder: 'Trips' });
+      expect(page.el('out').adjacent).toEqual([]);
+      expect(page.el('out').textContent).toBe(copy['editor.chrome.moveOne']);
+    });
+
+  it.each(['focused Save', 'unfocused Save', 'focus then blur'])(
+    'does not reclaim temporary body focus for an older Move again after %s', async action => {
+      const retry = Promise.withResolvers<unknown>(), patch = Promise.withResolvers<unknown>();
+      let moves = 0;
+      const page = loadPage({ request: (url, init) => {
+        if (url === '/media/move') return ++moves === 1 ? reply({}, 503) : retry.promise;
+        if (url === '/media/lookup') return reply({ items: [{ key: 'a', folder: 'Observed' }] });
+        if (init?.method === 'PATCH') return patch.promise;
+      } });
+      const row = item('a');
+      await showLibrary(page, [row]);
+      tiles(page)[0]!.click();
+      page.el('moveSelected').click();
+      await showLibrary(page, [row]);
+      page.el('dTitle').value = 'Edited';
+      page.el('detail').dispatch('input');
+      const again = page.el('out').adjacent[0]!.querySelectorAll('button')[1]!;
+      again.focus();
+      again.click();
+      again.blur(); // hidden by the pending retry
+      const save = page.el('dSave');
+      if (action === 'focus then blur') {
+        page.el('fSearch').focus();
+        page.el('fSearch').blur();
+      } else {
+        if (action === 'focused Save') save.focus();
+        save.click();
+        expect(save.disabled).toBe(true);
+        save.blur(); // disabling a focused button drops focus to the body
+      }
+      retry.resolve(await reply({ ok: true, moved: 1 }));
+      await showLibrary(page, [row]);
+      expect(page.el('out').adjacent).toEqual([]);
+      expect(page.activeElement()).toBeNull();
+      expect(page.el('dTitle').value).toBe('Edited');
+      if (action === 'focus then blur') return;
+      const saved = { ...row, title: 'Edited', conditionalVersion: 1 };
+      patch.resolve(await reply(saved));
+      await showLibrary(page, [saved]);
+      expect(page.el('out').textContent).toContain(ui.en['editor.chrome.mediaConditionalSaved']);
+      expect(page.activeElement()).toBe(action === 'focused Save' ? page.el('dSave') : null);
+    });
 
   it('retires only the successful move, including manual retries, and hands off only lost focus', async () => {
     const writes: unknown[] = [], lookups: unknown[] = [];

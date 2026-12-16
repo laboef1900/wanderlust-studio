@@ -211,3 +211,64 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test('Move again does not reclaim focus while Save details is pending', async ({ page, context }) => {
+  await context.route(url => ![studio.base, studio.imageBase].includes(url.origin), route => route.abort());
+  await page.goto(studio.base + '/login?next=' + encodeURIComponent('/admin/media.html'));
+  await signIn(page);
+  const tile = page.getByRole('listbox', { name: 'Photos', exact: true }).getByRole('option', { name: /Mountain/ });
+  await tile.press('Space');
+  await page.getByRole('combobox', { name: 'Move to' }).click();
+  await page.getByRole('option', { name: child, exact: true }).click();
+
+  // Commit the first move, losing only its response. Wait for the lookup and
+  // the clean panel's new folder before editing so the retry changes no field.
+  const moveUrl = studio.base + '/media/move';
+  await page.route(moveUrl, async route => {
+    const response = await route.fetch({ maxRedirects: 0, timeout: 15_000 });
+    try { expect(await response.json()).toMatchObject({ ok: true, moved: 1 }); }
+    finally { await route.abort(); }
+  }, { times: 1 });
+  const [lookup] = await Promise.all([
+    page.waitForResponse(studio.base + '/media/lookup'),
+    page.getByRole('button', { name: 'Move', exact: true }).press('Enter'),
+  ]);
+  expect(await lookup.json()).toMatchObject({ items: [{ folder: child }] });
+  await expect(page.getByRole('combobox', { name: 'Folder', exact: true })).toHaveText(child);
+  await expect(tile).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Harbour');
+  const again = page.getByRole('button', { name: 'Move again', exact: true });
+  const save = page.getByRole('button', { name: 'Save details', exact: true });
+  await page.getByRole('button', { name: 'Check again', exact: true }).press('Tab');
+  await expect(again).toBeFocused();
+
+  const retry = await hold(page, url => url.href === moveUrl);
+  const patch = await hold(page, url => url.pathname.startsWith('/media/items/') && !url.search);
+  try {
+    await page.keyboard.press('Enter');
+    await retry.arrived;
+    await save.focus();
+    await expect(save).toBeFocused();
+    await page.keyboard.press('Enter');
+    const request = await patch.arrived;
+    expect(request.method()).toBe('PATCH');
+    expect(request.postDataJSON().conditional).toEqual({ version: 1, patch: { title: 'Harbour' }, expect: { title: 'Mountain' } });
+    await expect(save).toBeDisabled();
+    await expect(page.locator('body')).toBeFocused();
+
+    // The disabled Save, not the retired retry button, now owns focus restoration.
+    const old = await tile.elementHandle();
+    retry.release();
+    await old.waitForElementState('hidden');
+    await expect(tile).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('status').filter({ hasText: '1 photo moved.' })).toBeVisible();
+    await expect(page.getByText(/Folders observed at last check/)).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await expect(page.locator('body')).toBeFocused();
+  } finally { retry.release(); patch.release(); }
+
+  await expect(page.getByRole('option', { name: /Harbour/, selected: true })).toBeVisible();
+  await expect(page.getByText(/Details saved\./)).toBeVisible();
+  await expect(save).toBeFocused();
+  expect((await studio.pool.query('SELECT title, folder FROM media')).rows).toEqual([{ title: 'Harbour', folder: child }]);
+});

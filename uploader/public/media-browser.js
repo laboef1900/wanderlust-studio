@@ -75,6 +75,20 @@
     queue: null,
   };
 
+  // A newer control can itself lose focus to <body> while disabled. Only
+  // restore a handoff if nothing else took focus or was activated since.
+  var focusEpoch = 0;
+  function advanceFocus() { focusEpoch++; }
+  document.addEventListener('focusin', advanceFocus, true);
+  document.addEventListener('click', advanceFocus, true);
+  function holdFocus(control) {
+    var epoch = focusEpoch;
+    var restore = window.AdminFocus.hold(control);
+    return function () {
+      if (epoch === focusEpoch) restore.apply(null, arguments);
+    };
+  }
+
   function sessionEnded() { uploads.pause(); }
   function canWrite() { return !!state.me && !state.queue?.paused; }
   var client = api.makeClient({
@@ -918,7 +932,7 @@
       retryOne.type = 'button';
       retryOne.id = 'dRetry';
       retryOne.addEventListener('click', async function () {
-        var restore = window.AdminFocus.hold(retryOne);
+        var restore = holdFocus(retryOne);
         retryOne.disabled = true;
         try {
           await client.retry([item.key]);
@@ -1414,7 +1428,7 @@
   async function suggestDetail(item, url) {
     if (state.suggest || !url) return;
     if (!canWrite()) { suggestStatus(false, copy.uploadNeedsAuth); return; }
-    var request = { key: item.key, controller: new AbortController(), restore: window.AdminFocus.hold($('dSuggest')) };
+    var request = { key: item.key, controller: new AbortController(), restore: holdFocus($('dSuggest')) };
     var signal = request.controller.signal;
     state.suggest = request;
     suggestStatus(true, 'Asking the photo model…');
@@ -1598,7 +1612,7 @@
       }
       state.items = state.items.map(function (item) { return item.key === key ? error.current : item; });
       detailResult('');
-      finishDetail(window.AdminFocus.hold(stored));
+      finishDetail(holdFocus(stored));
       void reload();
     });
     box.appendChild(stored);
@@ -1632,7 +1646,7 @@
     // Save details (or Use mine) is disabled while it runs and rebuilt after;
     // keyboard focus comes back to Save details rather than falling to <body>.
     var trigger = document.activeElement;
-    var restore = window.AdminFocus.hold(trigger && trigger === $('dUseMine') ? trigger : $('dSave'));
+    var restore = holdFocus(trigger && trigger === $('dUseMine') ? trigger : $('dSave'));
     setDetailSaving(true);
     detailRefresh.beginAction();
     state.detailChanged = null;
@@ -1814,9 +1828,10 @@
     panel.append(message, results, check, again);
     $('out').insertAdjacentElement('afterend', panel);
     var busy = false;
+    var lastCheck = '';
     async function probe() {
       if (busy) return;
-      var restore = window.AdminFocus.hold(check);
+      var restore = holdFocus(check);
       busy = true; check.disabled = true; again.hidden = true; results.textContent = '';
       message.textContent = operation.kind === 'folder' ? copy.folderChecking : copy.moveChecking;
       try {
@@ -1827,7 +1842,7 @@
           renderFolders();
           renderToolbar();
           var present = folders.indexOf(operation.path) !== -1;
-          message.textContent = (present ? copy.folderPresent : copy.folderAbsent) + ' ' + operation.path;
+          lastCheck = (present ? copy.folderPresent : copy.folderAbsent) + ' ' + operation.path;
           again.hidden = present;
         } else {
           var lookup = await client.lookup(operation.keys);
@@ -1836,21 +1851,23 @@
             return !remaining.delete(item?.key) || (item.missing === true
               ? item.folder !== undefined : item.missing !== undefined || typeof item.folder !== 'string');
           }) || remaining.size) throw new Error('invalid_response');
-          message.textContent = copy.moveStored + ' ' + copy.movePolicy;
+          lastCheck = copy.moveStored + ' ' + copy.movePolicy;
           lookup.items.forEach(function (item) { results.appendChild(el('li', '', item.key + ': ' + (item.missing ? copy.moveDeleted : item.folder || '/'))); });
           again.hidden = false;
           // Refresh the visible query separately; the scoped lookup remains its evidence.
           void reload();
         }
+        message.textContent = lastCheck;
       } catch (error) { message.textContent = copy.writeUnknown; if (error.status === 401) fail(error); }
       finally { check.hidden = false; check.disabled = false; busy = false; restore(); }
     }
     async function send() {
-      if (busy || (operation.kind === 'move' && !canWrite())) return;
+      if (busy || !canWrite()) return;
       var retry = !again.hidden;
+      if (retry) message.textContent = lastCheck;
       var viewId = state.listedViewId;
       var moveTicket = operation.kind === 'move' ? moves.next() : null;
-      var restore = window.AdminFocus.hold(again);
+      var restore = holdFocus(again);
       if (operation.kind === 'move' && state.moveResult) {
         state.moveResult = null;
         renderStatus();
@@ -1885,9 +1902,17 @@
         void reload();
       } catch (error) {
         if (api.isUnknown(error)) { busy = false; await probe(); }
-        else {
-          if (retry) { check.hidden = false; again.hidden = false; }
-          else message.textContent = error.message;
+        else if (retry) {
+          check.hidden = false;
+          again.hidden = false;
+          // A refusal settles only this retry, not the earlier uncertain
+          // write. Keep both facts on this panel through reload and Resume.
+          if (!error.notSent) {
+            message.textContent = (operation.kind === 'folder' ? copy.folderRetryRejected : copy.moveRetryRejected) + ' ' + lastCheck;
+          }
+          if (error.code === 'owner_changed') fail(error);
+        } else {
+          message.textContent = error.message;
           fail(error);
         }
       } finally {
@@ -1912,7 +1937,7 @@
         required: 'Enter a folder name.',
         validate: function (text) { return api.folderNameRefusal(text, parent); },
       });
-      if (name === null) return;
+      if (name === null || !canWrite()) return;
       await folderMoveOperation({ kind: 'folder', path: (parent ? parent + '/' : '') + name.normalize('NFC') });
     });
     $('renameFolder').addEventListener('click', async function () {
