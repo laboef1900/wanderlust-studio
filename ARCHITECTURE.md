@@ -539,7 +539,10 @@ renaming, deleting or rendering them.
 
 Deletion removes the pair, its revisions and exact `kind: page` navigation
 references atomically. Its confirmation reports localized paths/titles, revision
-count, inbound navigation and best-effort body references. Images and arbitrary
+count, inbound navigation and best-effort body references. DELETE requires both
+`updatedAt` and `navigationUpdatedAt` from the impact read. The locked navigation
+row supplies the version, reported impact and pruning input. A conflict requires
+a fresh review, not automatic retry. Images and arbitrary
 body links are not removed or rewritten. Unknown legacy page keys remain readable
 for recovery and deletable, but cannot be authored as new kinds.
 

@@ -624,7 +624,10 @@ and unsupported legacy page keys read-only. Per-locale page first-public history
 survives unpublish/restore and permanently locks the slug until explicit deletion.
 
 Delete is scoped/confirmed and atomically removes rows, revisions and exact typed
-navigation references, not media or arbitrary links. The revision routes 404 after
+navigation references, not media or arbitrary links. Admin DELETE requires both
+the page and navigation versions from the reviewed impact. These are freshness
+checks, not credentials: either stale version aborts before any removal under
+the language, page, namespace and navigation locks. The revision routes 404 after
 deletion; boot and restore sweep orphan page revisions. Stale editor tokens refuse
 instead of recreating a deleted page. Unpublish remains available to contain a
 recovered collision/unsafe live body; About must instead be repaired.

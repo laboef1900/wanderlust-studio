@@ -114,6 +114,24 @@ describe('AdminConfirm.ask native dialog', () => {
     return { api, dom, dialog, close };
   }
 
+  it('only answers the displayed question, even while its close event is pending', async () => {
+    const { api, dom, dialog, close } = nativeDialog();
+    const first = api.ask({ title: 'Delete Contact?', danger: true });
+    const other = api.ask({ title: 'Delete Privacy?', danger: true });
+    expect(dom.document.getElementById('adminConfirmTitle')!.textContent).toBe('Delete Contact?');
+    dialog().returnValue = 'ok';
+    dialog().close();
+    const late = api.prompt({ title: 'Rename folder' });
+    expect(dialog().open).toBe(false);
+    dom.flushDialogEvents();
+    expect(await Promise.all([first, other, late])).toEqual([true, false, null]);
+
+    const name = api.prompt({ title: 'Rename folder', value: 'Travel' });
+    const competing = api.ask({ title: 'Delete folder?' });
+    close('ok');
+    expect(await Promise.all([name, competing])).toEqual(['Travel', false]);
+  });
+
   it.each(['escape', 'close', 'cancel'] as const)('does not reuse prior consent after %s', async (dismiss) => {
     const { api, dom, dialog, close } = nativeDialog();
     const accepted = api.ask({ title: 'Unpublish?' });

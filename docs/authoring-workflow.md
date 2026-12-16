@@ -196,6 +196,8 @@ preserve it, replacement is refused with a browser-storage warning. The latest i
 in the open tab but have not gained a new recovery copy; free storage or copy the text before
 leaving. A restored copy keeps its original base, not the token of the newly loaded page.
 A missing or corrupt base requires explicit comparison/rebase.
+When you load the stored story, you can start editing as soon as the text appears.
+Finishing the route check does not save those edits or discard the earlier conflict copy.
 Missing or unavailable receipt evidence stays Unknown; it does not prove the request failed.
 If an earlier save is confirmed while a later one is being checked, that confirms only
 the earlier version. Preview, Publish and Save before leaving do not continue on its receipt.
@@ -437,6 +439,10 @@ posts retain their current, locked slugs even when the revision used older ones.
 Restoring a revision does not reset conflict protection: a local recovery draft based
 on an older saved version still cannot overwrite a newer writer, and a recovery draft
 without a known base version remains blocked from saving.
+
+In Markdown, if the manuscript changes while Studio checks a link or waits for your
+answer, it leaves the text and undo history alone. Select the text again and reopen
+the link dialog to add, edit or remove the link.
 
 **More actions → Unpublish** returns the story (every published language) to draft and rebuilds the site.
 The previous release remains visible until that rebuild succeeds; if it fails, the
@@ -936,8 +942,13 @@ Ordinary editing shows only enabled languages. To prepare a new secondary langua
 use **Settings → Languages → Prepare {language} pages — About**, then select a page. Save title,
 slug and body in stages in that inactive-locale editor; these fields do not become
 public merely by saving. Return to Language settings and activate only after all
-published page blockers are complete. A revision loads into the editor for review;
-saving it still checks slug locks, completeness, image safety and the loaded token.
+published page blockers are complete. **Restore into editor** loads only editable
+languages (just the candidate translation during preparation). If you edited the
+page, even while the revision loaded, review the revision and languages first.
+Cancel or press Escape to keep your edits. Restoring leaves the page unsaved;
+saving still checks slug locks, completeness, image safety and the loaded version.
+Taking time to decide whether to restore a local draft does not create a newer
+copy of the unchanged page. Declining keeps the draft available in a new tab.
 If someone saved elsewhere, reload only after explicitly choosing to discard your
 unsaved fields.
 
@@ -955,6 +966,8 @@ equipment** replaces it after confirmation. Translation preparation does not sho
 Delete names both locale paths/titles, the revisions being removed, navigation
 references and a best-effort count of links in bodies. Those body links are not
 rewritten, photos are retained, and the deleted slug may be reused. Cancel is safe.
+If the page or navigation changed since you opened the confirmation, nothing is
+deleted. Choose **Delete** again to review the updated list before confirming.
 Unpublish removes public eligibility while keeping the page, revisions and slug lock.
 If a rebuild fails after any committed action, the error explicitly says the data
 was saved and the previous release is still serving: repair the failure and use
