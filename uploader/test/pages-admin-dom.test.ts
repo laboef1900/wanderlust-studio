@@ -10,6 +10,7 @@ const stamp = '2026-10-29T00:00:00.000Z';
 const navigationUpdatedAt = '2026-10-29T00:01:00.000Z';
 const nextNavigation = '2026-10-29T00:02:00.000Z';
 const languageUpdatedAt = '2026-10-29T00:03:00.000Z';
+const extendedYears = ['-000001-10-29T00:03:00.000Z', '+010000-10-29T00:03:00.000Z'];
 const reviewed = { updatedAt: stamp, navigationUpdatedAt, languageUpdatedAt };
 const revision = { id: 'rev-1', savedAt: '2026-10-29T10:05:00.000Z', title: 'Earlier German heading' };
 const impact = (key: string, version = navigationUpdatedAt) => ({
@@ -157,6 +158,41 @@ async function localDraft(key = 'contact') {
 }
 
 describe('interrupted page load and owner epochs', () => {
+  it.each(['/language', '/pages', '/pages/contact', '/auth/me'])('a stale %s 401 invalidates a fresh draft offer after same-owner Continue', async path => {
+    const storage = await localDraft(), original = [...storage];
+    const held = Promise.withResolvers<Reply>();
+    let auth = 0, intercepted = false, decoded = false;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, storage, intercept(url) {
+      if (url === '/auth/me' && (++auth === 1 || path === '/auth/me' && auth === 3)) return response({}, 401);
+      if (url === path && !intercepted) { intercepted = true; return held.promise; }
+    } });
+    if (path === '/auth/me') {
+      h.dispatch('focus'); await settle();
+      await answer(h.dom, 'cancel');
+      h.resume().click(); await settle();
+    }
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(h.resume().hidden).toBe(true);
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    const reads = h.reads();
+    held.resolve({ status: 401, ok: false, json: async () => { decoded = true; throw new Error('empty response'); } });
+    await settle();
+    expect(decoded).toBe(false);
+    expect(h.resume().hidden).toBe(false);
+    await answer(h.dom, path === '/pages' || path === '/auth/me' ? 'ok' : 'cancel');
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.editors[0]!.value()).toBe('de body');
+    expect(h.session.size).toBe(0);
+    expect([...storage]).toEqual(original);
+    expect(h.reads()).toBe(reads);
+    h.resume().click(); await settle();
+    expect(h.reads()).toBe(reads + 1);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it.each(['ok', 'cancel'] as const)('a list 401 invalidates an open draft %s without revealing, dismissing or redirecting', async choice => {
     const storage = await localDraft(), original = [...storage];
     const held = Promise.withResolvers<Reply>();
@@ -262,11 +298,13 @@ describe('interrupted page load and owner epochs', () => {
     { reason: 'changed primary', scope: { ...bilingual, primary: 'en' } },
     { reason: 'changed version', scope: { ...bilingual, updatedAt: stamp } },
     { reason: 'missing version', scope: { primary: 'de', locales: ['de', 'en'] } },
-    { reason: 'noncanonical version in both reads', scope: { ...bilingual, updatedAt: '2026-10-01T00:05:00Z' } },
-  ])('never installs a page or selects a draft with $reason', async ({ reason, scope }) => {
+    ...['2026-10-01T00:05:00Z', ...extendedYears].map(updatedAt =>
+      ({ reason: 'noncanonical version in both reads: ' + updatedAt, scope: { ...bilingual, updatedAt }, both: true })),
+  ])('never installs a page or selects a draft with $reason', async test => {
+    const { scope } = test;
     const storage = await localDraft(), before = [...storage];
     const h = await editor('contact', 'draft', false, { storage, intercept(url) {
-      if (url === '/language' && reason === 'noncanonical version in both reads') return response(scope);
+      if (url === '/language' && 'both' in test) return response(scope);
       if (url === '/pages') return response(catalogue(scope));
     } });
     expect(h.el('actionStatus').textContent).toBe(copy.en.pagesScopeChanged);
@@ -663,6 +701,114 @@ describe('independent About controls and local-copy review', () => {
 });
 
 describe('page consent across other operations', () => {
+  it.each(['publish', 'unpublish'])('fences competing decisions during %s and preserves typing, locked slugs and the next save base', async action => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', action === 'publish' ? 'draft' : 'published', false, { revisions: [revision],
+      intercept: url => url.endsWith('/' + action) ? gate.promise : undefined });
+    h.el(action + 'Btn').click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('enSlug').readOnly).toBe(true);
+    h.restore().click(); h.el('saveBtn').click(); h.el('deleteBtn').click(); h.el(action + 'Btn').click(); await settle();
+    expect(h.questions).toHaveLength(1);
+    expect(h.requests.filter(r => r.url.endsWith('/rev-1') || r.url.endsWith('/deletion'))).toEqual([]);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+    h.el('deTitle').value = 'Neue Überschrift'; h.el('deTitle').fire('input');
+    h.editors[1]!.codemirror.replaceSelection('New ');
+    h.flushStash();
+    h.page.status = action === 'publish' ? 'published' : 'draft';
+    h.page.updatedAt = nextNavigation;
+    for (const locale of ['de', 'en'] as const) h.page[locale].publishedAt ??= nextNavigation;
+    gate.resolve(response({ saved: h.page, build: { ok: true } })); await settle();
+    expect(h.el('deTitle').value).toBe('Neue Überschrift');
+    expect(h.editors[1]!.value()).toBe('New en body');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('enSlug').readOnly).toBe(true);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(JSON.parse([...h.storage.values()][0]!)).toMatchObject({
+      payload: { de: { title: 'Neue Überschrift' }, en: { bodyMarkdown: 'New en body' } }, recovery: { baseUpdatedAt: nextNavigation },
+    });
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(['POST', 'PUT']);
+    expect(JSON.parse(String(pageWrites(h.requests)[1]!.init.body))).toMatchObject({ updatedAt: nextNavigation,
+      de: { title: 'Neue Überschrift', slug: 'de-contact' }, en: { bodyMarkdown: 'New en body', slug: 'en-contact' } });
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+  });
+
+  it.each(['while publishing', 'after publish', 'after refusal', 'after unpublish refusal'])('invalidates an earlier revision even when it arrives %s', async phase => {
+    const action = phase === 'after unpublish refusal' ? 'unpublish' : 'publish';
+    const read = Promise.withResolvers<Reply>(), lifecycle = Promise.withResolvers<Reply>();
+    const h = await editor('contact', action === 'publish' ? 'draft' : 'published', false, { revisions: [revision], intercept(url) {
+      if (url.endsWith('/rev-1')) return read.promise;
+      if (url.endsWith('/' + action)) return lifecycle.promise;
+    } });
+    h.restore().click(); await settle();
+    h.el(action + 'Btn').click(); await settle();
+    expect(h.el('enSlug').readOnly).toBe(true);
+    if (phase === 'while publishing') { read.resolve(undefined); await settle(); }
+    const refused = phase.endsWith('refusal');
+    if (refused) lifecycle.resolve(response({ error: 'Not published' }, 409));
+    else {
+      h.page.status = 'published'; h.page.updatedAt = nextNavigation;
+      h.page.de.publishedAt = h.page.en.publishedAt = nextNavigation;
+      lifecycle.resolve(response({ saved: h.page, build: { ok: true } }));
+    }
+    await settle();
+    if (phase !== 'while publishing') { read.resolve(undefined); await settle(); }
+    expect(h.questions).toHaveLength(1);
+    expect(h.editors[0]!.value()).toBe('de body');
+    expect(h.el('deSlug').value).toBe('de-contact');
+    expect(h.el('enSlug').readOnly).toBe(!refused || action === 'unpublish');
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    expect(h.storage.size).toBe(0);
+    h.restore().click(); await settle();
+    expect(h.editors[0]!.value()).toBe('Earlier German body');
+    expect(h.el('deSlug').value).toBe(refused && action === 'publish' ? 'old-contact' : 'de-contact');
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(['POST', 'PUT']);
+    expect(JSON.parse(String(pageWrites(h.requests)[1]!.init.body))).toMatchObject({
+      updatedAt: refused ? stamp : nextNavigation, en: { slug: refused && action === 'publish' ? 'earlier-contact' : 'en-contact' },
+    });
+  });
+
+  it('keeps locked URLs when a local draft predates first publication', async () => {
+    const draft = await editor();
+    draft.el('deSlug').value = 'never-published'; draft.el('deSlug').fire('input');
+    draft.editors[0]!.codemirror.replaceSelection('Recovered '); draft.flushStash();
+    const original = [...draft.storage];
+    const h = await editor('contact', 'published', false, { storage: draft.storage, nativeConfirm: true });
+    await answer(h.dom, 'ok');
+    expect(h.el('deSlug').value).toBe('de-contact');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.editors[0]!.value()).toBe('Recovered de body');
+    expect([...h.storage]).toEqual(original);
+    h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
+    expect(JSON.parse(String(pageWrites(h.requests)[0]!.init.body)).de.slug).toBe('de-contact');
+  });
+
+  it('does not install a late publication response after owner loss', async () => {
+    const gate = Promise.withResolvers<Reply>();
+    let auth = 0;
+    const h = await editor('contact', 'draft', false, { intercept(url) {
+      if (url.endsWith('/publish')) return gate.promise;
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+    } });
+    h.el('publishBtn').click(); await settle();
+    h.editors[0]!.codemirror.replaceSelection('Unsaved ');
+    h.dispatch('focus'); await settle();
+    const original = [...h.storage];
+    gate.resolve(response({ saved: { ...h.page, status: 'published', updatedAt: nextNavigation,
+      de: { ...h.page.de, publishedAt: nextNavigation } }, build: { ok: true } })); await settle();
+    expect(h.el('pageState').textContent).toBe(copy.en.pagesDraft);
+    expect(h.el('deSlug').readOnly).toBe(false);
+    expect(h.editors[0]!.value()).toBe('Unsaved de body');
+    expect([...h.storage]).toEqual(original);
+    expect(h.resume().hidden).toBe(false);
+    h.resume().click(); await settle();
+    expect(h.resume().hidden).toBe(true);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
   it.each([false, true])('does not send a live Save for a revision that landed during confirmation (preparation: %s)', async prepare => {
     const gate = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'published', prepare, { revisions: [revision], nativeConfirm: true,
@@ -819,6 +965,45 @@ describe('inline page upload owner checks', () => {
 });
 
 describe('page save evidence and language versions', () => {
+  it.each(['match', 'mismatch', 'failed then match', 'failed then mismatch', 'same base then match', 'same base then mismatch'])(
+    'checks a pristine conflict before retiring only its temporary evidence: %s', async outcome => {
+      const storage = await localDraft(), sibling = [...storage];
+      const receipt = Promise.withResolvers<Reply>();
+      let reads = 0;
+      const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url, init) {
+        if (init.method === 'PUT') return response({ code: 'conflict' }, 409);
+        if (url !== '/pages/contact') return;
+        if (++reads === 2 && outcome.startsWith('failed')) return response({}, 503);
+        if (reads === 2 && outcome.startsWith('same base')) return;
+        if (reads > 1) return receipt.promise;
+      } });
+      await answer(h.dom, 'cancel');
+      h.el('saveBtn').click(); await settle();
+      const sent = JSON.parse(String(pageWrites(h.requests)[0]!.init.body));
+      expect(storage.size).toBe(2);
+      expect(JSON.parse([...storage.values()][1]!).recovery.attempts).toMatchObject([{ saveId: sent.saveId }]);
+      if (outcome.includes('then')) {
+        expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(
+          outcome.startsWith('failed') ? copy.en.writeUnknown : copy.en.writeNotVisible);
+        h.check().click(); await settle();
+      }
+      const matched = !outcome.endsWith('mismatch');
+      receipt.resolve(response({ ...h.page, ownerUserId: owner, updatedAt: nextNavigation, lastSaveId: matched ? sent.saveId : null }));
+      await settle();
+      expect(h.reads()).toBe(outcome.includes('then') ? 3 : 2);
+      const panel = h.dom.document.querySelector('.write-recovery')!;
+      expect(panel.textContent).toContain(matched ? copy.en.writeSaved : copy.en.writeChanged);
+      expect(panel.querySelector('details')!.hidden).toBe(matched);
+      if (!matched) expect(h.choice(copy.en.writeRebase!).disabled).toBe(true);
+      expect([...storage]).toEqual(sibling);
+      expect(h.beforeUnload().defaultPrevented).toBe(false);
+      expect(pageWrites(h.requests)).toHaveLength(1);
+      const fresh = await editor('contact', 'draft', false, { storage, nativeConfirm: true });
+      await answer(fresh.dom, 'ok');
+      expect(fresh.el('deTitle').value).toBe('Local heading');
+      expect(pageWrites(fresh.requests)).toEqual([]);
+    });
+
   it.each(['direct', 'owner pause', 'validation'])('retires only the pristine temporary Save on refusal (%s) and reoffers the real draft in a fresh session', async phase => {
     const storage = await localDraft(), original = [...storage];
     const held = Promise.withResolvers<Reply>();
@@ -859,7 +1044,7 @@ describe('page save evidence and language versions', () => {
     expect(pageWrites(fresh.requests)).toEqual([]);
   });
 
-  it.each(['older', 'matching receipt', 'same', 'absent', 'malformed', '404', '503', 'malformed JSON', 'other owner', 'wrong page', 'missing receipt'])(
+  it.each(['older', 'matching receipt', 'same', 'absent', 'malformed', ...extendedYears, '404', '503', 'malformed JSON', 'other owner', 'wrong page', 'missing receipt'])(
     'only releases an older attempt after an owner-bound same-base unmatched read: %s', async outcome => {
       const first = await editor();
       first.editors[1]!.codemirror.replaceSelection('Recovered ');
@@ -869,6 +1054,7 @@ describe('page save evidence and language versions', () => {
       const attempt = record.recovery.attempts[0];
       if (outcome === 'absent') delete attempt.sentPayload.languageUpdatedAt;
       if (outcome === 'malformed') attempt.sentPayload.languageUpdatedAt = '2026-10-29T00:03:00Z';
+      if (extendedYears.includes(outcome)) attempt.sentPayload.languageUpdatedAt = outcome;
       const original = JSON.stringify(record);
       storage.set(key, original);
       const scope = outcome === 'same' ? bilingual : { ...bilingual, updatedAt: revision.savedAt };
@@ -1550,7 +1736,7 @@ describe('generalized page editor', () => {
     expect(sent.en.images).toEqual(source.payload.en.images);
     expect(restored.storage.get(sourceKey)).toBe(JSON.stringify(source));
   });
-  it.each([undefined, 'not-a-token'])('blocks a missing/malformed page base until explicit compare/rebase (%s)', async (base) => {
+  it.each([undefined, 'not-a-token', ...extendedYears])('blocks a missing/malformed page base until explicit compare/rebase (%s)', async (base) => {
     const first = await editor();
     first.el('deTitle').value = 'Unsubmitted text'; first.el('deTitle').fire('input'); first.flushStash();
     const [key, raw] = [...first.storage][0]!;
@@ -1674,6 +1860,7 @@ describe('generalized page editor', () => {
   });
   it.each([{ key: 'legal' }, { updatedAt: null }, { updatedAt: '2026-10-29' }, { navigationUpdatedAt: undefined },
     { languageUpdatedAt: undefined }, { languageUpdatedAt: '2026-10-29T00:03:00Z' }, { languageUpdatedAt: null },
+    ...extendedYears.flatMap(value => [{ updatedAt: value }, { navigationUpdatedAt: value }, { languageUpdatedAt: value }]),
     { navigationUpdatedAt: 'invalid' }, { navigationUpdatedAt: '2026-10-29T00:01:00Z' }])('refuses mismatched or incomplete impact %j before confirmation', async invalid => {
     const h = await editor('contact', 'draft', false, { intercept: url => url.endsWith('/deletion') ? response({ ...impact('contact'), ...invalid }) : undefined });
     h.el('deleteBtn').click(); await settle();

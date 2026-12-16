@@ -284,6 +284,7 @@ describe('write outcome reconciliation', () => {
       { field: 'slug', change: { slug: 'old' }, token: 123 },
       { field: 'body', change: { bodyMarkdown: 'Old body' }, token: '2026-10-01T00:05:00Z' },
       { field: 'invalid date', change: { bodyMarkdown: 'Old body' }, token: '2026-02-30T00:05:00.000Z' },
+      { field: 'extended year', change: { bodyMarkdown: 'Old body' }, token: '-000001-10-01T00:05:00.000Z' },
     ])('keeps the attempted content and offers comparison on $field mismatch', async ({ change, token }) => {
       const f = receipt({ ...stored.en, ...change });
       const payload = token === undefined ? sent : { ...sent, languageUpdatedAt: token };
@@ -371,6 +372,58 @@ describe('scoped draft recovery', () => {
     expect([...current.local.map.entries()]).toEqual(retained);
     expect(page().guard.tryRestore()).toEqual(offered);
   });
+  it.each(['before', 'during', 'while checking'])('preserves edits made %s a receipt-checked page conflict', async phase => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    if (phase === 'before') f.edit('Private');
+    f.handle(async (_url, init) => {
+      if (init?.method) {
+        if (phase === 'during') f.edit('Private');
+        return response({ code: 'conflict' }, 409);
+      }
+      if (phase === 'while checking') f.edit('Private');
+      return response({ key: 'contact', ownerUserId: f.owner, lastSaveId: null, updatedAt: languageUpdatedAt, de: {}, en: {} });
+    });
+    expect(await f.save()).toBe(false);
+    const sent = JSON.parse(String(f.calls[0]!.init?.body));
+    expect(f.calls.map(call => call.init?.method ?? 'GET')).toEqual(['PUT', 'GET']);
+    expect(f.guard.isDirty()).toBe(true);
+    expect(JSON.parse([...f.local.map.values()][0]!)).toMatchObject({
+      payload: { de: { title: 'Private' } }, recovery: { attempts: [{ saveId: sent.saveId }] },
+    });
+    expect(f.adoptions).toEqual([]);
+  });
+
+  it.each(['replaced', 'owner pause', 'older read', 'missing page', 'extended year'])('requires exact pristine evidence and proven supersession: %s', async phase => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    const current = { key: 'contact', ownerUserId: f.owner, lastSaveId: null, updatedAt: languageUpdatedAt, de: {}, en: {} };
+    let reads = 0;
+    f.handle(async (url, init) => {
+      if (url === '/auth/me') return response({ userId: f.owner });
+      if (init?.method) return response({ code: 'conflict' }, 409);
+      if (++reads === 1) {
+        if (phase === 'owner pause') return response({}, 401);
+        if (phase === 'older read') return response({ ...current, updatedAt: '2026-09-01T00:00:00.000Z' });
+        if (phase === 'missing page') return response({ ...current, updatedAt: null });
+        if (phase === 'extended year') return response({ ...current, updatedAt: '+010000-10-01T00:05:00.000Z' });
+        return response({}, 503);
+      }
+      return response(current);
+    });
+    expect(await f.save()).toBe(false);
+    const [key, raw] = [...f.local.map][0]!;
+    expect(f.recovery.exportState().attempts).toMatchObject([{ saveId: JSON.parse(raw).recovery.attempts[0].saveId }]);
+    expect(f.recovery.pageDecisionReady()).toBe(false);
+    if (phase === 'replaced') f.local.map.set(key, raw + ' ');
+    if (phase === 'owner pause') {
+      f.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
+      await nextTurn();
+    } else await f.recovery.probe();
+    expect(reads).toBe(2);
+    expect([...f.local.map]).toEqual(phase === 'replaced' ? [[key, raw + ' ']] : []);
+    expect(f.adoptions).toEqual([]);
+    expect(f.calls.filter(c => c.init?.method === 'PUT')).toHaveLength(1);
+  });
+
   it.each(['replaced', 'quota', 'read error', 'delete error', 'protected'])('does not discard protected evidence on pristine refusal (%s)', async failure => {
     const f = fixture({ kind: 'pages', resource: 'contact' });
     if (failure === 'protected' || failure === 'quota') f.guard.stashNow();

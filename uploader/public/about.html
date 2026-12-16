@@ -295,6 +295,7 @@
       let confirmingSave = false;
       let setupComplete = false;
       let initialEpoch = -1;
+      let lifecycleEpoch = 0;
       let pendingDraft = null;
 
       // ---- the manuscript: EasyMDE holds the one Markdown body; the bridge adds the Visual view ----
@@ -622,7 +623,9 @@
         $('previewBtn').disabled = !pair.updatedAt;
         for (const locale of ['de', 'en']) {
           $(locale + 'SlugFields').hidden = KEY === 'about';
-          $(locale + 'Slug').readOnly = !!pair[locale].publishedAt;
+          const slug = $(locale + 'Slug');
+          slug.readOnly = !!pair[locale].publishedAt;
+          if (slug.readOnly) slug.value = pair[locale].slug;
         }
       }
       function hasUnsaved() { return !storedPage || guard.isDirty(); }
@@ -630,7 +633,8 @@
       // if the guard generation happens to match the one at dialog opening.
       function pageContext() {
         const page = storedPage, base = loadedUpdatedAt, owner = writeRecovery.ownerId(), epoch = writeRecovery.ownerEpoch();
-        return () => storedPage === page && loadedUpdatedAt === base
+        const lifecycle = lifecycleEpoch;
+        return () => lifecycle === lifecycleEpoch && storedPage === page && loadedUpdatedAt === base
           && writeRecovery.ownerEpoch() === epoch && writeRecovery.canAdopt(owner);
       }
       function pageDecision({ saving = false } = {}) {
@@ -650,20 +654,31 @@
         if (!await AdminConfirm.ask({ title: PagesUI.text(name), body: PagesUI.text(name + 'Scope', { paths: PagesUI.paths(storedPage, language).join(' · ') }),
           confirmLabel: PagesUI.text(name), danger: action === 'unpublish', tone: 'publish' })) return;
         if (!current()) { showErr(PagesUI.text('Changed')); return; }
-        const button = $(action + 'Btn');
-        const restoreFocus = AdminFocus.hold(button);
-        button.disabled = true; showErr('');
-        try {
-          const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ updatedAt: loadedUpdatedAt }) }, pausePage);
-          acceptSaved(result.saved);
-          BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
-        } catch (error) { if (error.status !== 401) showErr(error.message); }
-        finally {
-          button.disabled = false;
-          // The action just taken hides its own button; Save is the next thing to do.
-          restoreFocus($('saveBtn'));
-        }
+        await writeRecovery.runPageAction(async () => {
+          // Invalidate even reads that started before a refused action. The
+          // reply belongs to this owner and base, not to a text generation.
+          lifecycleEpoch++;
+          const context = pageContext();
+          const button = $(action + 'Btn');
+          const restoreFocus = AdminFocus.hold(button);
+          button.disabled = true; showErr('');
+          if (action === 'publish') for (const locale of editableLocales) $(locale + 'Slug').readOnly = true;
+          try {
+            const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ updatedAt: loadedUpdatedAt }) }, pausePage);
+            if (!context()) return;
+            if (!WriteRecovery.pageVersion(result.saved.updatedAt)) throw new Error(PagesUI.text('Failed'));
+            acceptSaved(result.saved);
+            if (guard.isDirty()) guard.stashNow();
+            BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
+          } catch (error) { if (context()) showErr(error.message); }
+          finally {
+            for (const locale of editableLocales) $(locale + 'Slug').readOnly = !!storedPage[locale].publishedAt;
+            button.disabled = false;
+            // The action just taken hides its own button; Save is the next thing to do.
+            restoreFocus($('saveBtn'));
+          }
+        });
       });
       $('deleteBtn').addEventListener('click', async () => {
         if (hasUnsaved()) { showErr(PagesUI.text('SaveFirst')); return; }
@@ -771,10 +786,7 @@
             if (!current()) { showErr(PagesUI.text('Changed')); return; }
           }
           for (const locale of editableLocales) {
-            const row = rev.snapshot[locale];
-            // Legacy revisions predate slugs; a published URL always wins.
-            const slug = storedPage[locale].publishedAt || row.slug === undefined ? storedPage[locale].slug : row.slug;
-            fill(locale, row, slug);
+            fillCopy(locale, rev.snapshot[locale]);
             mdeFor(locale).codemirror.refresh();
           }
           guard.markDirty();
@@ -838,6 +850,7 @@
           writeRecovery.observeOwner(p.ownerUserId);
           return;
         }
+        if (p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) { setStatus(PagesUI.text('Failed')); return; }
         // Only manuscript controls start inert. Never fill over input that
         // reached the guard before this authenticated baseline was available.
         if (guard.isDirty()) { setStatus(PagesUI.text('Changed')); return; }
@@ -887,7 +900,7 @@
           showErr(PagesUI.text('Changed')); return;
         }
         if (!restore) return;
-        for (const locale of editableLocales) fill(locale, stash.payload[locale]);
+        for (const locale of editableLocales) fillCopy(locale, stash.payload[locale]);
         enMDE.codemirror.refresh();
         guard.restoreGeneration(stash.generation);
         if (!writeRecovery.restore(stash.recovery)) {
@@ -896,6 +909,13 @@
         }
         await writeRecovery.probe();
         setStatus(editorCopy.writeRestored);
+      }
+
+      // Legacy revisions may omit slugs. Neither a revision nor a local
+      // draft from before publication may change an already public URL.
+      function fillCopy(loc, data) {
+        const stored = storedPage[loc];
+        fill(loc, data, stored.publishedAt ? stored.slug : data?.slug ?? stored.slug);
       }
 
       function fill(loc, data, slug = data?.slug) {
@@ -962,9 +982,8 @@
           setupComplete = true;
           return true;
         } catch (e) {
-          if (!current()) return false;
           if (e?.status === 401) writeRecovery.observeOwner(null, epoch !== 0 ? editorCopy.pagesScopeChanged : undefined);
-          else if (epoch === 0) setStatus(e?.message || PagesUI.text('Failed'));
+          else if (current() && epoch === 0) setStatus(e?.message || PagesUI.text('Failed'));
           return false;
         }
       }

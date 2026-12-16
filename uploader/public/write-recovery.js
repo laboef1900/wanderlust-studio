@@ -55,7 +55,8 @@ window.WriteRecovery = (function () {
       && (ignoreBase && k === 'updatedAt' || sameJSON(a[k], b[k])));
   }
   function pageVersion(value) {
-    return validDate(value) && new Date(value).toISOString() === value;
+    // ISO round trips also accept signed six-digit years. The server does not.
+    return validDate(value) && value.length === 24 && new Date(value).toISOString() === value;
   }
   // Versioned PUTs check the exact submitted locale set under the language
   // lock, so gallery normalization cannot invalidate their receipt. Older
@@ -71,6 +72,7 @@ window.WriteRecovery = (function () {
     });
   }
   function create(options) {
+    const validVersion = options.kind === 'pages' ? pageVersion : validDate;
     let pristineSave = null;
     let verifiedScope = null;
     let owner = null;
@@ -295,6 +297,13 @@ window.WriteRecovery = (function () {
     function pageDecisionReady(saving) {
       return !!owner && !busy && !unsafeRestore && !unresolved() && (saving || !attempts.some(pendingAttempt));
     }
+    // A lifecycle request also owns the page base. Serialize it with saves,
+    // receipt checks and replacement decisions, without blocking typing.
+    async function runPageAction(action) {
+      if (!pageDecisionReady()) return;
+      busy = true; render();
+      try { await action(); } finally { busy = false; render(); }
+    }
     function settledCopy(payload, state) {
       return settled() && options.kind === 'posts' && !!options.resourceId()
         && state?.version === 1 && state.expectedOwnerId === owner && state.kind === 'posts'
@@ -312,13 +321,13 @@ window.WriteRecovery = (function () {
         || !uuid.test(state.createKey) || typeof state.resource !== 'string' || !Array.isArray(state.attempts)
         || options.resourceId() && state.resource !== options.resourceId()
         || !options.resourceId() && state.resource !== state.createKey
-        || state.baseUpdatedAt !== null && !validDate(state.baseUpdatedAt)) return false;
+        || state.baseUpdatedAt !== null && !validVersion(state.baseUpdatedAt)) return false;
       const accepted = [];
       for (const attempt of state.attempts) {
         if (!attempt || !uuid.test(attempt.saveId) || attempt.expectedOwnerId !== owner || attempt.resource !== state.resource
           || !Number.isSafeInteger(attempt.generation) || attempt.generation < 0
           || !attempt.sentPayload || typeof attempt.sentPayload !== 'object'
-          || attempt.baseUpdatedAt !== null && !validDate(attempt.baseUpdatedAt)) return false;
+          || attempt.baseUpdatedAt !== null && !validVersion(attempt.baseUpdatedAt)) return false;
         accepted.push(structuredClone(attempt));
       }
       createKey = state.createKey; attempts = accepted;
@@ -332,7 +341,7 @@ window.WriteRecovery = (function () {
     function content(body) { return options.kind === 'pages' && body.saved ? body.saved : body; }
     function validContent(body) {
       return body && typeof body === 'object' && body.de && body.en
-        && (validDate(body.updatedAt) || options.kind === 'pages' && body.updatedAt === null)
+        && (validVersion(body.updatedAt) || options.kind === 'pages' && body.updatedAt === null)
         && (options.kind !== 'posts' || body.translationKey === resource())
         && (options.kind !== 'pages' || body.key === resource());
     }
@@ -364,6 +373,7 @@ window.WriteRecovery = (function () {
       await options.adopt(saved, attempt, acknowledged ? body : null);
       if (!canAdopt(body.ownerUserId)) return false;
       attempts = attempts.filter(item => item.saveId !== attempt.saveId);
+      pristineSave = null;
       // A receipt covers only wire fields and only this attempt. Incomplete
       // form input stays dirty even when its generation equals the receipt's.
       if (!options.hasUnsavedFields?.()) {
@@ -380,6 +390,12 @@ window.WriteRecovery = (function () {
       render();
       options.acknowledged?.(attempt.generation, checked);
       return true;
+    }
+    function retirePristine() {
+      if (!pristineSave || options.guard.isDirty()) return;
+      options.guard.retireTemporary(pristineSave);
+      attempts.pop(); // The sole attempt: no prior evidence or edits at dispatch.
+      pristineSave = null;
     }
     async function probe(checked = false, awaitingId = null) {
       if (!owner || paused) return false;
@@ -402,6 +418,12 @@ window.WriteRecovery = (function () {
           || !(body.lastSaveId === null || (options.kind === 'pages' ? uuid.test(body.lastSaveId) : typeof body.lastSaveId === 'string'))) throw new Error('unsupported');
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
         if (matched) return await adopt(body, matched, false, checked) && (awaitingId === null || matched.saveId === awaitingId);
+        // A 409 may be the replay of our own commit. Only an unmatched,
+        // strictly newer page proves supersession, even on a later Check again.
+        if (pristineSave?.conflict && !options.guard.isDirty() && body.updatedAt !== options.base()) {
+          if (body.updatedAt === null || options.base() !== null && body.updatedAt < options.base()) throw new Error('stale');
+          retirePristine();
+        }
         if (unsafeRestore || body.updatedAt !== options.base()) compareStored(body);
         else {
           const version = options.languageUpdatedAt?.();
@@ -416,7 +438,7 @@ window.WriteRecovery = (function () {
     }
     async function save(payload, generation) {
       if (busy || !owner || paused || comparison || needsProbe) { render(); return false; }
-      if (unsafeRestore || options.resourceId() && !validDate(options.base()) && !(options.kind === 'pages' && options.base() === null)) {
+      if (unsafeRestore || options.resourceId() && !validVersion(options.base()) && !(options.kind === 'pages' && options.base() === null)) {
         status = copy.writeUnsafeBase; render(); return false;
       }
       options.invalidateBaseline?.();
@@ -429,7 +451,9 @@ window.WriteRecovery = (function () {
         && attempt.generation === generation && JSON.stringify(attempt.sentPayload) === JSON.stringify(sentPayload));
       const attempt = prior || { saveId: crypto.randomUUID(), expectedOwnerId: owner, resource: resource(), baseUpdatedAt,
         generation, sentPayload };
-      if (options.kind === 'pages' && !hasLocalCopy()) pristineSave = attempt.saveId;
+      // This in-memory token belongs to a single clean dispatch, never to
+      // a retry, another attempt, or an adopted record.
+      pristineSave = options.kind === 'pages' && !hasLocalCopy() ? { conflict: false } : null;
       if (!prior) attempts.push(attempt);
       options.guard.stashNow(pristineSave); render();
       try {
@@ -441,10 +465,11 @@ window.WriteRecovery = (function () {
           });
           if (response.status !== 401) body = await response.json();
         } catch (_) { return await probe(false, attempt.saveId); }
-        if (pristineSave && response.status >= 400 && response.status < 500 && !options.guard.isDirty()) {
-          options.guard.retireTemporary(pristineSave);
-          attempts.pop(); // The only attempt; no earlier evidence was present at dispatch.
+        if (response.status === 409 && ['conflict', 'already_exists'].includes(body?.code)) {
+          if (pristineSave) pristineSave.conflict = true;
+          return await probe(false, attempt.saveId);
         }
+        if (response.status >= 400 && response.status < 500) retirePristine();
         if (response.status === 401) { ownerEpoch++; paused = true; options.guard.redirectToLogin(); return false; }
         if (response.status === 403 && body?.code === 'owner_changed') { observeOwner(null); return false; }
         if (response.ok) {
@@ -452,12 +477,15 @@ window.WriteRecovery = (function () {
           if (comparison) return false; // A valid but incomplete legacy receipt already needs a choice.
           return await probe(false, attempt.saveId);
         }
-        if (response.status >= 500 || response.status === 409 && ['conflict', 'already_exists'].includes(body?.code)) return await probe(false, attempt.saveId);
+        if (response.status >= 500) return await probe(false, attempt.saveId);
         // A refusal never resolves an earlier attempt with the same identity.
         if (!prior) attempts = attempts.filter(item => item !== attempt);
         if (options.kind === 'pages' && hasLocalCopy()) options.guard.stashNow();
         options.error(body, response.status); return false;
-      } finally { pristineSave = null; busy = false; render(); }
+      } finally {
+        if (!pristineSave?.conflict || options.guard.isDirty()) pristineSave = null;
+        busy = false; render();
+      }
     }
     // Restoring, Check again and resuming the account share the same read
     // lock. An initial restore must not race a second probe from the panel.
@@ -477,9 +505,8 @@ window.WriteRecovery = (function () {
       render();
       try {
         const response = await fetch('/auth/me', { cache: 'no-store' });
-        if (epoch !== ownerEpoch || !paused) return;
         if (response.status === 401) { observeOwner(null); return; }
-        if (!response.ok) return;
+        if (epoch !== ownerEpoch || !paused || !response.ok) return;
         const auth = await response.json();
         if (!paused || !matchesOwner(auth.userId, epoch)) return;
         if (options.validateResume) {
@@ -555,7 +582,7 @@ window.WriteRecovery = (function () {
      * belongs to another account. Writes that carry the version token must wait. */
     function unresolved() { return paused || needsProbe || !!comparison; }
     return { initialize, ownerId: () => owner, ownerEpoch: () => ownerEpoch, canAdopt, observeOwner, resumeOwner,
-      exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, refreshComparison, createKey: () => createKey };
+      exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, runPageAction, refreshComparison, createKey: () => createKey };
   }
   return { create, storedPost, completePost, sameJSON, pageVersion };
 })();

@@ -89,8 +89,8 @@ async function loadPage(save: (payload: PagePayload) => Promise<Response>) {
 
 async function successful(payload: PagePayload, buildOk = true) {
   // The route acknowledges the complete stored page (#288) beside its build attempt.
-  const stored = (locale: 'de' | 'en') => ({ locale, slug: '', publishedAt: '2026-10-28T12:00:00Z', images: {}, ...payload[locale] });
-  return response({ saved: { key: 'about', status: 'published', updatedAt: '2026-10-28T12:00:00Z', de: stored('de'), en: stored('en') }, build: buildOk ? { ok: true, attemptId: 'r1', release: 'r1' } : { ok: false, attemptId: 'failed', code: 'build_failed', error: 'failed build' }, galleryWarnings: [
+  const stored = (locale: 'de' | 'en') => ({ locale, slug: '', publishedAt: '2026-10-28T12:00:00.000Z', images: {}, ...payload[locale] });
+  return response({ saved: { key: 'about', status: 'published', updatedAt: '2026-10-28T12:00:00.000Z', de: stored('de'), en: stored('en') }, build: buildOk ? { ok: true, attemptId: 'r1', release: 'r1' } : { ok: false, attemptId: 'failed', code: 'build_failed', error: 'failed build' }, galleryWarnings: [
     ...galleryWarnings(await analyzeGallerySource(payload.de.bodyMarkdown), 'de'),
     ...galleryWarnings(await analyzeGallerySource(payload.en.bodyMarkdown), 'en'),
   ] });

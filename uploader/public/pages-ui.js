@@ -15,7 +15,8 @@
     return body;
   }
   function timestamp(value) {
-    return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+    // Only the 24-character ISO form has the server's four-digit year.
+    return typeof value === 'string' && value.length === 24 && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
   }
   async function remove(key, current, onUnauthed) {
     const path = '/' + encodeURIComponent(key);
