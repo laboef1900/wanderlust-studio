@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Request } from '@playwright/test';
 import { pgMediaStore } from '../src/media-store.js';
 import { startStudio, type StudioFixture } from './fixture.js';
 
@@ -242,30 +242,42 @@ test('Move again does not reclaim focus while Save details is pending', async ({
   await page.getByRole('button', { name: 'Check again', exact: true }).press('Tab');
   await expect(again).toBeFocused();
 
-  const retry = await hold(page, url => url.href === moveUrl);
-  const patch = await hold(page, url => url.pathname.startsWith('/media/items/') && !url.search);
+  // Keep one interceptor registered: expiring the last one-shot handler can
+  // make Playwright forward another in-flight route before its gate opens.
+  const retry = Promise.withResolvers<void>(), patch = Promise.withResolvers<void>();
+  const intercepted: { retry?: Request; patch?: Request } = {};
+  await page.route(studio.base + '/media/**', async route => {
+    const request = route.request();
+    if (request.method() === 'POST' && request.url() === moveUrl) {
+      intercepted.retry = request;
+      await retry.promise;
+    } else if (request.method() === 'PATCH' && request.url().startsWith(studio.base + '/media/items/')) {
+      intercepted.patch = request;
+      await patch.promise;
+    }
+    await route.continue();
+  });
   try {
     await page.keyboard.press('Enter');
-    await retry.arrived;
+    await expect.poll(() => intercepted.retry?.method()).toBe('POST');
     await save.focus();
     await expect(save).toBeFocused();
     await page.keyboard.press('Enter');
-    const request = await patch.arrived;
-    expect(request.method()).toBe('PATCH');
-    expect(request.postDataJSON().conditional).toEqual({ version: 1, patch: { title: 'Harbour' }, expect: { title: 'Mountain' } });
+    await expect.poll(() => intercepted.patch?.method()).toBe('PATCH');
+    expect(intercepted.patch?.postDataJSON().conditional).toEqual({ version: 1, patch: { title: 'Harbour' }, expect: { title: 'Mountain' } });
     await expect(save).toBeDisabled();
     await expect(page.locator('body')).toBeFocused();
 
     // The disabled Save, not the retired retry button, now owns focus restoration.
     const old = await tile.elementHandle();
-    retry.release();
+    retry.resolve();
     await old.waitForElementState('hidden');
     await expect(tile).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('status').filter({ hasText: '1 photo moved.' })).toBeVisible();
     await expect(page.getByText(/Folders observed at last check/)).toHaveCount(0);
     await expect(save).toBeDisabled();
     await expect(page.locator('body')).toBeFocused();
-  } finally { retry.release(); patch.release(); }
+  } finally { retry.resolve(); patch.resolve(); }
 
   await expect(page.getByRole('option', { name: /Harbour/, selected: true })).toBeVisible();
   await expect(page.getByText(/Details saved\./)).toBeVisible();
