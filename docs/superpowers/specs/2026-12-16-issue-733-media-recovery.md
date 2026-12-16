@@ -1,6 +1,6 @@
 # Media: preserve photo edits and report acknowledged actions (#733)
 
-Design D3 · `laboef1900/wanderlust-studio` · `dev` b51fd8e · #720, #721, #722, #727.
+Design D4 · `laboef1900/wanderlust-studio` · `dev` b51fd8e · #720, #721, #722, #727.
 
 Authors must be able to tell which folder they opened and which actions actually succeeded, even if sign-in expires or requests finish out of order. Preserve the existing Editorial Desk layout, keyboard navigation, native dialog and live status surfaces at desktop and phone widths. No new screen, persistence, service, route, provider, database or public-site change.
 
@@ -19,7 +19,7 @@ Treat the session-sensitive UI as high risk. Trust boundary: authenticated, no-s
 
 **Scoped design exception.** For only the five issues above, the owner's #733 task prompt (Scoped authorization for AI design approval) substitutes independent AI approval for human design pauses under Impeccable `reference/shape.md` (Phase 1 and “Confirm and stop”) and any design-stage application of `CLAUDE.md` “Change Risk and Required Rigor” high-risk human approval. Reason: autonomous delivery of the specified fixes. Risk: missed author intent or cross-account loss. Controls: existing design and security contracts, independent high-effort review of this revision before implementation, negative and race tests, real authenticated browser verification and separate integrated review. Expires at final PR handoff or abandonment. No exception to human security/merge approvals, branch protections, data safety or any non-design rule.
 
-**Independent decision:** GPT-6.3 Astra (high) blocked D1 because a stale Resume could override a later account mismatch. The same independent reviewer approved D2 with queue fencing, ordering tests and serialized ownership, then approved D3's recovery interactions after integrated review. Human review of the security-sensitive change remains required before merge.
+**Independent decision:** GPT-6.3 Astra (high) blocked D1 because a stale Resume could override a later account mismatch. The same independent reviewer approved D2 with queue fencing, ordering tests and serialized ownership, then D3's recovery interactions and D4's distinction between automatic removal and explicit replacement. Human review of the security-sensitive change remains required before merge.
 
 ## Recovery interactions (D3)
 
@@ -27,6 +27,12 @@ Treat the session-sensitive UI as high risk. Trust boundary: authenticated, no-s
 - A bulk listing belongs to its dialog opening. Abort retired reads and fence their 401 callback at the transport boundary so a late response cannot terminate a newer session. A current 401 still pauses Media. A locally refused action during a pause is not a new server 401 and cannot invalidate an in-flight Resume. When Resume removes the focused control, restore a usable focus target (the open photo, otherwise the grid or empty state) only if focus would be lost. Preserve focus during queue repaints. Test both successful focus recovery and intervening user movement.
 - Keep the move receipt through reconciliation and background updates, but restore the query count on intentional navigation (folder, filter, page). Preserve unrelated recovery evidence and detail warnings. Cover changed queries and a move finishing across navigation.
 - Session owner handles the first two items including transport, bulk accounting and browser focus assertions, then the outcomes owner handles query feedback. Re-run affected suites and authenticated desktop/phone journeys; independently review the complete resulting diff.
+
+## Receipts through navigation (D4)
+
+- A pending query does not own the previous grid. Attribute Save and Move (including manual retry) to the **displayed** listing at submission, not an outstanding query. Show the winning destination total alongside older feedback once that listing is available. Keep the latest submitted move as the owner of the shared move count regardless of completion order. Other operations still reconcile or retain independent uncertainty evidence.
+- Distinguish automatic removal from explicit replacement of the form. A validated clean save on a still-current dirty form can remove that photo from the grid, or the grid may have filtered it out already. Preserve its saved receipt when the panel consequently closes, including through later refreshes with no open panel. Keep focus usable if the submitting control vanishes. Retire this detached receipt on the next intentional navigation or opening of any form, even the same photo. Never transfer newer-edit warnings or comparison state to a different form, or publish a late success after a deliberate switch, close or discard.
+- Exercise both directions: filter before and during Save, pending navigation before Move or Save, including reversed response order, failed or superseding refresh, keyboard focus, reopening and the next action. Retain selection pruning, dirty form identity and conditional baselines. The outcomes owner implements these refinements in the controller and DOM tests; repeat combined verification and independent PR review.
 
 ## Delivery and proof
 

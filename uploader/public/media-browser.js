@@ -316,6 +316,7 @@
   function navigate(msg) {
     state.viewId++;
     state.moveResult = null;
+    if (state.detailPanel.key === null && state.detailPanel.result) detailResult('');
     return reload(msg);
   }
 
@@ -685,12 +686,19 @@
   // (see whenReplaceable).
   function renderDetail(background) {
     if (state.detailDirty) return;
-    var item = state.items.filter(function (i) { return i.key === state.detailKey; })[0];
+    var item = state.items.find(function (i) { return i.key === state.detailKey; });
+    var filteredOut = !item && state.detailKey !== null && state.detailPanel.key === state.detailKey;
     if (!item) state.detailKey = null;
     var selectionChanged = state.detailPanel.key !== state.detailKey;
     if (selectionChanged) {
       detailRefresh.beginAction();
-      state.detailPanel = { key: state.detailKey, result: null };
+      // When a saved photo leaves the grid automatically, the empty panel
+      // keeps only its clean receipt until navigation or the next opening.
+      var result = state.detailPanel.result;
+      state.detailPanel = {
+        key: state.detailKey,
+        result: filteredOut && result?.message === copy.mediaConditionalSaved ? result : null,
+      };
       state.detailObservation = null;
       state.detailChanged = null;
       renderStatus();
@@ -709,6 +717,7 @@
     var versionsOpen = !selectionChanged && $('dVersionsDetails')?.open;
     if (detailFolderMenu) { detailFolderMenu.close(); detailFolderMenu = null; }
     panel.innerHTML = '';
+    state.detailRecovery = null;
     // A suggestion belongs to the photo it was asked for: once the panel shows
     // another photo (or none), the request is abandoned, never applied, and
     // the offers it left under fields are dropped.
@@ -730,7 +739,6 @@
     panel.dataset.key = item.key;
     state.detailItem = item;
     state.detailGeneration++;
-    state.detailRecovery = null;
     var header = el('div', 'media-detail__header');
     header.appendChild(el('h2', 'section-label', copy.mediaDetails));
     var back = el('button', 'media-detail__close');
@@ -1584,12 +1592,19 @@
         return;
       }
       state.items = state.items.map(function (item) { return item.key === key ? error.current : item; });
-      state.detailDirty = false;
       detailResult('');
-      renderDetail();
+      finishDetail(window.AdminFocus.hold(stored));
       void reload();
     });
     box.appendChild(stored);
+  }
+
+  // A dirty form can outlast its grid row. In that case the submitting
+  // control disappears here, before reload can hand focus to the new grid.
+  function finishDetail(restore) {
+    state.detailDirty = false;
+    renderDetail();
+    if (state.detailKey === null) restore($('grid').firstElementChild, $('emptyChoosePhotos'));
   }
 
   function setDetailSaving(saving) {
@@ -1605,7 +1620,7 @@
     if (state.detailRecovery && !current) { detailResult(copy.mediaConditionalReview); return; }
     detailResult('');
     var generation = state.detailGeneration;
-    var viewId = state.viewId;
+    var viewId = state.listedViewId;
     var panel = state.detailPanel;
     var titleInput = $('dTitle');
     var refreshListing = false;
@@ -1620,9 +1635,8 @@
     try {
       var patch = detailPatch(current && state.detailRecovery ? state.detailRecovery.patch : null);
       if (!Object.keys(patch).length) {
-        state.detailDirty = false;
         state.detailChanged = { de: { alt: false, caption: false }, en: { alt: false, caption: false } };
-        renderDetail();
+        finishDetail(restore);
         return;
       }
       var saved = await api.savePatch(client, key, patch, api.expectations(patch, current || state.detailItem));
@@ -1647,9 +1661,8 @@
         detailResult(copy.mediaConditionalNewer, viewId);
         return;
       }
-      state.detailDirty = false;
-      renderDetail();
-      if (state.detailKey === key) detailResult(copy.mediaConditionalSaved, viewId);
+      detailResult(copy.mediaConditionalSaved, viewId);
+      finishDetail(restore);
     } catch (error) {
       if ($('detail').dataset.key !== key) return;
       if ($('dTitle') !== titleInput) return;
@@ -1830,7 +1843,7 @@
     async function send() {
       if (busy || (operation.kind === 'move' && !canWrite())) return;
       var retry = !again.hidden;
-      var viewId = state.viewId;
+      var viewId = state.listedViewId;
       var moveTicket = operation.kind === 'move' ? moves.next() : null;
       var restore = window.AdminFocus.hold(again);
       if (operation.kind === 'move' && state.moveResult) {
