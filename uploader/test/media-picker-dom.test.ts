@@ -202,6 +202,32 @@ function openPicker(store: MediaStore, options: PageOptions = {}) {
 // Exercise the actual browser API adapter and picker against the real store's
 // filtering/pagination, not a stub that merely echoes the requested query.
 describe('media picker folders', () => {
+  it('opens repeated leaves by full path with Enter, retaining focus and gallery selection order', async () => {
+    const store = memoryMediaStore({ baseUrl });
+    await add(store, 'later', 'Iceland 2024/Reykjavik');
+    await add(store, 'earlier', 'Iceland/Reykjavik');
+    const page = openPicker(store, { multiple: true });
+    await page.settle();
+    expect(page.dialog.querySelectorAll('.folder-btn').map((button) => button.dataset.folder)).toEqual([
+      '', 'Iceland', 'Iceland/Reykjavik', 'Iceland 2024', 'Iceland 2024/Reykjavik',
+    ]);
+    for (const [path, title] of [['Iceland 2024/Reykjavik', 'later'], ['Iceland/Reykjavik', 'earlier']] as const) {
+      const button = page.folder(path);
+      expect(button.textContent).toBe('Reykjavik');
+      button.focus();
+      page.pressEnter();
+      await page.settle();
+      expect(page.dom.document.activeElement).toBe(page.folder(path));
+      expect(page.required('.media-picker__current').textContent).toBe(path);
+      expect(page.dialog.querySelectorAll('.folder-btn').filter((node) => node.getAttribute('aria-current') === 'true')
+        .map((node) => node.dataset.folder)).toEqual([path]);
+      expect(page.titles()).toEqual([title]);
+      page.cell(title).click();
+    }
+    page.choose.click();
+    expect(page.picked).toMatchObject([[{ src: baseUrl + '/later' }, { src: baseUrl + '/earlier' }]]);
+  });
+
   it('browses a folder subtree, excludes similarly named folders and processing photos, and applies the chosen row', async () => {
     const page = openPicker(await seededStore());
     await page.settle();

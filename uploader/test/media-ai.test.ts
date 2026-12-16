@@ -341,6 +341,45 @@ describe('MediaAi.runBulk', () => {
     expect(report).toMatchObject({ stopped: 'cancelled', processed: 0, failed: [] });
   });
 
+  it('counts a cancelled pre-write read as unprocessed, even if it resolves with no work left', async () => {
+    const h = harness([photo('a'), photo('b')]);
+    h.client.get.mockImplementationOnce(async () => {
+      h.controller.abort();
+      return photo('a', { title: 'Already filled' });
+    });
+    expect(await h.run({ title: true })).toMatchObject({ stopped: 'cancelled', processed: 0, failed: [] });
+    expect(h.client.patch).not.toHaveBeenCalled();
+    expect(h.describe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the attempted photo and Unknown result if expiry aborts the run during its only probe', async () => {
+    const h = harness([photo('a'), photo('b')]);
+    h.client.patch.mockRejectedValueOnce(new Error('lost'));
+    h.client.get.mockResolvedValueOnce(photo('a')).mockImplementationOnce(async () => {
+      h.controller.abort();
+      throw Object.assign(new Error('unauthorized'), { status: 401 });
+    });
+    const report = await h.run({ title: true });
+    expect(report).toMatchObject({ stopped: 'session', processed: 1, saved: 0, failed: [{ key: 'a', unknown: true }] });
+    expect(h.progress.at(-1)).toEqual(report);
+    expect(h.client.get).toHaveBeenCalledTimes(2);
+    expect(h.client.patch).toHaveBeenCalledTimes(1);
+    expect(h.describe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps conflict evidence from an attempted save even when Stop wins the response race', async () => {
+    const h = harness([photo('a'), photo('b')]);
+    h.client.patch.mockImplementationOnce(async () => {
+      h.controller.abort();
+      throw Object.assign(new Error('media_changed'), { status: 409, current: photo('a', { title: 'Other' }) });
+    });
+    const report = await h.run({ title: true });
+    expect(report).toMatchObject({ stopped: 'cancelled', processed: 1, saved: 0,
+      failed: [{ key: 'a', conflict: true, fields: [{ field: 'title', stored: 'Other' }] }] });
+    expect(h.client.patch).toHaveBeenCalledTimes(1);
+    expect(h.describe).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a refused save and carries on without probing', async () => {
     const h = harness([photo('a'), photo('b')]);
     h.client.patch.mockRejectedValueOnce(Object.assign(new Error('image not found'), { status: 404 }));
