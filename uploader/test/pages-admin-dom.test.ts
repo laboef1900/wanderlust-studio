@@ -1646,6 +1646,93 @@ describe('page bootstrap and local recovery', () => {
 });
 
 describe('page revision consent', () => {
+  it.each([401, 403])('allows revision comparison after a live PUT was definitely refused (%i), without another save', async status => {
+    const held = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'published', false, { nativeConfirm: true, revisions: [revision],
+      intercept: (_url, init) => init.method === 'PUT' ? held.promise : undefined });
+    const [key, raw] = [...await localDraft()][0]!;
+    const sibling = JSON.stringify({ ...JSON.parse(raw), savedAt: stamp });
+    h.storage.set(key, sibling);
+    // Exercise both a clean dispatch with later typing and an already dirty one.
+    if (status === 403) { h.el('deTitle').value = 'My live edit'; h.el('deTitle').fire('input'); }
+    h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
+    if (status === 401) { h.el('deTitle').value = 'My live edit'; h.el('deTitle').fire('input'); }
+    h.editors[1]!.codemirror.replaceSelection('Newer ');
+    held.resolve(response({ code: 'owner_changed' }, status)); await settle();
+    expect(h.context.location).toMatchObject({ href: status === 401 ? '/login?next=' + encodeURIComponent('/admin/about.html?key=contact') : '' });
+    expect(h.resume().hidden).toBe(false);
+    expect(h.reads()).toBe(1);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+    expect(h.storage.size).toBe(2);
+    expect(JSON.parse([...h.storage.values()].at(-1)!)).toMatchObject({
+      ownerUserId: owner, payload: { de: { title: 'My live edit' }, en: { bodyMarkdown: 'Newer en body' } },
+      recovery: { expectedOwnerId: owner, baseUpdatedAt: stamp, attempts: [] },
+    });
+    let current = h;
+    if (status === 401) {
+      current = await editor('contact', 'published', false, { storage: h.storage, nativeConfirm: true, revisions: [revision] });
+      await answer(current.dom, 'ok');
+    } else { h.resume().click(); await settle(); }
+    expect(current.reads()).toBe(2);
+    expect(current.beforeUnload().defaultPrevented).toBe(true);
+    current.restore().click(); await settle();
+    expect(current.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    await answer(current.dom, 'cancel');
+    expect(current.el('deTitle').value).toBe('My live edit');
+    expect(current.editors[1]!.value()).toBe('Newer en body');
+    current.restore().click(); await settle(); await answer(current.dom, 'ok');
+    expect(current.editors[1]!.value()).toBe('Earlier English body');
+    expect(current.el('deSlug').value).toBe('de-contact');
+    expect(h.storage.get(key)).toBe(sibling);
+    expect(pageWrites(current.requests)).toHaveLength(status === 401 ? 0 : 1);
+  });
+
+  it.each([401, 503, 200])('forwards only auth loss from obsolete warning navigation during revision consent (%i)', async status => {
+    const source = '```gallery\nhttps://journal.test/sea | 40x30 | capton="Sea"\n```';
+    const inspected = 'New paragraph\n' + source;
+    const held = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision], intercept(url, init) {
+      if (url === '/gallery/analyze' && JSON.parse(String(init.body)).bodyMarkdown === inspected) return held.promise;
+      if (init.method === 'PUT') {
+        const sent = JSON.parse(String(init.body));
+        return response({ ownerUserId: owner, saveId: sent.saveId, saved: {
+          key: 'contact', status: 'draft', updatedAt: nextNavigation, de: sent.de, en: sent.en,
+        }, galleryWarnings: [{ locale: 'en', code: 'invalid_gallery_metadata', line: 2, column: 36, field: 'unknown', reason: 'unknown_field' }] });
+      }
+    } });
+    const en = h.editors[1]!;
+    en.value(source);
+    h.el('saveBtn').click(); await settle();
+    const warnings = h.el('galleryMetadataWarnings'), saved = warnings.textContent;
+    en.codemirror.replaceSelection('New paragraph\n');
+    warnings.querySelector('button')!.click(); await settle();
+    expect(h.requests.filter(r => r.url === '/gallery/analyze' && JSON.parse(String(r.init.body)).bodyMarkdown === inspected)).toHaveLength(1);
+    // Make the analysis obsolete *before* opening the question. Its consent
+    // generation is still current when the held response arrives.
+    en.codemirror.replaceSelection('Unsaved ');
+    const current = en.value(), undo = [...en.undo];
+    h.restore().click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    held.resolve(response({ bodyMarkdown: inspected, blocks: [] }, status)); await settle();
+    expect(h.resume().hidden).toBe(status !== 401);
+    expect(h.context.location).toMatchObject({ href: status === 401 ? '/login?next=' + encodeURIComponent('/admin/about.html?key=contact') : '' });
+    expect(warnings.textContent).toBe(saved);
+    expect(en.selection).toBeNull();
+    expect(h.el('tabbtn-de').getAttribute('aria-selected')).toBe('true');
+    expect(h.dom.document.activeElement).toBe(h.el('adminConfirmCancel'));
+    await answer(h.dom, 'ok');
+    if (status === 401) {
+      expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+      expect(en.value()).toBe(current);
+      expect(en.undo).toEqual(undo);
+      expect(h.editors[0]!.value()).toBe('de body');
+      expect(JSON.parse([...h.storage.values()][0]!)).toMatchObject({
+        ownerUserId: owner, payload: { en: { bodyMarkdown: current } }, recovery: { baseUpdatedAt: nextNavigation, attempts: [] },
+      });
+    } else expect(en.value()).toBe('Earlier English body');
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
   it.each(['deTitle', 'deSlug'])('accepts a focused %s edit made during the read, not a later real change', async field => {
     const held = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision],

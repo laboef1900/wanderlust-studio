@@ -6494,6 +6494,33 @@ describe('lossless gallery metadata warning flow', () => {
     expect(editor.value()).toBe(source);
   });
 
+  it('forwards a superseded warning 401 without moving the newer selection or reporting a stale diagnostic', async () => {
+    const held = Promise.withResolvers<Response>();
+    const inspected = 'New paragraph\n' + source;
+    let navigating = false;
+    const h = await loadEditor({ galleryFetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)).bodyMarkdown as string;
+      return navigating && body === inspected ? held.promise : response(await analyzeGallerySource(body));
+    } });
+    h.api.populateForm(pair()); await drain();
+    h.editors[0]!.value(inspected); await drain();
+    // Only the fresh navigation read expires, not the gallery widget's
+    // independent analysis of the same edit.
+    navigating = true;
+    warningButton(h, 'de').click();
+    navigating = false;
+    await settle();
+    warningButton(h, 'en').click(); await settle();
+    const warnings = h.el('galleryMetadataWarnings').textContent;
+    expect(h.document.activeElement).toBe(h.editors[1]!.input);
+    held.resolve(response({}, 401)); await drain();
+    expect(h.redirects()).toBe(1);
+    expect(h.document.activeElement).toBe(h.editors[1]!.input);
+    expect(h.editors[0]!.selection).toBeNull();
+    expect(h.editors[0]!.value()).toBe(inspected);
+    expect(h.el('galleryMetadataWarnings').textContent).toBe(warnings);
+  });
+
   it('never jumps to stale coordinates after repair or while current-source analysis is pending', async () => {
     let hold = false;
     const pending = Promise.withResolvers<Response>();

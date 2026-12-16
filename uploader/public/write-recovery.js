@@ -470,8 +470,19 @@ window.WriteRecovery = (function () {
           return await probe(false, attempt.saveId);
         }
         if (response.status >= 400 && response.status < 500) retirePristine();
-        if (response.status === 401) { ownerEpoch++; paused = true; options.guard.redirectToLogin(); return false; }
-        if (response.status === 403 && body?.code === 'owner_changed') { observeOwner(null); return false; }
+        if (response.status === 401 || response.status === 403 && body?.code === 'owner_changed') {
+          // Page authorization refused this dispatch, not an earlier unknown
+          // write with the same ID. A pristine attempt may already be retired.
+          if (options.kind === 'pages' && !prior && attempts.at(-1) === attempt) attempts.pop();
+          if (response.status === 401) {
+            ownerEpoch++; paused = true;
+            // The redirect stashes dirty input only. A clean page can still
+            // carry older evidence that must outlive the rejected request.
+            if (options.kind === 'pages' && attempts.length && !options.guard.isDirty()) options.guard.stashNow();
+            options.guard.redirectToLogin();
+          } else observeOwner(null);
+          return false;
+        }
         if (response.ok) {
           if (body?.saveId === attempt.saveId && await adopt(body, attempt, true)) return true;
           if (comparison) return false; // A valid but incomplete legacy receipt already needs a choice.

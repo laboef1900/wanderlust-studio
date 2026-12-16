@@ -56,7 +56,7 @@ function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?:
   return { owner, recovery, guard, local, calls, adoptions, dom, context,
     handle: (fn: typeof handle) => { handle = fn; }, edit: (title: string) => { payload = { ...payload, de: { title } }; guard.markDirty(); },
     setPayload: (value: Payload) => { payload = value; guard.markDirty(); },
-    save: () => recovery.save(kind === 'pages' ? { ...payload, languageUpdatedAt } : payload, guard.snapshot()),
+    save: (version = languageUpdatedAt) => recovery.save(kind === 'pages' ? { ...payload, languageUpdatedAt: version } : payload, guard.snapshot()),
     setBase: (value: string | null) => { base = value; } };
 }
 
@@ -471,23 +471,55 @@ describe('scoped draft recovery', () => {
     });
     expect(f.adoptions).toEqual([]);
   });
-  it.each(['same', 'new'])('does not retire an earlier uncertain attempt on refusal of the %s save identity', async mode => {
-    const f = fixture({ kind: 'pages', resource: 'contact' });
-    let sends = 0;
-    f.handle(async (_url, init) => {
-      if (!init?.method) return response({ key: 'contact', de: {}, en: {}, ownerUserId: f.owner, lastSaveId: null, updatedAt: '2026-10-01T00:00:00.000Z' });
-      if (++sends === 1) throw new Error('lost');
-      return response({ code: 'page_scope_changed' }, 409);
+  it.each([401, 403])('keeps a story’s original create identity across an auth refusal (%i)', async status => {
+    const f = fixture();
+    f.edit('Private story');
+    f.handle(async () => response({ code: 'owner_changed' }, status));
+    expect(await f.save()).toBe(false);
+    const sent = JSON.parse(String(f.calls[0]!.init?.body));
+    expect(f.guard.tryRestore()).toMatchObject({
+      ownerUserId: f.owner, payload: { de: { title: 'Private story' } },
+      recovery: { createKey: sent.translationKey, attempts: [{ saveId: sent.saveId, resource: sent.translationKey }] },
     });
-    expect(await f.save()).toBe(false);
-    const pending = f.recovery.exportState().attempts;
-    expect(pending).toHaveLength(1);
-    if (mode === 'new') f.edit('Different');
-    expect(await f.save()).toBe(false);
-    expect(f.guard.tryRestore()?.recovery).toMatchObject({ attempts: pending });
-    expect(f.recovery.pageDecisionReady()).toBe(false);
     expect(f.adoptions).toEqual([]);
-    expect(sends).toBe(2);
+  });
+  describe.each([401, 403, 409])('page refusal %i after an uncertain write', status => {
+    it.each(['same', 'new edit', 'new scope'])('keeps only the earlier attempt in memory and on disk (%s)', async mode => {
+      const f = fixture({ kind: 'pages', resource: 'about' });
+      let sends = 0;
+      f.handle(async (url, init) => {
+        if (url === '/auth/me') return response({ userId: f.owner });
+        if (!init?.method) return response({ key: 'about', de: {}, en: {}, ownerUserId: f.owner, lastSaveId: null, updatedAt: '2026-10-01T00:00:00.000Z' });
+        if (++sends === 1) throw new Error('lost');
+        return response({ code: status === 403 ? 'owner_changed' : 'page_scope_changed' }, status);
+      });
+      expect(await f.save()).toBe(false);
+      const pending = f.recovery.exportState().attempts;
+      expect(pending).toHaveLength(1);
+      if (mode === 'new edit') f.edit('Different');
+      expect(await f.save(mode === 'new scope' ? '2026-10-02T00:00:00.000Z' : languageUpdatedAt)).toBe(false);
+      const last = JSON.parse(String(f.calls.at(-1)!.init?.body));
+      expect(last.saveId === pending[0]!.saveId).toBe(mode === 'same');
+      expect(f.guard.isDirty()).toBe(mode === 'new edit');
+      expect(f.recovery.exportState().attempts).toEqual(pending);
+      const reopened = fixture({ kind: 'pages', resource: 'about', owner: f.owner, storage: f.local });
+      const draft = reopened.guard.tryRestore()!;
+      expect(draft).toMatchObject({
+        ownerUserId: f.owner, payload: { de: { title: mode === 'new edit' ? 'Different' : 'Local' } },
+        recovery: { expectedOwnerId: f.owner, attempts: pending },
+      });
+      expect(reopened.recovery.restore(draft.recovery)).toBe(true);
+      expect(reopened.recovery.pageDecisionReady()).toBe(false);
+      if (status !== 409) {
+        expect(f.recovery.unresolved()).toBe(true);
+        f.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
+        await nextTurn();
+        expect(f.recovery.unresolved()).toBe(false);
+      }
+      expect(f.recovery.pageDecisionReady()).toBe(false);
+      expect(f.adoptions).toEqual([]);
+      expect(sends).toBe(2);
+    });
   });
   it('preserves dirty pages, clean pages with pending attempts and pristine stories on owner loss', async () => {
     const dirty = fixture({ kind: 'pages', resource: 'about' });

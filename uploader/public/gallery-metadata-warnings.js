@@ -30,8 +30,8 @@ window.GalleryMetadataWarnings = (function () {
           current = window.GalleryFence.galleryWarnings(analysis, warning.locale)
             .find((item) => item.field === warning.field && item.reason === warning.reason);
         } catch (error) {
-          if (ticket !== navigation || cm.getValue() !== source) return;
           if (error?.status === 401) onUnauthed?.();
+          if (ticket !== navigation || cm.getValue() !== source) return;
           status.textContent = copy.analysisFailed;
           return;
         }
