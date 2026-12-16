@@ -1,0 +1,281 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
+import { pgPageStore } from '../src/pages.js';
+import { startStudio, type StudioFixture } from './fixture.js';
+
+let studio: StudioFixture;
+test.beforeAll(async () => {
+  studio = await startStudio();
+  const pages = pgPageStore(studio.pool);
+  for (const [key, title] of Object.entries({ contact: 'First contact', privacy: 'Privacy notice', legal: 'Legal notice' })) {
+    await pages.save({ key, de: { locale: 'de', slug: key, title, bodyMarkdown: 'Server body', images: {} } });
+  }
+});
+test.afterAll(async () => { await studio?.close(); });
+
+async function openEditor(page: Page, path: string, conflict?: string) {
+  const context = page.context(), errors: string[] = [], writes: string[] = [];
+  await context.route(url => ![studio.base, studio.imageBase].includes(url.origin), route => route.abort());
+  await page.goto(studio.base + '/login?next=/admin/pages.html');
+  await page.getByLabel('Username', { exact: true }).fill(studio.username);
+  const password = page.getByLabel('Password', { exact: true });
+  await password.fill(studio.password);
+  await password.press('Enter');
+  await expect(page.getByRole('link', { name: 'Edit Contact' })).toBeVisible();
+
+  context.on('weberror', event => errors.push(event.error().name));
+  context.on('console', msg => {
+    if (['error', 'warning'].includes(msg.type())) console.warn(`Browser ${msg.type()}: ${msg.text()}`);
+  });
+  context.on('requestfailed', req => errors.push(`${req.failure()?.errorText} ${new URL(req.url()).pathname}`));
+  let expectedConflict = conflict;
+  context.on('response', res => {
+    if (res.status() < 400) return;
+    if (expectedConflict && res.status() === 409 && res.url() === studio.base + expectedConflict) expectedConflict = undefined;
+    else errors.push(`${res.status()} ${new URL(res.url()).pathname}`);
+  });
+  context.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET' && /^\/(pages|posts)(\/|$)/.test(path)) writes.push(`${req.method()} ${path}`);
+  });
+  await page.goto(studio.base + path);
+  return (...expected: string[]) => {
+    expect(expectedConflict).toBeUndefined();
+    expect(writes).toEqual(expected);
+    expect(errors).toEqual([]);
+  };
+}
+
+// Hold only delivery: Fastify and Postgres have already handled the original request.
+async function whileHeld(page: Page, url: string, trigger: () => Promise<void>, inspect: (res: APIResponse) => Promise<void>) {
+  const release = Promise.withResolvers<void>();
+  let response!: APIResponse;
+  await page.route(url, async route => {
+    response = await route.fetch();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await trigger();
+    await expect.poll(() => response?.status()).toBe(200);
+    await inspect(response);
+  }
+  finally { release.resolve(); }
+}
+
+const title = (page: Page) => page.locator('#deTitle');
+const source = (page: Page) => page.locator('#deMarkdownBody .CodeMirror');
+const manuscript = (page: Page) => source(page).evaluate(node =>
+  (node as HTMLElement & { CodeMirror: { getValue(): string } }).CodeMirror.getValue());
+async function writeBody(page: Page, text: string) {
+  await page.locator('#deMarkdownMode').click();
+  await source(page).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(text);
+  await expect.poll(() => manuscript(page)).toBe(text);
+}
+const records = (page: Page, resource: string) => page.evaluate(resource => Object.keys(localStorage)
+  .filter(key => key.startsWith('swl:draft:u:') && key.includes(`:${resource}:`) && key.includes(':record:'))
+  .map(key => {
+    const { recordId, payload, recovery } = JSON.parse(localStorage.getItem(key)!);
+    return { recordId, title: payload.de.title, body: payload.de.bodyMarkdown, attempts: recovery.attempts.length };
+  }), resource);
+
+async function fits(surface: Locator) {
+  await expect(surface).toBeInViewport({ ratio: 1 });
+  expect(await surface.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+}
+async function savePage(page: Page) {
+  await page.locator('#saveBtn').click();
+  await expect(page.locator('#actionStatus')).toContainText('Saved.');
+  await expect(page.locator('#saveBtn')).toBeEnabled();
+}
+const storedPage = async (key: string) => (await studio.pool.query(
+  "SELECT title, slug, body_markdown FROM pages WHERE key=$1 AND locale='de'", [key])).rows[0];
+
+test('a slow page decision preserves the local copy; replacing edits with a revision takes fresh consent', async ({ page, context }) => {
+  const path = '/admin/about.html?key=contact', put = 'PUT /pages/contact';
+  const check = await openEditor(page, path);
+  await expect(title(page)).toHaveValue('First contact');
+  await title(page).fill('Local contact');
+  await page.locator('#deSlug').fill('local-contact');
+  await writeBody(page, 'Local body');
+  await expect.poll(() => records(page, 'page:contact')).toHaveLength(1);
+  await page.close();
+
+  const review = await context.newPage();
+  await review.goto(studio.base + path);
+  const prompt = review.getByRole('dialog', { name: 'Restore unsaved page changes?' });
+  await expect(prompt.getByRole('button', { name: 'Restore' })).toBeFocused();
+  const original = await records(review, 'page:contact');
+  expect(original).toEqual([expect.objectContaining({ title: 'Local contact', body: 'Local body' })]);
+  await delay(5250); // Keep the prompt open past DraftGuard's real five-second debounce.
+  expect(await records(review, 'page:contact')).toEqual(original);
+  await review.keyboard.press('Escape');
+  await expect(prompt).toBeHidden();
+  await review.reload();
+  await expect(review.locator('#revisionsCard')).toBeVisible();
+  await expect(prompt).toBeHidden();
+  expect(await manuscript(review)).toBe('Server body');
+  expect(await records(review, 'page:contact')).toEqual(original);
+
+  const fresh = await context.newPage();
+  await fresh.goto(studio.base + path);
+  await fresh.getByRole('button', { name: 'Restore', exact: true }).press('Enter');
+  await expect(fresh.locator('#actionStatus')).toContainText('Your local draft is back');
+  await expect(title(fresh)).toHaveValue('Local contact');
+  const slug = fresh.locator('#deSlug');
+  await expect(slug).toHaveValue('local-contact');
+  expect(await manuscript(fresh)).toBe('Local body');
+  check();
+  await title(fresh).fill('Second contact');
+  await savePage(fresh);
+  expect(await records(fresh, 'page:contact')).toEqual([]);
+  const revision = fresh.getByRole('button', { name: /Restore the revision/ });
+  await whileHeld(fresh, '**/pages/contact/revisions/*', () => revision.press('Enter'), async () => {
+    await title(fresh).fill('Newer heading');
+    await slug.fill('newer-contact');
+    await writeBody(fresh, 'Newer body');
+  });
+  const decision = fresh.getByRole('dialog', { name: 'Load revision into the editor?' });
+  await expect(decision).toHaveAccessibleDescription(/First contact.*unsaved changes.*for DE\. Nothing will be saved/);
+  await expect(decision.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await fits(decision);
+  await fresh.keyboard.press('Escape');
+  await expect(decision).toBeHidden();
+  await expect(source(fresh).locator('textarea')).toBeFocused();
+  await expect(title(fresh)).toHaveValue('Newer heading');
+  await expect(slug).toHaveValue('newer-contact');
+  expect(await manuscript(fresh)).toBe('Newer body');
+  await fresh.setViewportSize({ width: 320, height: 800 });
+  await revision.click();
+  await expect(decision.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await fits(decision);
+  await fresh.keyboard.press('Tab');
+  await expect(decision.getByRole('button', { name: 'Load revision' })).toBeFocused();
+  await fresh.keyboard.press('Enter');
+  await expect(revision).toBeFocused();
+  await expect(title(fresh)).toHaveValue('First contact');
+  await expect(slug).toHaveValue('contact');
+  expect(await manuscript(fresh)).toBe('Server body');
+  expect(await storedPage('contact')).toEqual({ title: 'Second contact', slug: 'local-contact', body_markdown: 'Local body' });
+  check(put);
+  await fresh.locator('#previewBtn').click();
+  await expect(fresh.locator('#actionError')).toContainText('Save your changes first');
+  await savePage(fresh);
+  expect(await storedPage('contact')).toEqual({ title: 'First contact', slug: 'contact', body_markdown: 'Server body' });
+  check(put, put);
+});
+
+test('navigation saved in another tab invalidates Delete until the new link is reviewed', async ({ page, context }) => {
+  const check = await openEditor(page, '/admin/about.html?key=privacy', '/pages/privacy'), del = 'DELETE /pages/privacy';
+  await expect(title(page)).toHaveValue('Privacy notice');
+  const remove = page.locator('#deleteBtn'), dialog = page.getByRole('dialog', { name: 'Delete page' });
+  await remove.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(dialog).toContainText('Navigation items removed: None');
+  await fits(dialog);
+  const settings = await context.newPage();
+  await settings.goto(studio.base + '/admin/settings.html#navigation');
+  await settings.locator('#nav-add-legal').click();
+  await settings.locator('#nav-legal-0-kind').selectOption('page');
+  await settings.locator('#nav-legal-0-target').selectOption('privacy');
+  await settings.locator('#nav-legal-0-label-de').fill('Datenschutz');
+  await settings.locator('#navigationSave').click();
+  await expect(settings.locator('#navigationStatus')).toContainText('Navigation saved.', { timeout: 60000 });
+  const links = async () => (await studio.pool.query('SELECT config FROM site_nav')).rows[0].config.legal;
+  const reviewed = [{ kind: 'page', target: 'privacy', label: { de: 'Datenschutz' } }];
+  await dialog.getByRole('button', { name: 'Delete page' }).press('Enter');
+  const error = page.getByRole('alert').filter({ hasText: 'Choose Delete again' });
+  await expect(error).toBeVisible();
+  await expect(remove).toBeFocused();
+  await fits(error);
+  expect((await storedPage('privacy')).title).toBe('Privacy notice');
+  expect(await links()).toEqual(reviewed);
+  check(del);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await remove.press('Enter');
+  await expect(dialog).toContainText('legal: Datenschutz');
+  await fits(dialog);
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  check(del);
+  await remove.press('Enter');
+  await expect(dialog).toContainText('legal: Datenschutz');
+  const confirm = dialog.getByRole('button', { name: 'Delete page' });
+  await whileHeld(page, '**/pages/privacy', () => confirm.press('Enter'), async res => {
+    expect((await res.json()).saved.navigation).toMatchObject([{ slot: 'legal', label: { de: 'Datenschutz' } }]);
+  });
+  await expect(page.locator('#pagesOutcome')).toContainText('Deleted draft “Privacy”');
+  await expect(page.getByRole('link', { name: 'Create Privacy' })).toBeVisible();
+  expect(await storedPage('privacy')).toBeUndefined();
+  expect(await links()).toEqual([]);
+  check(del, del);
+});
+
+test('typing while the conflict reload waits for GPX remains dirty and recoverable, without replay', async ({ page, context }) => {
+  const endpoint = `/posts/${studio.tk}`, path = `/admin/editor.html?tk=${studio.tk}`, put = 'PUT ' + endpoint;
+  const check = await openEditor(page, path, endpoint);
+  const other = await context.newPage();
+  await other.goto(studio.base + path);
+  for (const tab of [page, other]) await expect(tab.locator('#gpxRouteStatus')).toHaveText('No route attached');
+  await title(other).fill('Saved elsewhere');
+  await other.locator('#saveDraft').click();
+  await expect(other.locator('#draftSaveState')).toContainText('Draft saved at');
+  await title(page).fill('Conflicting draft');
+  await page.locator('#saveDraft').click();
+  await page.getByText('Compare your draft with the stored version', { exact: true }).click();
+  const load = page.getByRole('button', { name: 'Load stored version; keep local draft' });
+  const copies = () => records(page, 'post:' + studio.tk);
+  await whileHeld(page, studio.base + endpoint + '/route', () => load.click(), async () => {
+    await expect(title(page)).toHaveValue('Saved elsewhere');
+    await title(page).fill('Typing during refresh');
+    await writeBody(page, 'A new paragraph');
+    await expect(page.locator('#draftSaveState')).toHaveText('Unsaved changes');
+    await expect.poll(copies).toHaveLength(2);
+    expect(await copies()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: 'Conflicting draft', attempts: 1 }),
+      expect.objectContaining({ title: 'Typing during refresh', body: 'A new paragraph', attempts: 0 }),
+    ]));
+  });
+  await expect(page.locator('#saveDraft')).toBeEnabled();
+  await expect(page.locator('#draftSaveState')).toHaveText('Unsaved changes');
+  await page.locator('#backToPosts').click();
+  await expect(page.getByRole('dialog', { name: 'Unsaved changes' }).getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.close();
+  const recovered = await context.newPage();
+  await recovered.goto(studio.base + path);
+  await recovered.getByRole('button', { name: 'Restore', exact: true }).press('Enter');
+  await expect(recovered.locator('#actionStatus')).toContainText('Your local draft is back');
+  await expect(title(recovered)).toHaveValue('Typing during refresh');
+  expect(await manuscript(recovered)).toBe('A new paragraph');
+  await expect(recovered.locator('#draftSaveState')).toHaveText('Unsaved changes');
+  expect((await studio.pool.query("SELECT title, body_markdown FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0])
+    .toEqual({ title: 'Saved elsewhere', body_markdown: 'Original story body.' });
+  check(put, put);
+});
+
+test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo', async ({ page }) => {
+  const check = await openEditor(page, '/admin/about.html?key=legal');
+  await expect(page.locator('#saveBtn')).toBeEnabled();
+  await writeBody(page, 'Old selection');
+  await page.keyboard.press('ControlOrMeta+a');
+  await whileHeld(page, '**/internal-links/analyze', () => page.keyboard.press('Control+k'), async () => {
+    await page.keyboard.insertText('New selection');
+    await expect.poll(() => manuscript(page)).toBe('New selection');
+  });
+  await expect(page.locator('#actionStatus')).toContainText('Select the text again');
+  await expect(page.locator('#internalLinkDialog')).toBeHidden();
+  expect(await manuscript(page)).toBe('New selection');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Control+k');
+  const address = page.locator('#internalLinkText');
+  await expect(address).toBeFocused();
+  await address.fill('https://example.org/');
+  await address.press('Enter');
+  await expect.poll(() => manuscript(page)).toBe('[New selection](https://example.org/)');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => manuscript(page)).toBe('New selection');
+  check();
+});
