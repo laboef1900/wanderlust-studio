@@ -9,6 +9,12 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
   need a successful rebuild to establish live usage. [Design and recovery](../superpowers/specs/2026-12-16-issue-730-media-protection.md).
   **Rollback:** suspend photo deletion if reverting to an image without these checks; no migration.
 
+- **Reliable publishing (#729):** Journey review identifies incomplete languages and stops
+  on canceled saves. Bulk actions enforce the 100-story limit before confirmation.
+  Studio separates CMS changes, build results and public visibility. See the
+  [design and rollback](../superpowers/specs/2026-12-16-issue-729-reliable-publishing.md)
+  for snapshot lifetime and concurrent deletion. No schema change.
+
 - **Story translation (#684):** Hero and title images, framing, local alt text, country and key
   facts travel with the reviewed draft. Shared route and waypoint data stay unchanged. The
   [design](../superpowers/specs/2026-12-06-issue-684-translation-details.md) records the privacy
