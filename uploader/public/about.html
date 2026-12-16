@@ -334,7 +334,7 @@
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
         languageUpdatedAt: () => language.updatedAt,
-        validateResume: setupPage, resumeInitial,
+        validateResume: setupPage, resumeInitial, onResumed: resumeRevisions,
         onAvailabilityChange() {
           if (pendingDraft && pendingDraft.epoch !== writeRecovery.ownerEpoch()) $('reviewDraftBtn').hidden = true;
         },
@@ -714,15 +714,24 @@
       });
 
       // ---- revisions (#141): same shape as the post editor's card ----
+      // Keep the latest request even on failure. Only a later Continue may
+      // retry it; an empty list is complete and a receipt starts its own read.
+      let revisionRead = null;
+      function resumeRevisions() {
+        if (loadBlocked || currentRead() || revisionRead?.complete || revisionRead?.epoch === writeRecovery.ownerEpoch()) return;
+        loadRevisions().catch(() => {});
+      }
       async function loadRevisions() {
-        const epoch = writeRecovery.ownerEpoch();
+        const read = { epoch: writeRecovery.ownerEpoch(), complete: false };
+        revisionRead = read;
+        const current = () => revisionRead === read && read.epoch === writeRecovery.ownerEpoch();
         const res = await fetch('/pages/' + KEY + '/revisions');
         // Listing revisions is optional, but losing the owner invalidates
         // even a local-copy question that is already on screen.
         if (res.status === 401) { pausePage(); return; }
-        if (!res.ok || epoch !== writeRecovery.ownerEpoch()) return;
+        if (!res.ok || !current()) return;
         const revs = await res.json();
-        if (epoch !== writeRecovery.ownerEpoch()) return;
+        if (!current() || !Array.isArray(revs)) return;
         $('revisionsCard').hidden = false;
         $('revisionsEmpty').hidden = revs.length > 0;
         const ul = $('revisionsList');
@@ -743,6 +752,7 @@
           li.appendChild(btn);
           ul.appendChild(li);
         });
+        read.complete = true;
       }
 
       function validRevisionRow(row, locale) {
@@ -875,7 +885,12 @@
         } finally {
           // Release before opening a draft decision, never on behalf of a
           // newer Continue that superseded this read.
-          if (pageRead === read) pageRead = null;
+          if (pageRead === read) {
+            pageRead = null;
+            // Typing or a failed restart can leave the old form installed
+            // without ever reaching the normal list request above.
+            if (read.epoch === writeRecovery.ownerEpoch()) resumeRevisions();
+          }
         }
         const stash = guard.tryRestore(item => !eligibleDraft(item));
         if (!stash || guard.wasDismissed(stash)) return;

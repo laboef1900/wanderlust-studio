@@ -244,6 +244,164 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.el('deTitle').value).toBe('Local heading');
   });
 
+  it.each(['delivery', 'decode'])('recovers only the interrupted list on a dirty live page, ignoring superseded %s', async phase => {
+    const old = Promise.withResolvers<void>(), fresh = Promise.withResolvers<Reply>();
+    let lists = 0, decoding = false;
+    const h = await editor('contact', 'published', false, { nativeConfirm: true, revisions: [revision], async intercept(url, init) {
+      if (init.method === 'PUT') return response({ code: 'owner_changed' }, 403);
+      if (!url.endsWith('/revisions')) return;
+      if (++lists === 2) return fresh.promise;
+      if (phase === 'delivery') await old.promise;
+      return { ok: true, status: 200, json: async () => {
+        decoding = true; await old.promise;
+        return [{ ...revision, id: 'obsolete', title: 'Obsolete heading' }];
+      } };
+    } });
+    expect(decoding).toBe(phase === 'decode');
+    h.el('deTitle').value = 'My live edit'; h.el('deTitle').fire('input');
+    h.editors[0]!.codemirror.replaceSelection('Private ');
+    h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
+    expect(h.resume().hidden).toBe(false);
+    expect(lists).toBe(1);
+    h.resume().click(); await settle();
+    expect(lists).toBe(2);
+    expect(h.reads()).toBe(2);
+    expect(h.el('adminConfirm').open).toBe(false);
+    h.editors[1]!.codemirror.replaceSelection('Still typing ');
+    h.flushStash();
+    const evidence = [...h.storage];
+    expect(JSON.parse(evidence[0]![1])).toMatchObject({
+      recovery: { baseUpdatedAt: stamp, attempts: [] },
+      payload: { de: { title: 'My live edit', bodyMarkdown: 'Private de body' }, en: { bodyMarkdown: 'Still typing en body' } },
+    });
+    if (phase === 'delivery') {
+      old.resolve(); await settle();
+      expect(h.el('revisionsCard').hidden).toBe(true);
+      expect(decoding).toBe(false);
+    }
+    fresh.resolve(response([revision])); await settle();
+    if (phase === 'decode') { old.resolve(); await settle(); }
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.el('revisionsList').textContent).not.toContain('Obsolete heading');
+    h.restore().click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    await answer(h.dom, 'cancel');
+    expect(h.el('deTitle').value).toBe('My live edit');
+    expect(h.editors[0]!.value()).toBe('Private de body');
+    expect(h.editors[1]!.value()).toBe('Still typing en body');
+    expect(h.editors[0]!.undo).toEqual(['de body']);
+    expect(h.editors[1]!.undo).toEqual(['en body']);
+    expect([...h.storage]).toEqual(evidence);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(h.reads()).toBe(2);
+    expect(lists).toBe(2);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it.each(['empty', 'failed'])('retries an interrupted list only on validated Continue, treating %s correctly', async outcome => {
+    let lists = 0, auth = 0, scopes = 0;
+    const h = await editor('contact', 'draft', false, { revisions: [revision], intercept(url) {
+      if (url === '/auth/me' && [1, 4].includes(++auth)) return response({}, 401);
+      if (url === '/language' && ++scopes === 2) return response(germanOnly);
+      if (url.endsWith('/revisions') && ++lists <= 2) return outcome === 'empty' ? response([]) : response({}, 503);
+    } });
+    h.editors[0]!.codemirror.replaceSelection('Unsaved ');
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(h.resume().hidden).toBe(false);
+    expect(lists).toBe(1);
+    h.resume().click(); await settle();
+    expect(h.resume().hidden).toBe(true);
+    h.check().click(); await settle();
+    expect(lists).toBe(outcome === 'empty' ? 1 : 2);
+    expect(h.el('revisionsCard').hidden).toBe(outcome === 'failed');
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(lists).toBe(outcome === 'empty' ? 1 : 3);
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    expect(h.el('revisionsEmpty').hidden).toBe(outcome !== 'empty');
+    if (outcome === 'failed') expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.editors[0]!.value()).toBe('Unsaved de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('lets receipt adoption own the one replacement list and honors a stale 401 during consent', async () => {
+    const old = Promise.withResolvers<Reply>(), fresh = Promise.withResolvers<Reply>(), put = Promise.withResolvers<Reply>();
+    let lists = 0, reads = 0, auth = 0, receipt: Reply;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision], intercept(url, init) {
+      if (url.endsWith('/revisions')) return ++lists === 1 ? old.promise : fresh.promise;
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      if (init.method === 'PUT') return put.promise;
+      if (url === '/pages/contact' && ++reads > 1) return receipt;
+    } });
+    h.editors[0]!.codemirror.replaceSelection('Sent ');
+    h.el('saveBtn').click(); await settle();
+    const sent = JSON.parse(String(pageWrites(h.requests)[0]!.init.body));
+    h.editors[1]!.codemirror.replaceSelection('Later ');
+    h.dispatch('focus'); await settle();
+    put.reject(new Error('lost response')); await settle();
+    receipt = response({ ...h.page, ...sent, ownerUserId: owner, updatedAt: nextNavigation, lastSaveId: sent.saveId });
+    h.resume().click(); await settle();
+    expect(lists).toBe(2);
+    fresh.resolve(response([revision])); await settle();
+    h.restore().click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    let decoded = false;
+    old.resolve({ status: 401, ok: false, json: async () => { decoded = true; throw new SyntaxError(); } }); await settle();
+    expect(decoded).toBe(false);
+    expect(h.resume().hidden).toBe(false);
+    expect(h.context.location).toMatchObject({ href: '' });
+    await answer(h.dom, 'ok');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(h.editors[1]!.value()).toBe('Later en body');
+    expect(JSON.parse([...h.storage.values()].at(-1)!)).toMatchObject({
+      recovery: { baseUpdatedAt: nextNavigation, attempts: [] }, payload: { en: { bodyMarkdown: 'Later en body' } },
+    });
+    h.resume().click(); await settle();
+    expect(lists).toBe(2);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it('recovers the list when typing prevents a restarted page GET from installing', async () => {
+    const storage = await localDraft(), [key, raw] = [...storage][0]!;
+    const restart = Promise.withResolvers<Reply>();
+    let reads = 0, lists = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url.endsWith('/revisions') && ++lists === 1) return response({}, 401);
+      if (url === '/pages/contact' && ++reads === 2) return restart.promise;
+    } });
+    await answer(h.dom, 'cancel');
+    h.resume().click(); await settle();
+    expect(lists).toBe(1);
+    h.editors[0]!.codemirror.replaceSelection('My ');
+    restart.resolve(undefined); await settle();
+    expect(lists).toBe(2);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.editors[0]!.value()).toBe('My de body');
+    expect(storage.get(key)).toBe(raw);
+    expect(h.session.size).toBe(0);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['delivery', 'decode'])('a newer save supersedes an outstanding list in the same owner epoch during %s', async phase => {
+    const old = Promise.withResolvers<void>();
+    let lists = 0;
+    const h = await editor('contact', 'draft', false, { revisions: [revision], async intercept(url) {
+      if (!url.endsWith('/revisions') || ++lists !== 1) return;
+      if (phase === 'delivery') await old.promise;
+      return { ok: true, status: 200, json: async () => { await old.promise; return []; } };
+    } });
+    h.el('saveBtn').click(); await settle();
+    expect(lists).toBe(2);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    old.resolve(); await settle();
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.el('revisionsEmpty').hidden).toBe(true);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
   it('keeps the draft offer usable on a non-auth revision list failure', async () => {
     const h = await editor('contact', 'draft', false, { storage: await localDraft(), nativeConfirm: true,
       intercept: url => url.endsWith('/revisions') ? response({}, 503) : undefined });
