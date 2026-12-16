@@ -202,6 +202,23 @@ function openPicker(store: MediaStore, options: PageOptions = {}) {
 // Exercise the actual browser API adapter and picker against the real store's
 // filtering/pagination, not a stub that merely echoes the requested query.
 describe('media picker folders', () => {
+  it('shows retained portraits and live usage alongside incomplete evidence without changing the pick', async () => {
+    const store = memoryMediaStore({ baseUrl });
+    await add(store, 'athens', 'Greece', 'Athens market');
+    const page = openPicker(store, { compact: true, list: async (_, result) => {
+      const data = await result.json();
+      data.items[0].usedIn = [{ kind: 'portrait', key: 'de' }, { kind: 'release' }];
+      data.items[0].usageUnavailable = true;
+      return response(data);
+    } });
+    await page.settle();
+    const cell = page.cell('Athens market');
+    expect(cell.querySelector('.media-cell__used')!.textContent).toContain('Usage incomplete · Used in: Saved About portrait (DE); Live site');
+    cell.click();
+    page.choose.click();
+    expect(page.picked).toMatchObject([{ title: 'Athens market' }]);
+  });
+
   it('browses a folder subtree, excludes similarly named folders and processing photos, and applies the chosen row', async () => {
     const page = openPicker(await seededStore());
     await page.settle();

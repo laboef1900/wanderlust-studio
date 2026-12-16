@@ -170,11 +170,12 @@ interface Item {
   impact?: MediaImpact;
   livePending?: ChangedDescriptions | null;
   changedDescriptions?: ChangedDescriptions;
-  usedIn?: { kind: string; key: string; title: string }[];
+  usedIn?: { kind: string; key?: string; title?: string; working?: boolean; published?: boolean }[];
+  usageUnavailable?: boolean;
 }
 function item(key: string, altDe = ''): Item {
   return {
-    key, title: key, folder: '', status: 'ready', thumbSrc: 'https://img.example/' + key + '-640.webp',
+    key, title: key, folder: '', status: 'ready', usedIn: [], thumbSrc: 'https://img.example/' + key + '-640.webp',
     // The largest variant, as the server derives it beside thumbSrc: `${src}-${width}.webp`.
     fullSrc: 'https://img.example/' + key + '-10.webp',
     alt: { de: altDe, en: '' }, caption: { de: '', en: '' },
@@ -2176,6 +2177,88 @@ describe('Media publication impact and bounded refresh', () => {
     page.listRequests.shift()!.resolve({ items: [photo, item('b')], total: 2 });
     await page.flush(); page.el('grid').querySelectorAll('.media-cell')[0]!.click(); await page.flush();
   }
+
+  it('keeps usage on its own tile while switching and follows a relist behind a dirty inspector', async () => {
+    const page = loadPage();
+    await open(page, { ...item('a'), usedIn: [{ kind: 'release' }] });
+    page.rows.set('b', item('b'));
+    tiles(page)[1]!.click();
+    expect(tiles(page)[1]!.textContent).not.toContain('Live site');
+    await page.flush();
+    page.el('dTitle').value = 'Unsaved';
+    page.el('detail').dispatch('input');
+    await relist(page, [{ ...item('b'), usedIn: [{ kind: 'portrait', key: 'de' }] }]);
+    expect(tiles(page)[0]!.textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dUsage').textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dTitle').value).toBe('Unsaved');
+  });
+
+  it('separates saved, snapshot and live references and describes the disabled action', async () => {
+    const page = loadPage();
+    await open(page, { ...item('a'), usedIn: [
+      { kind: 'portrait', key: 'de' }, { kind: 'portrait', key: 'en' },
+      { kind: 'page', title: '<About>', working: true, published: true },
+      { kind: 'post', title: 'A', working: true, published: true },
+      { kind: 'journey', title: 'B', working: false, published: true },
+      { kind: 'release' },
+    ] });
+    expect(page.el('dUsage').querySelectorAll('li').map(li => li.textContent)).toEqual([
+      'Saved About portrait (DE)', 'Saved About portrait (EN)', 'Saved page content: <About>',
+      'Story: A (Working copy, published snapshot)', 'Journey: B (published snapshot)', 'Live site',
+    ]);
+    expect(page.el('grid').textContent).toContain('Saved About portrait (EN)');
+    expect(page.el('dUsage').textContent).toMatch(/Settings.*Republish.*rebuild/);
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').attrs['aria-describedby']).toBe('dUsage');
+  });
+
+  it('keeps known references on incomplete reads without offering admin actions to authors', async () => {
+    const page = loadPage({ isAdmin: false, locale: 'de', mobile: true });
+    await open(page, { ...item('a'), usageUnavailable: true, usedIn: [{ kind: 'portrait', key: 'en' }] });
+    expect(page.el('grid').textContent).toContain('Verwendung unvollständig');
+    expect(page.el('dUsage').textContent).toContain('Über-mich-Porträt (EN)');
+    expect(page.el('dUsage').textContent).not.toContain('Einstellungen');
+    expect(page.el('detail').find('dDelete')).toBeNull();
+  });
+
+  it('handles a fresh delete refusal, stale refresh, incomplete evidence and recovery without replacing edits', async () => {
+    let failed = false;
+    const page = loadPage({ request: (url, init) => {
+      if (itemPath(url) !== '/media/items/a') return;
+      if (init?.method === 'DELETE') {
+        failed = true;
+        return Promise.resolve({ status: 409, ok: false, json: async () => ({ error: 'in use', usedIn: [{ kind: 'release' }] }) });
+      }
+      if (failed) return Promise.resolve({ status: 503, ok: false });
+    } });
+    await open(page);
+    page.el('dTitle').value = 'Unsaved';
+    page.el('detail').dispatch('input');
+    page.confirmAnswer.value = true;
+    page.el('dDelete').focus();
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.confirms).toHaveLength(1);
+    expect(page.el('out').textContent).toContain('Photo not deleted');
+    expect(page.el('dUsage').textContent).toMatch(/Usage out of date.*Live site/);
+    expect(page.activeElement()).toBe(page.el('dUsage'));
+    expect(page.el('dDelete').disabled).toBe(true);
+    failed = false;
+    page.rows.set('a', { ...item('a'), usageUnavailable: true });
+    page.el('dTitle').focus();
+    page.el('dImpact').querySelectorAll('button')[0]!.click(); await page.flush();
+    expect(page.el('dUsage').textContent).toMatch(/Usage incomplete.*rebuild/);
+    expect(page.el('dDelete').disabled).toBe(true);
+    page.rows.set('a', item('a'));
+    page.el('dImpact').querySelectorAll('button')[0]!.click(); await page.flush();
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('grid').textContent).not.toContain('Live site');
+    expect(page.el('dTitle').value).toBe('Unsaved');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+    expect(page.patches).toEqual([]);
+  });
 
   it('retires a removed clean detail resource and starts a fresh observation when selected again', async () => {
     const pending = Promise.withResolvers<unknown>();

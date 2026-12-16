@@ -62,6 +62,7 @@
     detailSaving: false,
     detailRecovery: null,
     detailObservation: null,
+    detailUsage: null,
     detailChanged: null, // only this session's acknowledged write, never inferred by a read
     observedKey: null,
     suggest: null,       // in-flight AI suggestion for the panel's photo: { key, controller }
@@ -106,6 +107,7 @@
       state.detailObservation = { impact: item.impact, livePending: item.livePending,
         usedIn: item.usedIn || state.detailObservation?.usedIn || state.detailItem?.usedIn || [],
         versions: api.versionsOf(item.versions) || state.detailObservation?.versions || null };
+      observeUsage(item);
       renderImpact();
       renderVersions();
     },
@@ -113,6 +115,7 @@
       // A failed read says nothing about the files: the last listing stays, if there was one.
       state.detailObservation = { impact: { availability: 'unavailable' }, livePending: null,
         versions: state.detailObservation?.versions || { availability: 'unavailable' } };
+      observeUsage(null);
       renderImpact();
       renderVersions();
     },
@@ -145,8 +148,17 @@
   ['remove', 'move', 'retry', 'rescan', 'renameFolder', 'deleteFolder', 'createFolder'].forEach(function (method) {
     var mutate = client[method];
     client[method] = async function () {
-      detailRefresh.beginAction();
+      var version = detailRefresh.beginAction();
       try { return await mutate.apply(client, arguments); }
+      catch (error) {
+        if (method === 'remove' && error.status === 409 && (error.usedIn || error.usageUnavailable)
+          && arguments[0] === state.detailKey) {
+          detailRefresh.accept(Object.assign({}, state.detailObservation, {
+            usedIn: error.usedIn || [], usageUnavailable: error.usageUnavailable,
+          }), version);
+        }
+        throw error;
+      }
       finally { detailRefresh.endAction(); }
     };
   });
@@ -265,6 +277,7 @@
 
   async function reload(msg, background) {
     var ticket = loads.next();
+    var usageAtStart = state.detailUsage;
     // A newer completion request may win the response race, but must still
     // finish an explicit Save/filter/folder action's pending render.
     if (!background) {
@@ -294,6 +307,14 @@
       if (!loads.isCurrent(ticket)) return;
       state.page = query.page;
       state.items = res.items;
+      // The list can refresh behind a dirty inspector. Keep a newer item observation
+      // if it arrived while this request was in flight; never adopt its edit fields.
+      if (state.detailKey) {
+        var selected = state.items.find(function (row) { return row.key === state.detailKey; });
+        if (selected && state.detailUsage && state.detailUsage !== usageAtStart)
+          Object.assign(selected, state.detailUsage);
+        else if (selected) observeUsage(selected);
+      }
       state.total = res.total;
       state.altMissing = Number(res.altMissing) || 0;
       state.folders = folders;
@@ -406,14 +427,15 @@
     // A title the author gave reads as the photo's name; a bare file name is
     // only a fallback and is set back, so the photograph leads the tile.
     cell.appendChild(el('span', 'media-cell__title' + (item.title ? '' : ' is-filename'), photoName(item)));
-    if (item.usedIn && item.usedIn.length) {
-      // "(published version)": the live post still renders it although the
-      // draft dropped it — the admin has to republish before it can go.
-      cell.appendChild(el('span', 'media-cell__used', 'used in: '
-        + item.usedIn.map(function (u) {
-          return u.title + (u.published && !u.working ? ' (published version)' : '');
-        }).join(', ')));
-    }
+    fillUsage(cell, item);
+  }
+
+  function fillUsage(cell, item) {
+    var line = api.usageLine(item, copy);
+    var old = cell.querySelector('.media-cell__used');
+    if (!line) { if (old) old.remove(); }
+    else if (old) old.textContent = line;
+    else cell.appendChild(el('span', 'media-cell__used', line));
   }
 
   /**
@@ -607,6 +629,7 @@
       detailRefresh.beginAction();
       state.observedKey = state.detailKey;
       state.detailObservation = null;
+      state.detailUsage = null;
       state.detailChanged = null;
     }
     var panel = $('detail');
@@ -764,6 +787,11 @@
     panel.appendChild(versionsDetails);
     renderVersions();
 
+    var usage = el('section', 'media-usage');
+    usage.id = 'dUsage';
+    usage.tabIndex = -1;
+    usage.setAttribute('aria-live', 'polite');
+    panel.appendChild(usage);
     renderEncodingActions(panel, item);
   }
 
@@ -789,6 +817,65 @@
     if (shot) preview.appendChild(el('figcaption', 'media-detail__shot', shot));
   }
 
+  // Refresh usage independently of the form's conditional-write base and story impact.
+  function observeUsage(item) {
+    var previous = state.detailUsage || state.detailItem;
+    var usage = state.detailUsage = {
+      usedIn: item?.usedIn || previous?.usedIn || [],
+      usageUnavailable: !!item?.usageUnavailable,
+      usageStale: !item?.usedIn && !item?.usageUnavailable,
+    };
+    var index = state.items.findIndex(function (row) { return row.key === state.detailKey; });
+    if (index !== -1) {
+      Object.assign(state.items[index], usage);
+      var cell = $('grid').querySelectorAll('.media-cell')[index];
+      if (cell && cell.dataset.key === state.detailKey) fillUsage(cell, usage);
+    }
+    renderUsage();
+  }
+
+  function renderUsage() {
+    var box = $('dUsage');
+    if (!box) return;
+    var item = state.detailUsage || state.detailItem;
+    var hadFocus = document.activeElement === box;
+    var refs = item.usedIn || [];
+    var tips = [];
+    if (item.usageStale) tips.push(copy.mediaStaleHelp);
+    else if (item.usageUnavailable) tips.push(copy.mediaIncompleteHelp);
+    if (state.me?.isAdmin && !item.usageStale) {
+      if (refs.some(u => u.kind === 'portrait')) tips.push(copy.mediaPortraitHelp);
+      if (refs.some(u => (u.kind === 'post' || u.kind === 'journey') && u.published && !u.working))
+        tips.push(copy.mediaPublishedHelp);
+      if (refs.some(u => u.kind === 'release')) tips.push(copy.mediaLiveHelp);
+    }
+    var labels = refs.map(function (use) { return api.usageLabel(use, copy); });
+    var heading = item.usageStale ? copy.mediaStale : item.usageUnavailable ? copy.mediaIncomplete : copy.mediaUsedIn;
+    var content = JSON.stringify([heading, labels, tips]);
+    if (box.dataset.content !== content) {
+      box.dataset.content = content;
+      box.innerHTML = '';
+      box.hidden = !labels.length && !tips.length;
+      if (!box.hidden) box.appendChild(el('h3', 'section-label', heading));
+      if (labels.length) {
+        var list = el('ul');
+        labels.forEach(function (label) { list.appendChild(el('li', '', label)); });
+        box.appendChild(list);
+      }
+      tips.forEach(function (tip) { box.appendChild(el('p', 'muted', tip)); });
+    }
+    var del = $('dDelete');
+    if (!del) return;
+    var reasons = [];
+    if ($('deleteNote')) reasons.push('deleteNote');
+    if (!box.hidden) reasons.push('dUsage');
+    if (reasons.length) del.setAttribute('aria-describedby', reasons.join(' '));
+    else del.removeAttribute('aria-describedby');
+    if (document.activeElement === del && !box.hidden) box.focus();
+    del.disabled = reasons.length > 0;
+    if (hadFocus && box.hidden) (del.disabled ? $('detail') : del).focus();
+  }
+
   /**
    * Retry encoding (failed photos) and Delete photo (admins) at the end of the
    * panel. While the photo is still encoding, Delete is disabled with a note:
@@ -812,19 +899,18 @@
       });
       panel.appendChild(retryOne);
     }
-    if (!state.me || !state.me.isAdmin) return;
-    var del = el('button', 'btn-remove', 'Delete photo');
+    if (!state.me || !state.me.isAdmin) { renderUsage(); return; }
+    var del = el('button', 'btn-remove', copy.mediaDelete);
     del.type = 'button';
     del.id = 'dDelete';
     if (item.status === 'processing') {
-      var note = el('p', 'muted', 'Still encoding — Delete becomes available once it finishes or fails.');
+      var note = el('p', 'muted', copy.mediaEncodingHelp);
       note.id = 'deleteNote';
-      del.disabled = true;
-      del.setAttribute('aria-describedby', 'deleteNote');
       panel.appendChild(note);
     }
     del.addEventListener('click', function () { deleteOne(item); });
     panel.appendChild(del);
+    renderUsage();
   }
 
   function render(background) {
@@ -1572,7 +1658,11 @@
       state.detailKey = null;
       state.detailDirty = false;
       await reload('Photo deleted.');
-    } catch (e) { fail(e); return; }
+    } catch (e) {
+      if (e.status === 409 && (e.usedIn || e.usageUnavailable)) say(copy.mediaDeleteRefused);
+      else fail(e);
+      return;
+    }
     // The tile is gone and the panel with it: land on the photo that took its
     // place, else the one before it, else the upload action of the empty state.
     var cells = $('grid').querySelectorAll('.media-cell');
