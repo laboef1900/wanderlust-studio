@@ -68,6 +68,7 @@
     viewId: 0,           // intentional navigation, not reconciliation or upload refreshes
     listedViewId: 0,     // the view whose total is actually on screen
     moveResult: null,
+    deleteResult: null,
     sessionMessage: '',
     gridStale: false,
     notice: '',
@@ -282,16 +283,17 @@
     if (focusKey) (focusTarget || box.querySelector('a') || $('detail')).focus({ preventScroll: true });
   }
 
-  // The grid count is a fallback, not a write receipt. Keep the latest move,
-  // this panel's save and any session or refresh problem independently visible.
+  // A failed reconciliation describes the grid, never the outcome of a write.
   function renderStatus() {
     var move = state.moveResult;
+    var deletion = state.deleteResult;
     var detail = state.detailPanel.result;
-    var text = [state.sessionMessage, detail?.message, move?.message,
+    var text = [state.sessionMessage, detail?.message, move?.message, deletion?.message,
       state.gridStale && copy.mediaGridStale, state.notice].filter(Boolean).join(' ');
     // After navigation, a delayed receipt belongs alongside the new total,
     // not in its place. Never pair it with a total from a still-pending view.
-    var olderReceipt = (move && move.viewId !== state.viewId) || (detail && detail.viewId !== state.viewId);
+    var olderReceipt = (move && move.viewId !== state.viewId) || (detail && detail.viewId !== state.viewId)
+      || (deletion && deletion.viewId !== state.viewId);
     if (!text) text = photos(state.total);
     else if (olderReceipt && state.listedViewId === state.viewId) {
       text += ' · ' + photos(state.total);
@@ -303,7 +305,7 @@
     renderStatus();
   }
   function detailResult(message, viewId = state.viewId) {
-    state.detailPanel.result = message ? { viewId: viewId, message: message } : null;
+    state.detailPanel.result = message ? { key: state.detailKey, viewId: viewId, message: message } : null;
     say('');
   }
   function photos(n) { return window.AdminFormat.count(n, 'photo'); }
@@ -358,8 +360,9 @@
     state.viewId++;
     // A new write can fail before this list settles. Retire receipts on
     // screen now, without clearing an unrelated notice or open form result.
-    if (state.moveResult || state.detailPanel.result) {
+    if (state.moveResult || state.deleteResult || state.detailPanel.result) {
       state.moveResult = null;
+      state.deleteResult = null;
       if (state.detailPanel.key === null) state.detailPanel.result = null;
       renderStatus();
     }
@@ -424,12 +427,13 @@
       var losingEmpty = visible.length && active === $('emptyChoosePhotos');
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
-      if (focusedKey) focusCell(visible.indexOf(focusedKey));
-      else if (replacingEmptyPage && active === $('prevPage')) {
-        if (visible.length) focusCell(0);
+      if (focusedKey || losingBulk || losingEmpty || (losingDetail && $('detail').hidden)
+        || (replacingEmptyPage && active === $('prevPage'))) {
+        if (visible.length) focusCell(Math.max(0, visible.indexOf(focusedKey)));
         else $('emptyChoosePhotos').focus();
       }
-      say(message != null ? message : photos(state.total));
+      state.gridStale = false;
+      say(message);
       foregroundPending = false;
       foregroundMessage = undefined;
     } catch {
@@ -761,6 +765,7 @@
       else if (samePhoto) renderUsage();
       return;
     }
+    var filteredOut = !item && state.detailKey !== null && state.detailPanel.key === state.detailKey;
     if (!item) state.detailKey = null;
     var selectionChanged = state.detailPanel.key !== state.detailKey;
     if (selectionChanged) {
@@ -780,6 +785,9 @@
     $('detailJump').hidden = !item;
     var help = $('mediaSelectionHelp');
     help.hidden = !!item;
+    var active = !selectionChanged && panel.contains(document.activeElement) ? document.activeElement : null;
+    var folderFocused = active && active === detailFolderMenu?.trigger;
+    var versionsOpen = !selectionChanged && $('dVersionsDetails')?.open;
     if (detailFolderMenu) { detailFolderMenu.close(); detailFolderMenu = null; }
     panel.innerHTML = '';
     state.detailRecovery = null;
@@ -790,7 +798,6 @@
     if (state.offers && (!item || state.offers.key !== item.key)) state.offers = null;
     if (!item) {
       state.detailItem = null;
-      state.detailRecovery = null;
       delete panel.dataset.status;
       delete panel.dataset.key;
       help.innerHTML = '';
@@ -1757,7 +1764,7 @@
     stored.id = 'dUseStored';
     stored.disabled = state.detailSaving;
     stored.addEventListener('click', function () {
-      if (state.detailSaving) return;
+      if (state.detailSaving || state.detailRecovery !== error) return;
       if (state.detailGeneration !== generation) {
         detailResult(copy.mediaConditionalReview);
         var patch = detailPatch(error.patch);
@@ -1767,8 +1774,8 @@
         return;
       }
       adoptMetadata(error.current);
-      state.detailDirty = false;
-      renderDetail();
+      detailResult('');
+      finishDetail(holdFocus(stored));
       void reload();
     });
     box.appendChild(stored);
@@ -1816,8 +1823,10 @@
       }
       var saved = await api.savePatch(client, key, patch, api.expectations(patch, current || state.detailItem));
       refreshListing = true;
+      // Only the listing may refresh a discarded and reopened form, even
+      // at the same key. Its tile still receives ordered usage and encoding.
+      if (state.detailPanel !== panel || $('dTitle') !== titleInput) return;
       adoptMetadata(saved);
-      if ($('detail').dataset.key !== key) return;
       state.detailChanged = saved.changedDescriptions || null;
       renderImpact();
       if (state.detailGeneration !== generation) {
@@ -1837,8 +1846,7 @@
       detailResult(copy.mediaConditionalSaved, viewId);
       finishDetail(restore);
     } catch (error) {
-      if ($('detail').dataset.key !== key) return;
-      if ($('dTitle') !== titleInput) return;
+      if (state.detailPanel !== panel || $('dTitle') !== titleInput) return;
       if (error.unsupported || error.unknown || error.status === 409) {
         error.patch = patch;
         error.generation = generation;
@@ -1857,12 +1865,16 @@
 
   // DELETE has committed. Do not leave a clickable tile or an editable form
   // behind while the replacement page loads (it may never arrive).
-  function retirePhoto(key) {
+  function retirePhoto(key, viewId, epoch) {
     var index = state.items.findIndex(function (photo) { return photo.key === key; });
     var active = document.activeElement;
     var focusedKey = active && $('grid').contains(active) ? active.dataset.key : null;
     var closing = state.detailKey === key;
-    var returnToGrid = closing && (!active || active === document.body || $('detail').contains(active));
+    var returnToGrid = closing && ($('detail').contains(active) || active === $('detailJump')
+      || (epoch === focusEpoch && (!active || active === document.body)));
+    // A saved photo can have been filtered out while DELETE was pending.
+    // Retire its detached receipt, not a different photo's save.
+    if (state.detailPanel.result?.key === key) state.detailPanel.result = null;
     if (closing) {
       state.detailKey = null;
       state.detailDirty = false;
@@ -1875,6 +1887,7 @@
     }
     state.usage.delete(key);
     state.selected = state.selected.filter(function (selected) { return selected !== key; });
+    if (!state.selected.length && (active === $('moveSelected') || $('bulkTools').contains(active))) returnToGrid = true;
     if (state.anchor === key) state.anchor = null;
     render(true);
     if (viewer.currentKey === key) $('mediaViewer').close();
@@ -1883,7 +1896,8 @@
       if (state.items.length) focusCell(Math.min(Math.max(index, 0), state.items.length - 1));
       else (state.total > 0 ? $('prevPage') : $('emptyChoosePhotos')).focus();
     }
-    say('Photo deleted.');
+    state.deleteResult = { viewId: viewId, message: 'Photo deleted.' };
+    say('');
   }
 
   async function deleteOne(item) {
@@ -1894,11 +1908,17 @@
       danger: true,
     });
     if (!ok) return;
+    var viewId = state.listedViewId;
+    var epoch = focusEpoch;
+    if (state.deleteResult) {
+      state.deleteResult = null;
+      renderStatus();
+    }
     detailRefresh.beginAction();
     try {
       await client.remove(item.key);
       // Retire before endAction can schedule a versions read.
-      retirePhoto(item.key);
+      retirePhoto(item.key, viewId, epoch);
     } catch (e) {
       if (e.status === 409 && e.code === 'build_busy') {
         say(copy.mediaDeleteBuildBusy);
@@ -1910,7 +1930,7 @@
       } else fail(e);
       return;
     } finally { detailRefresh.endAction(); }
-    await reload('Photo deleted.', !!state.detailKey);
+    await reload(undefined, !!state.detailKey);
   }
 
   // ---- wiring -------------------------------------------------------------

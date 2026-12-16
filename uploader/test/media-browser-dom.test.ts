@@ -1441,6 +1441,17 @@ describe('media-browser pagination', () => {
     expect(page.listRequests).toHaveLength(0);
   });
 
+  it('does not reclaim focus from a search during the delayed last-page correction', async () => {
+    const page = await lastPage(61);
+    await deleteFirst(page);
+    await answer(page, 2, [], 60);
+    expect(page.activeElement()).toBe(page.el('prevPage'));
+    page.el('fSearch').focus();
+    await answer(page, 1, [...page.rows.values()], 60);
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
   it.each([1, 61])('returns an empty result to page one from a library of %i photos', async (total) => {
     const page = await lastPage(total);
     await deleteFirst(page);
@@ -2923,6 +2934,42 @@ describe('media conditional save recovery in real consumers', () => {
       patch: { caption: { de: 'Next caption' } }, expect: { caption: { de: '' } } } } }]);
     expect(page.rows.get('a')?.title).toBe('Submitted');
     expect(page.rows.get('a')?.caption.de).toBe('Next caption');
+  });
+
+  it('does not seed a reopened form from a discarded save when its reconciliation fails', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let writes = 0;
+    const page = loadPage({ request: (_, init) => {
+      if (init?.method === 'PATCH' && ++writes === 1) return pending.promise;
+    } });
+    await open(page, item('a'), [item('b')]);
+    change(page, 'dTitle', 'Discarded');
+    page.el('dSave').click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    tiles(page)[1]!.click();
+    await page.flush();
+    const current = { ...processing('a'), title: 'Current', usedIn: [{ kind: 'release' }] };
+    page.rows.set('a', current);
+    await relist(page, [current, item('b')]);
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    pending.resolve(await response(200, { ...item('a'), title: 'Discarded', conditionalVersion: 1 }));
+    await page.flush();
+    page.listRequests.shift()!.fail(503, 'unavailable');
+    await page.flush();
+    // Rebuild from the local row, not the input that survived the response.
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    expect(page.el('dTitle').value).toBe('Current');
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaGridStale']);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    expect(pollPending(page)).toBe(1);
+    change(page, 'dTitle', 'My next edit');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches[0]?.body).toEqual({ conditional: {
+      version: 1, patch: { title: 'My next edit' }, expect: { title: 'Current' },
+    } });
   });
 
   it('does not attach a discarded request conflict to a reopened dirty panel', async () => {
@@ -5036,6 +5083,7 @@ describe('media-browser focus after actions', () => {
     page.el('dDelete').click();
     await page.flush();
     expect(page.deletions).toEqual(['a']);
+    expect(page.el('out').textContent).toBe('Photo deleted.');
     expect(removed.isConnected).toBe(false);
     expect(oldTitle.isConnected).toBe(false);
     expect(page.el('detail').hidden).toBe(true);
@@ -5056,12 +5104,21 @@ describe('media-browser focus after actions', () => {
     else pending.resolve({ items: [item('b'), item('c')], total: 2 });
     await page.flush();
     expect(tiles(page).map(tile => tile.dataset.key)).toEqual(failed ? ['b'] : ['b', 'c']);
-    expect(page.el('out').textContent).toBe(failed ? 'Error: Listing unavailable' : 'Photo deleted.');
+    const stale = ui.en['editor.chrome.mediaGridStale'];
+    expect(page.el('out').textContent).toBe('Photo deleted.' + (failed ? ' ' + stale : ''));
     expect(page.el('detail').dataset.key).toBe('b');
     expect(page.activeElement()).toBe(title);
     expect(title.value).toBe('Editing B');
     expect(page.confirms).toHaveLength(1);
     expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/b?versions=1']);
+    page.el('fStatus').value = 'ready';
+    page.el('fStatus').dispatch('change');
+    expect(page.el('out').textContent).toBe(failed ? stale : '2 photos');
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Editing B');
   });
 
   it('refreshes a different photo selected during DELETE without stealing its edits or focus', async () => {
@@ -5088,6 +5145,39 @@ describe('media-browser focus after actions', () => {
     expect(page.el('detail').dataset.key).toBe('b');
     expect(page.el('dTitle').value).toBe('New title');
     expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
+  it.each(['a', 'b'])('retires only the deleted photo’s detached save when %s left the view', async key => {
+    const pending = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? pending.promise : undefined });
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    if (key === 'b') tiles(page)[1]!.dispatch('keydown', { key: 'Enter' });
+    page.el('dTitle').value = 'Saved before removal';
+    page.el('dTitle').dispatchBubbling('input');
+    page.el('dSave').focus();
+    page.el('dSave').click();
+    await showLibrary(page, [item('c')]);
+    const saved = ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(saved);
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+    pending.resolve(await reply({}));
+    await page.flush();
+    const reconciliation = page.listRequests.shift()!;
+    const upload = await uploadRefresh(page, 'd');
+    upload.resolve({ items: [item('d'), item('c')], total: 2 });
+    await page.flush();
+    reconciliation.fail(503, 'superseded');
+    await page.flush();
+    expect(page.el('out').textContent).toBe((key === 'b' ? saved + ' ' : '') + 'Photo deleted.');
+    expect(page.el('detail').hidden).toBe(true);
+    expect(page.activeElement()).toBe(tiles(page)[1]);
+    await relist(page, [item('c')]);
+    expect(page.el('out').textContent).toBe('1 photo');
   });
 
   it('lands on the next tile after a delete, then the previous one, then the empty state\'s upload action', async () => {
