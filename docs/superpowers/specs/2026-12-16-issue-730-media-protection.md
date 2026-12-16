@@ -209,3 +209,7 @@ when an old list arrives after that tile's newer detail response. Retain r2 exce
   Exercise German and English, including the actual busy response.
 
 These changes retain the dependency graph, approval boundary and recovery procedure above.
+
+Independent design review: OMP `openai-codex/gpt-6.3-astra` high, Orca `ctx_7950872f37e7`,
+**r3 approved** at `da7d5ef7c350a726a32a9331d7182e1a2b3901a6`. Preserve source provenance
+before caching and cover a refusal that arrives while another photo is selected.
