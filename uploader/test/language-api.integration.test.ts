@@ -700,7 +700,7 @@ for (const backend of ['memory', 'postgres'] as const) {
       });
       try {
         await Promise.race([entered.promise, change]);
-        const save = f.pages.save({ key: 'contact', de: { locale: 'de', ...de }, en: { locale: 'en', ...en } },
+        const save = f.pages.save({ key: 'contact', de: { locale: 'de', ...de, images: {} }, en: { locale: 'en', ...en, images: {} } },
           undefined, { languageUpdatedAt, expectAbsent: true });
         resume.resolve();
         await expect(save).rejects.toMatchObject({ code: 'page_scope_changed' });

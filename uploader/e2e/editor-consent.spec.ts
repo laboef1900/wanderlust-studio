@@ -149,16 +149,23 @@ test('a slow page decision preserves the local copy; replacing edits with a revi
   await expect(slug).toHaveValue('newer-contact');
   expect(await manuscript(fresh)).toBe('Newer body');
   await fresh.setViewportSize({ width: 320, height: 800 });
-  await revision.click();
-  await expect(decision.getByRole('button', { name: 'Cancel' })).toBeFocused();
-  await fits(decision);
-  await fresh.keyboard.press('Tab');
-  await expect(decision.getByRole('button', { name: 'Load revision' })).toBeFocused();
-  await fresh.keyboard.press('Enter');
-  await expect(revision).toBeFocused();
-  await expect(title(fresh)).toHaveValue('First contact');
-  await expect(slug).toHaveValue('contact');
-  expect(await manuscript(fresh)).toBe('Server body');
+  // Opening the dialog blurs the still-focused input, delivering its native
+  // change event. That's the same edit the author is about to review.
+  for (const [field, value] of [[title(fresh), 'Typing a new heading'], [slug, 'typing-a-new-slug']] as const) {
+    await whileHeld(fresh, '**/pages/contact/revisions/*', () => revision.click(), async () => {
+      await field.fill(value);
+      await expect(field).toBeFocused();
+    });
+    await expect(decision.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await fits(decision);
+    await fresh.keyboard.press('Tab');
+    await expect(decision.getByRole('button', { name: 'Load revision' })).toBeFocused();
+    await fresh.keyboard.press('Enter');
+    await expect(field).toBeFocused();
+    await expect(title(fresh)).toHaveValue('First contact');
+    await expect(slug).toHaveValue('contact');
+    expect(await manuscript(fresh)).toBe('Server body');
+  }
   expect(await storedPage('contact')).toEqual({ title: 'Second contact', slug: 'local-contact', body_markdown: 'Local body' });
   check(put);
   await fresh.locator('#previewBtn').click();
@@ -320,7 +327,7 @@ test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo',
 });
 
 test('a German-only save leaves an English draft recoverable after English is re-enabled', async ({ page, context }) => {
-  const check = await openEditor(page, '/admin/pages.html');
+  const check = await openEditor(page, '/admin/pages.html', '/pages/contact');
   const path = studio.base + '/admin/about.html?key=contact';
   const switchLanguages = async (locales: string[]) => {
     const response = await context.request.put(studio.base + '/language', {
@@ -339,12 +346,22 @@ test('a German-only save leaves an English draft recoverable after English is re
     await bilingual.locator('#tabbtn-en').click();
     await bilingual.locator('#enTitle').fill('Local English heading');
     await expect.poll(localCopies).toHaveLength(1);
+    const pages = pgPageStore(studio.pool);
+    const before = await pages.get('contact');
+    await switchLanguages(['de']);
+    const refusal = bilingual.waitForResponse(r => r.url() === studio.base + '/pages/contact' && r.request().method() === 'PUT');
+    await bilingual.locator('#saveBtn').click();
+    const response = await refusal;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'page_scope_changed' });
+    await expect(bilingual.getByText(ui.en['editor.chrome.pagesScopeChanged'], { exact: true })).toBeVisible();
+    await expect(bilingual.locator('#enTitle')).toHaveValue('Local English heading');
+    expect(await pages.get('contact')).toEqual(before);
     await bilingual.close();
     // The original writer may refresh its own record on pagehide.
     const copies = await localCopies();
-    expect(copies[0]).toContain('Local English heading');
+    expect(copies).toContainEqual(expect.stringContaining('Local English heading'));
 
-    await switchLanguages(['de']);
     const german = await context.newPage();
     await german.goto(path);
     await expect(german.locator('#saveBtn')).toBeEnabled();
@@ -362,10 +379,10 @@ test('a German-only save leaves an English draft recoverable after English is re
     await expect(restored.getByText('Compare your draft with the stored version', { exact: true })).toBeVisible();
     await restored.locator('#tabbtn-en').click();
     await expect(restored.locator('#enTitle')).toHaveValue('Local English heading');
-    const pair = await pgPageStore(studio.pool).get('contact');
+    const pair = await pages.get('contact');
     expect(pair.de.title).toBe('Neue deutsche Überschrift');
     expect(pair.en.title).not.toBe('Local English heading');
-    check('PUT /pages/contact');
+    check('PUT /pages/contact', 'PUT /pages/contact');
   } finally {
     const mode = await context.request.get(studio.base + '/language');
     if ((await mode.json()).locales.includes('en')) await switchLanguages(['de']);
