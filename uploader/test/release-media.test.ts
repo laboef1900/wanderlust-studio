@@ -36,6 +36,7 @@ vi.mock('node:fs/promises', async (original) => {
 const fs = await vi.importActual<typeof FileSystem>('node:fs/promises');
 const stamp = '1793280607605-1-0000';
 const base = 'https://cdn.example:8443/library/';
+const unconfigured = { imageBase: base, documentOrigin: null };
 const valid = { schema: 1, stamp, keys: ['trips/image-2'] };
 let root: string;
 let release: string;
@@ -141,12 +142,35 @@ describe('rendered release inventory', () => {
       <a href="${base}x-orig.jpeg">original</a><a href="${base}x-640.jpg">other</a>`);
     await fs.writeFile(join(release, '404.html'), '<meta property="og:image" content="/library/social-42.webp">');
     await fs.writeFile(join(release, 'app.js'), '<img src="/library/ignored-640.webp">');
-    await publishReleaseMedia(root, stamp, base, {});
+    await publishReleaseMedia(root, stamp, unconfigured, {});
     await fs.symlink(release, link);
     expect(await readReleaseMedia(root)).toEqual({ release: 'known', keys: new Set([
       'en/story/photo', 'en/title', 'gallery/full', 'portrait', 'photo-2', 'social',
     ]) });
     expect(await fs.readFile(file, 'utf8')).not.toContain('cdn.example');
+  });
+
+  it.each([
+    { documentOrigin: 'https://blog.example', expected: ['absolute', 'network'] },
+    { documentOrigin: 'http://localhost:3000', expected: ['absolute'] },
+    { documentOrigin: 'https://cdn.example:8443', expected: ['absolute', 'network', 'root', 'en/story/local', 'en/parent'] },
+    { documentOrigin: null, expected: ['absolute', 'network', 'root', 'en/story/local', 'en/parent'] },
+  ])('resolves against the document route and scheme with blog origin $documentOrigin', async ({ documentOrigin, expected }) => {
+    const story = join(release, 'library', 'en', 'story');
+    await fs.mkdir(story, { recursive: true });
+    await fs.writeFile(join(story, 'index.html'), `
+      <a href="${base}absolute-640.webp">Original</a>
+      <a href="//cdn.example:8443/library/network-640.avif">Download</a>
+      <a href="/library/root-640.webp">Root</a>
+      <a href="local-640.webp?size=full#download">Local</a>
+      <img src="../parent-640.jpeg">
+      <a href="https://blog.example/library/foreign-640.webp">Blog</a>
+      <a href="//blog.example/library/elsewhere-640.webp">Elsewhere</a>
+      <img src="https://cdn.example:8443/library2/sibling-640.webp">
+      <a href="../../../outside-640.webp">Outside the image mount</a>`);
+    await publishReleaseMedia(root, stamp, { imageBase: base, documentOrigin }, {});
+    await fs.symlink(release, link);
+    expect(await readReleaseMedia(root)).toEqual({ release: 'known', keys: new Set(expected) });
   });
 
   it.each(['no pages', 'bad utf8', 'oversized', 'symlink', 'read error', 'failed write'])('never installs partial evidence after %s', async failure => {
@@ -161,7 +185,7 @@ describe('rendered release inventory', () => {
       faults.open = path => { if (path === broken) throw new Error('/private/diagnostic'); };
     }
     if (failure === 'failed write') faults.afterWrite = () => { throw new Error('/private/diagnostic'); };
-    await publishReleaseMedia(root, stamp, base, {});
+    await publishReleaseMedia(root, stamp, unconfigured, {});
     expect(warn).toHaveBeenCalledExactlyOnceWith('Release media inventory unavailable; photo deletion requires a successful rebuild.');
     await fs.symlink(release, link);
     expect(await readReleaseMedia(root)).toEqual({ release: 'unknown' });
@@ -173,7 +197,7 @@ describe('rendered release inventory', () => {
     const controller = new AbortController();
     let writable = true;
     faults.afterWrite = () => { if (mode === 'lease') writable = false; else controller.abort(); };
-    await expect(publishReleaseMedia(root, stamp, base, { isWritable: () => writable, signal: controller.signal }))
+    await expect(publishReleaseMedia(root, stamp, unconfigured, { isWritable: () => writable, signal: controller.signal }))
       .rejects.toBeInstanceOf(StorageReadOnlyError);
     expect(await fs.readdir(join(root, 'manifests'))).toEqual([`.${stamp}.media.partial`]);
   });

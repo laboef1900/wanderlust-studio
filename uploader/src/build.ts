@@ -12,7 +12,7 @@ import { DEFAULT_LANGUAGE } from './language.js';
 import { StorageReadOnlyError } from './storage-owner.js';
 import { buildFailureMessage, createBuildState, observeLiveRelease, type BuildFailureCode, type BuildReport, type BuildStatusResponse, type BuildTrigger } from './build-state.js';
 import { publishReleaseManifest, removeReleaseManifest, sweepReleaseManifests } from './release-manifest.js';
-import { publishReleaseMedia } from './release-media.js';
+import { publishReleaseMedia, type ReleaseMediaOrigins } from './release-media.js';
 import type { OriginRoles } from './canonical-origin.js';
 
 export interface BuildOutcome extends BuildReport { cause?: unknown }
@@ -277,7 +277,13 @@ let stampSeq = 0;
  * `keep` and displaces a real rollback candidate (#110). Staging dirs are
  * removed on failure, swept at the next run, and ignored by pruning.
  */
-async function buildAndDeploy(opts: Pick<SiteBuilderOptions, 'siteAppDir' | 'releasesRoot' | 'signal' | 'isWritable'> & { stamp: string; imageBase: string; promoted: () => void; keep: number; runBuild: (outDir: string, manifestPath: string) => Promise<void> }): Promise<string> {
+async function buildAndDeploy(opts: Pick<SiteBuilderOptions, 'siteAppDir' | 'releasesRoot' | 'signal' | 'isWritable'> & {
+  stamp: string;
+  mediaOrigins: ReleaseMediaOrigins;
+  promoted: () => void;
+  keep: number;
+  runBuild: (outDir: string, manifestPath: string) => Promise<void>;
+}): Promise<string> {
   const releases = join(opts.releasesRoot, 'releases');
   assertWorkWritable(opts);
   await mkdir(releases, { recursive: true });
@@ -296,7 +302,7 @@ async function buildAndDeploy(opts: Pick<SiteBuilderOptions, 'siteAppDir' | 'rel
     assertWorkWritable(opts);
     await rename(staging, dest);
     await publishReleaseManifest(manifestPath, opts.releasesRoot, stamp, opts);
-    await publishReleaseMedia(opts.releasesRoot, stamp, opts.imageBase, opts);
+    await publishReleaseMedia(opts.releasesRoot, stamp, opts.mediaOrigins, opts);
   } catch (e) {
     if (isWorkWritable(opts)) await rm(staging, { recursive: true, force: true }).catch(() => { /* best-effort; swept next run */ });
     throw e;
@@ -367,7 +373,10 @@ export function createSiteBuilder(opts: SiteBuilderOptions): SiteBuilder {
             };
             return buildAndDeploy({
               siteAppDir: opts.siteAppDir, releasesRoot: opts.releasesRoot, keep, runBuild, ...buildWork,
-              imageBase: opts.originRoles?.baseUrl ?? process.env.PUBLIC_BASE_URL ?? DEV_IMAGE_ORIGIN,
+              mediaOrigins: {
+                imageBase: opts.originRoles?.baseUrl ?? process.env.PUBLIC_BASE_URL ?? DEV_IMAGE_ORIGIN,
+                documentOrigin: snapshot?.identity.canonicalOrigin ?? null,
+              },
               stamp: attemptId, promoted: () => { promoted = true; },
             });
           };

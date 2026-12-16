@@ -85,17 +85,27 @@ function variantKey(url: URL, origin: string, base: string): string | null {
   } catch { return null; }
 }
 
+export interface ReleaseMediaOrigins {
+  imageBase: string;
+  documentOrigin: string | null;
+}
+
 /** Scan only the staged bytes for this stamp. Nothing becomes visible until
  * the full walk succeeds; a failure never publishes a partial or empty guess. */
-export async function publishReleaseMedia(siteDir: string, stamp: string, imageBase: string, work: WorkCancellationOptions): Promise<void> {
+export async function publishReleaseMedia(
+  siteDir: string, stamp: string, origins: ReleaseMediaOrigins, work: WorkCancellationOptions,
+): Promise<void> {
   try {
     assertWorkWritable(work);
     const root = await releaseDirectory(siteDir, stamp);
-    const image = new URL(imageBase);
+    const image = new URL(origins.imageBase);
     if (!['http:', 'https:'].includes(image.protocol) || image.username || image.password || image.search || image.hash) {
       throw new Error('Invalid image base');
     }
     const base = image.origin + decodeURIComponent(image.pathname).replace(/\/+$/, '');
+    // Relative links belong to the blog, not a separate image host. Without
+    // a configured canonical origin we cannot rule out same-origin serving.
+    const documentOrigin = origins.documentOrigin ?? image.origin;
     const keys = new Set<string>();
     let bytes = JSON.stringify({ schema: 1, stamp, keys: [] }).length;
     const collect = (url: URL) => {
@@ -116,7 +126,7 @@ export async function publishReleaseMedia(siteDir: string, stamp: string, imageB
         if (entry.isDirectory()) await scan(path, `${route}${segment}/`);
         else if (!entry.isFile()) throw new Error('Unsupported release entry');
         else if (/\.html?$/i.test(entry.name)) {
-          const documentUrl = new URL(entry.name === 'index.html' ? route : route + segment, image.origin);
+          const documentUrl = new URL(entry.name === 'index.html' ? route : route + segment, documentOrigin);
           visitRenderedMedia(await readRegularText(path), documentUrl, collect);
           sawHtml = true;
         }
