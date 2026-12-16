@@ -1,94 +1,25 @@
-import { TEST_TRUST } from './trusted-proxy-fixture.js';
 import { injectAuthoring } from './authoring-request.js';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSiteBuilder, type SiteBuilder, type BuildOutcome } from '../src/build.js';
+import type { BuildOutcome } from '../src/build.js';
 import { buildFailureMessage, type BuildTrigger } from '../src/build-state.js';
 import { ensureSchema } from '../src/db.js';
-import { memoryPostStore, pgPostStore, type PostLocale, type PostStore } from '../src/posts.js';
-import { memoryPageStore, pgPageStore, type PageStore, type StoredPagePair } from '../src/pages.js';
-import { emptyMediaExif } from '../src/exif.js';
-import { memoryMediaStore } from '../src/media-store.js';
-import { memoryUserStore } from '../src/users.js';
-import { memorySessionStore } from '../src/sessions.js';
-import { memorySecretsStore } from '../src/secrets.js';
-import { createSettingsStore, defaultSettings } from '../src/settings.js';
+import { memoryPostStore, pgPostStore, type PostStore } from '../src/posts.js';
+import { pgPageStore, type StoredPagePair } from '../src/pages.js';
 import { seedSiteIdentity } from '../src/site-identity.js';
-import { buildServer } from '../src/server.js';
-import { createWorkLock } from '../src/work-lock.js';
-import { createEncodeQueue } from '../src/encode-queue.js';
 import { idleBuildState } from './build-fixture.js';
-import { publishBody } from './publish-tokens.js';
+import { buildRoutesFixture, diagnostics } from './build-routes-fixture.js';
 
-const origin = 'https://images.test';
-const diagnostics = '/private/SECRET_DATABASE_HOST postgres://secret/internal stderr sentinel';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.restoreAllMocks();
 });
 
-async function fixture(options: { posts?: PostStore; pages?: PageStore; builder?: SiteBuilder; pool?: pg.Pool; isWritable?: () => boolean } = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'build-routes-'));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const posts = options.posts ?? memoryPostStore();
-  const pages = options.pages ?? memoryPageStore(posts.language);
-  const media = memoryMediaStore({ baseUrl: origin });
-  const users = memoryUserStore();
-  const sessions = memorySessionStore();
-  const lock = createWorkLock();
-  const queue = createEncodeQueue({ store: media, storageDir: join(root, 'images'), lock });
-  let fail = false;
-  const builder = options.builder ?? createSiteBuilder({
-    siteAppDir: join(root, 'astro'), releasesRoot: join(root, 'site'), lock,
-    ...(options.pool ? { pool: options.pool } : {}),
-    runBuild: async (outDir) => {
-      if (fail) throw new Error(diagnostics);
-      await mkdir(outDir, { recursive: true });
-      await writeFile(join(outDir, 'index.html'), '<h1>Previous live release</h1>');
-    },
-  });
-  await builder.initialize();
-  const unavailable = async (): Promise<never> => { throw new Error('Not used by this test'); };
-  const app = buildServer({
-    trustProxy: TEST_TRUST,
-    storageDir: join(root, 'images'), siteDir: join(root, 'site'), backupDir: join(root, 'mdx'),
-    baseUrl: origin, imgHost: 'images.test', posts, pages, media, users, sessions,
-    isWritable: options.isWritable,
-    secrets: memorySecretsStore(), encodeQueue: queue, builder,
-    settings: createSettingsStore({ path: join(root, 'settings.json'), defaults: defaultSettings() }),
-    dbCheck: async () => {},
-    dbBackup: { dir: join(root, 'backup'), runNow: unavailable, running: () => false,
-      sweepTempFiles: () => [], list: () => [], listImageArchives: () => [], listRouteArchives: () => [],
-      state: () => ({}), quiesce: async () => {} },
-  });
-  cleanup.push(async () => { await app.close(); await builder.quiesce(); await queue.quiesce(); });
-  async function login(isAdmin: boolean) {
-    const user = await users.create({ username: isAdmin ? 'admin' : 'author', password: 'test-password-123', isAdmin });
-    return { sid: await sessions.create(user.id, 60_000) };
-  }
-  const cookies = await login(true);
-  await media.upsert({ key: 'hero', status: 'ready', width: 640, height: 480, origBytes: 1,
-    exif: emptyMediaExif(), uploadedBy: null });
-  const locale = (locale: 'de' | 'en'): PostLocale => ({ locale, slug: `${locale}-build-report`, title: 'A story',
-    excerpt: 'A story excerpt', country: 'Test', bodyMarkdown: 'A story body.', images: {},
-    heroImage: { src: `${origin}/hero`, width: 640, height: 480, alt: 'Landscape' } });
-  const draft = await posts.upsertDraft({ translationKey: '', status: 'draft',
-    shared: { date: '2026-10-27', countryCode: 'DE', region: 'europe', coordinates: { lat: 1, lng: 2 } },
-    de: locale('de'), en: locale('en') });
-  const tk = draft.translationKey;
-  const publish = async () => app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies,
-    payload: await publishBody(posts, tk) });
-  return { app, posts, pages, builder, cookies, login, tk, publish, failBuild: () => { fail = true; } };
-}
-
 async function retainsPreviousRelease(posts?: PostStore, pool?: pg.Pool) {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  const f = await fixture({ posts, pool });
+  const f = await buildRoutesFixture(cleanup, { posts, pool });
   const initial = await f.builder.build('rebuild');
   expect(initial.ok).toBe(true);
   f.failBuild();
@@ -131,7 +62,7 @@ describe('build reporting HTTP contract', () => {
   it('restricts status to admins and permits read-only inspection without starting a build', async () => {
     const build = vi.fn(async (): Promise<BuildOutcome> => ({ ok: false, attemptId: null, code: 'build_stopped', error: buildFailureMessage('build_stopped') }));
     const status = vi.fn(idleBuildState.status);
-    const f = await fixture({ isWritable: () => false, builder: { ...idleBuildState, build, status, hasRelease: () => false, quiesce: async () => {} } });
+    const f = await buildRoutesFixture(cleanup, { isWritable: () => false, builder: { ...idleBuildState, build, status, hasRelease: () => false, quiesce: async () => {} } });
     expect((await f.app.inject({ url: '/rebuild/status' })).statusCode).toBe(401);
     const author = await f.login(false);
     expect((await f.app.inject({ url: '/rebuild/status', cookies: author })).statusCode).toBe(403);
@@ -147,7 +78,7 @@ describe('build reporting HTTP contract', () => {
     const posts = memoryPostStore();
     let committed: Date | undefined;
     let tk = '';
-    const f = await fixture({ posts, builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
+    const f = await buildRoutesFixture(cleanup, { posts, builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
       build: async (trigger) => {
         if (trigger === 'unpublish') {
           const pair = (await posts.get(tk))!;
@@ -167,7 +98,7 @@ describe('build reporting HTTP contract', () => {
 
   it('keeps the About acknowledgement token when its failed build includes a later save', async () => {
     let onBuild: () => Promise<void> = async () => {};
-    const f = await fixture({ builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
+    const f = await buildRoutesFixture(cleanup, { builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
       build: async () => {
         await onBuild();
         return { ok: false, attemptId: 'failed', code: 'internal', error: buildFailureMessage('internal') };
@@ -192,7 +123,7 @@ describe('build reporting HTTP contract', () => {
     const triggers: BuildTrigger[] = [];
     const outcome = { ok: false, attemptId: 'failed', code: 'internal' as const,
       error: buildFailureMessage('internal'), cause: new Error(diagnostics), stderr: diagnostics };
-    const f = await fixture({ builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
+    const f = await buildRoutesFixture(cleanup, { builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
       build: async (trigger) => { triggers.push(trigger); return outcome; } } });
     const report = { ok: false, attemptId: 'failed', code: 'internal', error: buildFailureMessage('internal') };
     const publish = await f.publish();
@@ -235,7 +166,7 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
     const pages = pgPageStore(pool);
     const read = vi.spyOn(pages, 'get').mockRejectedValue(new Error('post-commit enrichment unavailable'));
     let later: StoredPagePair | undefined;
-    const f = await fixture({ pages, builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
+    const f = await buildRoutesFixture(cleanup, { pages, builder: { ...idleBuildState, hasRelease: () => false, quiesce: async () => {},
       build: async () => {
         later = await pages.save({ key: 'about', de: { locale: 'de', title: 'Later writer', bodyMarkdown: 'Later', images: {} } });
         return { ok: false, attemptId: 'failed', code: 'internal', error: buildFailureMessage('internal') };

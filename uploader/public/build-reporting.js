@@ -14,25 +14,23 @@ window.BuildReporting = (function () {
     const stamp = typeof value === 'string' ? (value ? Number(value.split('-')[0]) : NaN) : Date.parse(value?.stampedAt);
     return Number.isFinite(stamp) ? AdminFormat.dateTime(stamp) : '';
   }
-  function live(value) {
+  function live(value, promoted) {
     if (value === null) return text('noLive');
     const at = value ? builtAt(value) : '';
-    return at ? text('live', { stampedAt: at }) : text('liveUnavailable');
+    if (!at) return text('liveUnavailable');
+    return text(promoted && value !== promoted ? 'differentRelease' : 'live', { stampedAt: at });
   }
   function describeOutcome(action, body = {}, values = {}) {
     const build = action === 'rebuild' ? body : body.build;
     const prefix = action === 'rebuild' ? '' : text(action === 'delete' && !build ? 'deleteDraft' : action, values);
     if (!build) return [prefix, text('noBuild')].filter(Boolean).join(' ');
-    if (typeof build.ok !== 'boolean') return [prefix, text('unknown')].filter(Boolean).join(' ');
+    if (typeof build.ok !== 'boolean') return [prefix, text('buildUnknown')].filter(Boolean).join(' ');
     if (!build.ok) {
       return [prefix, text(action === 'rebuild' ? 'failedRebuild' : 'failedChange', { error: failure(build.code) }), live(build.liveRelease)].filter(Boolean).join(' ');
     }
-    // The usual case: the version just built is the one the live site serves.
-    const at = builtAt(build.release);
-    const serving = at && build.liveRelease === build.release
-      ? text(action === 'unpublish' || action === 'delete' ? 'liveWithout' : 'liveThis', { builtAt: at })
-      : text('built') + ' ' + live(build.liveRelease);
-    return [prefix, serving].filter(Boolean).join(' ');
+    // Coalesced actions share a release, not an item revision. Only the
+    // separate publication projection can say which stories readers see.
+    return [prefix, text('built'), live(build.liveRelease, build.release)].filter(Boolean).join(' ');
   }
   function recovery(root, code) {
     const link = document.createElement('a');

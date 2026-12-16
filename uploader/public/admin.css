@@ -1051,7 +1051,8 @@ button:disabled { opacity: 0.5; box-shadow: none; cursor: not-allowed; }
 .posts-page .posts-results:empty { display: none; }
 .posts-page #loadMsg { overflow-wrap: anywhere; }
 
-.posts-page #bulkCount { flex: 0 1 auto; overflow-wrap: anywhere; }
+.posts-page #bulkCount { flex: 0 1 auto; overflow-wrap: anywhere; white-space: pre-line; font-variant-numeric: tabular-nums; }
+.posts-page #bulkCount.is-over-limit { font-weight: 600; }
 .posts-page .selection-review { flex: none; min-width: 0; }
 .posts-page .selection-review > summary { padding: 0.25rem 0; color: var(--ink); font-weight: 600; cursor: pointer; }
 /* The bar floats at the foot of the workspace, so the list it reviews opens

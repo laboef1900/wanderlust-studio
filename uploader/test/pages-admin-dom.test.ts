@@ -514,6 +514,6 @@ describe('page catalogue DOM', () => {
     const create = contact.querySelector('a')!;
     expect(create.textContent).toBe(ui.en['editor.chrome.pagesCreate']);
     expect(h.dom.document.activeElement).toBe(create);
-    expect(h.dom.document.getElementById('pagesOutcome')!.textContent).toBe('Deleted draft “Contact”. The site was not rebuilt.');
+    expect(h.dom.document.getElementById('pagesOutcome')!.textContent).toBe('Deleted draft “Contact” from the CMS. This action did not trigger a rebuild.');
   });
 });

@@ -512,6 +512,17 @@ Both language pages show the same public geometry, with localized per-run length
 start/end coordinates available without JavaScript or a map. Overview maps remain pin-only.
 
 
+### Publishing a journey
+
+Open **Publish** to review each selected language. Fill in the title, URL slug,
+introduction, hero image and image description. Add at least one story. A draft
+story counts, but a language page only appears in a build that includes a published
+member in that language. Publishing the first such story can make the journey appear.
+
+Canceling a URL change stops Publish and keeps your edits in the form. If the draft
+was saved but publication was refused, correct the problem in the same journey and
+try **Publish** again. If the outcome is unknown, check the saved version before retrying.
+
 ### Finding posts, and acting on several at once
 
 The Posts list shows a hero thumbnail per post plus its country and trip date, and has a
@@ -534,8 +545,12 @@ the bar reports how many selected posts are outside the current view. **Review s
 lists every selected title; **Clear selection** deselects the entire set. Bulk confirmations
 name the affected stories. Important details:
 
-- **The whole batch triggers one rebuild**, at the end — not one per post. Bulk publish also
-  writes each post's MDX backup, exactly like publishing one at a time.
+- **Select up to 100 stories per action**, including those outside the current view.
+  If you select more, uncheck some stories or clear the selection and start again.
+  Studio never drops selected stories or splits a request into smaller batches.
+- **One rebuild follows the batch** if any action changed published content. Deleting
+  only drafts or failing every action needs no rebuild. Bulk publish also writes each
+  post's MDX backup, exactly like publishing one at a time.
 - **Failures are reported per post, and the rest of the batch still runs.** A post that fails
   validation (or a half-created pair with only one locale row) is listed by name in the status
   box with its reason; everything else goes through. Failed stories remain selected for retry;
@@ -985,6 +1000,11 @@ exports, preserve pages and navigation.
 The **Publish** button in the editor triggers a rebuild automatically and waits for it to finish
 before confirming — you don't need to run anything manually under normal authoring conditions.
 This section explains what happens under the hood and how to trigger a rebuild manually if needed.
+
+A successful build confirms that a version of the **site** was published. It may
+include other changes made while the rebuild was queued. Check the story's publication
+status or visit the public URL to verify what readers can see. The Journeys list
+describes which languages qualify for a page, not which pages are currently served.
 
 If the response says a change was saved/published/deleted in the CMS but the rebuild failed,
 that mutation is already committed. Editor and About retain its acknowledged save token;

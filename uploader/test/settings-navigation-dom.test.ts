@@ -182,8 +182,8 @@ describe('owner-usable navigation settings', () => {
     h.el('navigationRebuild').click(); await settle();
     expect(h.requests.filter((request) => request.method === 'PUT')).toHaveLength(1);
     expect(h.requests.filter((request) => request.url === '/rebuild')).toHaveLength(1);
-    // The saved navigation is live after the retried rebuild; the date is the viewer's.
-    expect(h.el('navigationStatus').textContent).toContain(ui.en['admin.build.liveThis'].replace(/ \(built \{builtAt\}\)\.$/, ''));
+    expect(h.el('navigationStatus').textContent).toContain(ui.en['admin.build.built']);
+    expect(h.el('navigationStatus').textContent).toContain('The live site is serving the version built');
     h.edit('nav-header-0-label-de', 'Next'); await h.submit();
     expect(JSON.parse(h.requests.filter((request) => request.method === 'PUT')[1]!.body!).updatedAt).toBe('2026-01-03T00:00:00.000Z');
     // Every build-triggering mutation suspends the shared publication refresh (#317), like identity/language.
