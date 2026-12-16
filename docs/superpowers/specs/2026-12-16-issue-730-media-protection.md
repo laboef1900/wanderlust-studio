@@ -1,4 +1,4 @@
-# Protect in-use photos (#730) — design r1
+# Protect in-use photos (#730) — design r2
 
 High risk: irreversible media removal, build/promotion and private release state. Applies to
 `laboef1900/wanderlust-studio` #730, #700, #702 and #703 on `dev` (`b51fd8e`).
@@ -141,3 +141,37 @@ Controls: separate strong reviewer of the exact revision, renewed approval for m
 failure and recovery tests, independent full-diff review, protected CI and unmerged PR. Expires
 at final handoff or abandonment. No other waiver: human approval of the change before merge
 remains required (CLAUDE.md Git Workflow, Definition of Done, #700).
+
+## r1 review dispositions — normative for r2
+
+The independent high-effort GPT-6.3 Astra review of `ed9db599f4` required changes. Both
+findings apply even before a site's first promotion. The following extend the assignments above.
+
+1. **Direct body aliases (A, integrated by C).** Plain text matching alone misses e.g.
+   `![photo](photo-640.webp)` at `/en/story/`. Carry each working/snapshot slug in both
+   `posts.ts` usage producers; the snapshot supplies its own slug. Use the current language
+   configuration, `publicPath` and `bodyImageKey` as in #334. Resolve About at its fixed route,
+   general pages at their localized slug, a retained secondary at its prefixed path (include it
+   for path computation only), a slugless draft at the locale root until a slug is assigned.
+   Read sanitized image sources including raw `picture`/`srcset` from the existing Markdown
+   renderer for candidate bodies after registered retargeting. Skip bodies without a possible
+   Markdown image or HTML tag (`!` or `<`); key a bounded source cache by the exact retargeted
+   body or its digest, not by the story ID or published version. Resolve cached sources afresh
+   against each route/base. Never cache failures. No per-item rendering loop. Merge the resulting
+   protected keys with existing saved-reference matches before both single and batch decisions.
+   A owns this preparation including the post-store projection, related helpers and fixture
+   tests. C passes language and base, and fails closed on preparation errors. Test root-relative,
+   protocol-relative, path-relative, escaped/entity, percent-encoded, query, fragment and
+   `srcset` references, foreign negatives, draft edits and snapshot-only use before promotion.
+2. **Fresh saved portraits (C).** The synchronous identity cache can lag a committed save if
+   commit acknowledgement is lost. For usage, add a dedicated authoritative portrait read to
+   `site-identity.ts`: read the singleton from Postgres, validate with `identityFromRow`, return
+   its full portrait map only; mirror in memory. Don't mutate or depend on the settings cache.
+   Require the store for deletion (supply in deleting fixtures). Missing/invalid/unreadable
+   evidence must never become permission: keep known refs, indicate unavailable usage on reads
+   and refuse deletion. Exercise stale-cache versus newer committed data, failed reads and
+   recovery across list/detail/delete, including a PostgreSQL regression. C owns this store
+   change and its tests in addition to the routes.
+3. **Page wording (U).** Label page references as saved page content, not published snapshots:
+   the historic flags on a page do not establish publication. Unknown usage can include an
+   unavailable saved-source read; do not promise that a rebuild alone remedies every failure.
