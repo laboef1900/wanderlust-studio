@@ -95,7 +95,7 @@
            showing or hiding the bar never moves the rows (#566). -->
       <div id="bulkBarSlot" class="bulk-bar-slot">
         <div class="bulk-bar" id="bulkBar" role="region" aria-label="Bulk actions" hidden inert>
-          <span id="bulkCount" aria-live="polite"></span>
+          <span id="bulkCount" aria-live="polite" aria-atomic="true"></span>
           <details id="selectionReview" class="selection-review">
             <summary id="selectionReviewSummary">Review selection</summary>
             <ul id="selectionList" tabindex="0" aria-label="Selected stories"></ul>
@@ -251,11 +251,6 @@
         $('fSearch').focus();
       }
 
-      // Unpublish and Delete rebuild the site at once (the server promotes the
-      // new release before it answers), so the confirmations say so rather
-      // than deferring the change to "the next build".
-      const REBUILDS_NOW = ' removed from the live site now (the site rebuilds; this can take several minutes)';
-
       // Every action below disables its trigger while the request is in flight
       // and re-enables it in `finally`: a dropped connection used to reject the
       // await, leaving "Deleting…" on screen and the buttons dead until reload.
@@ -264,7 +259,7 @@
         const title = p.title || '(untitled)';
         const ok = await AdminConfirm.ask({
           title: 'Unpublish this story?',
-          body: '“' + title + '”' + slugSuffix(p) + ' is' + REBUILDS_NOW + ' and returns to your drafts.',
+          body: BuildReporting.text('confirmUnpublish', { title, suffix: slugSuffix(p) }) + ' ' + BuildReporting.text('confirmRebuild'),
           confirmLabel: 'Unpublish',
           danger: true,
         });
@@ -301,12 +296,11 @@
       async function deletePost(p, btn) {
         if (listStale || listMutating) return;
         const title = p.title || '(untitled)';
-        // One sentence says what goes, and — for a published story — that the
-        // live site changes now.
-        const scope = p.status === 'published' ? ' is deleted and' + REBUILDS_NOW + '.' : ' is deleted.';
+        const scope = BuildReporting.text('confirmDelete', { title, suffix: slugSuffix(p) });
         const ok = await AdminConfirm.ask({
           title: 'Delete this story?',
-          body: '“' + title + '”' + slugSuffix(p) + scope + '\n\n' + GpxCopy.en.deleteScope + '\n\nThis cannot be undone.',
+          body: scope + (p.status === 'published' ? ' ' + BuildReporting.text('confirmRebuild') : '') +
+            '\n\n' + GpxCopy.en.deleteScope + '\n\nThis cannot be undone.',
           confirmLabel: 'Delete',
           danger: true,
         });
@@ -341,6 +335,9 @@
 
       // ---- bulk actions -------------------------------------------------
 
+      // Mirrors server-context.ts MAX_BULK_KEYS; the toolbar contract exercises both boundaries.
+      const MAX_BULK_KEYS = 100;
+
       function postTitle(key) {
         const post = allPosts.find((p) => p.translationKey === key);
         return post && post.title ? post.title : '(untitled)';
@@ -357,6 +354,10 @@
         if (isAdmin) $('bulkBarSlot').classList.toggle('is-reserved', true);
         const selecting = isAdmin && selected.size > 0;
         $('postsTable').classList.toggle('is-selecting', selecting);
+        const overLimit = selected.size > MAX_BULK_KEYS;
+        const unavailable = listStale || listMutating || overLimit ||
+          allPosts.some((post) => selected.has(post.translationKey) && post.publication?.availability !== 'available');
+        for (const id of Object.values(BULK_TRIGGERS)) $(id).disabled = unavailable;
         if (!selecting) {
           bar.hidden = true;
           bar.inert = true;
@@ -367,8 +368,11 @@
         const outsideView = [...selected].filter((key) => !visibleKeys.has(key)).length;
         bar.hidden = false;
         bar.inert = false;
-        $('bulkCount').textContent = selected.size + ' selected · ' +
-          outsideView + ' outside current view';
+        const count = $('bulkCount');
+        const summary = BuildReporting.text('bulkCount', { n: selected.size, hidden: outsideView, limit: MAX_BULK_KEYS }) +
+          (overLimit ? '\n' + BuildReporting.text('bulkReduce') : '');
+        count.classList.toggle('is-over-limit', overLimit);
+        if (count.textContent !== summary) count.textContent = summary;
         const list = $('selectionList');
         list.innerHTML = '';
         for (const key of selected) {
@@ -396,13 +400,13 @@
       async function confirmBulk(action, keys) {
         const selectedStories = keys.map((key) => '"' + postTitle(key) + '"').join('\n• ');
         const storyList = '\n\nSelected stories:\n• ' + selectedStories;
-        const live = keys.filter((key) => {
+        const published = keys.filter((key) => {
           const post = allPosts.find((p) => p.translationKey === key);
           return post && post.publication?.availability === 'available' && post.publication.status === 'published';
         }).length;
         if (action === 'delete') {
-          const warning = live > 0
-            ? '\n\n' + (live === 1 ? '1 selected story is published and is' : live + ' selected stories are published and are') + REBUILDS_NOW + '.'
+          const warning = published > 0
+            ? '\n\n' + PublicationState.text('selection', { n: published }) + ' ' + BuildReporting.text('confirmRebuild')
             : '';
           return AdminConfirm.ask({
             title: 'Delete ' + AdminFormat.count(keys.length, 'selected story', 'selected stories') + '?',
@@ -413,7 +417,7 @@
           });
         }
         const verb = action === 'publish' ? 'Publish' : 'Unpublish';
-        const liveNote = PublicationState.text('selection', { n: live });
+        const liveNote = PublicationState.text('selection', { n: published });
         return AdminConfirm.ask({
           title: verb + ' ' + AdminFormat.count(keys.length, 'selected story', 'selected stories') + '?',
           body: liveNote + storyList,
@@ -460,16 +464,14 @@
         // Snapshot before the async confirmation: filter or checkbox changes
         // while the dialog is open must never alter the confirmed request.
         const keys = Object.freeze([...selected]);
+        if (keys.length === 0 || keys.length > MAX_BULK_KEYS) return;
         const baseLanguageUpdatedAt = SiteLanguage.config().updatedAt;
-        if (keys.length === 0) return;
         const restoreFocus = AdminFocus.hold($(BULK_TRIGGERS[action]));
         if (!(await confirmBulk(action, keys))) return;
         const around = rowsAround(keys);
         listMutating = true;
         publicationRefresh.beginAction();
         render();
-        const buttons = [$('bulkPublish'), $('bulkUnpublish'), $('bulkDelete')];
-        buttons.forEach((b) => { b.disabled = true; });
         $('out').textContent = BULK_PROGRESS[action] + ' ' + AdminFormat.count(keys.length, 'story', 'stories') + '…';
         try {
           const res = await fetch('/posts/bulk', {
@@ -861,8 +863,6 @@
         syncStatusViews();
         $('newPost').href = editorHref();
         if (updateUrl) syncFilterUrl();
-        const selectionUnavailable = allPosts.some((post) => selected.has(post.translationKey) && post.publication?.availability !== 'available');
-        for (const id of ['bulkPublish', 'bulkUnpublish', 'bulkDelete']) $(id).disabled = listStale || listMutating || selectionUnavailable;
         $('selectAll').disabled = listStale || listMutating;
         for (const menu of filterMenus) menu.sync();
       }
