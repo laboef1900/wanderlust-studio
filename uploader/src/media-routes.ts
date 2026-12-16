@@ -17,7 +17,7 @@ import { MAX_BULK_KEYS, type ServerContext } from './server-context.js';
 
 function protectionReason(usedIn: UsageRef[]): string {
   if (usedIn.some(ref => ref.kind === 'portrait')) {
-    return 'image is a saved About portrait — replace or clear it in Settings first';
+    return 'image is a saved About portrait — replace or remove it in the About editor, then select “Save portrait”';
   }
   if (usedIn.some(ref => ref.published && !ref.working)) {
     return 'image is still part of a published version — republish or unpublish that content first';

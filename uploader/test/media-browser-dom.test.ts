@@ -2208,9 +2208,16 @@ describe('Media publication impact and bounded refresh', () => {
       'Story: A (Working copy, published snapshot)', 'Journey: B (published snapshot)', 'Live site',
     ]);
     expect(page.el('grid').textContent).toContain('Saved About portrait (EN)');
-    expect(page.el('dUsage').textContent).toMatch(/Settings.*Republish.*rebuild/);
+    expect(page.el('dUsage').textContent).toMatch(/About editor.*Save portrait.*Republish.*rebuild/);
     expect(page.el('dDelete').disabled).toBe(true);
     expect(page.el('dDelete').attrs['aria-describedby']).toBe('dUsage');
+  });
+
+  it('directs an admin to the separate portrait save in the German About editor', async () => {
+    const page = loadPage({ locale: 'de', mobile: true });
+    await open(page, { ...item('a'), usedIn: [{ kind: 'portrait', key: 'de' }] });
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dUsage').textContent).toMatch(/Editor für „Über mich“.*Porträt speichern/);
   });
 
   it('keeps known references on incomplete reads without offering admin actions to authors', async () => {
@@ -2218,7 +2225,7 @@ describe('Media publication impact and bounded refresh', () => {
     await open(page, { ...item('a'), usageUnavailable: true, usedIn: [{ kind: 'portrait', key: 'en' }] });
     expect(page.el('grid').textContent).toContain('Verwendung unvollständig');
     expect(page.el('dUsage').textContent).toContain('Über-mich-Porträt (EN)');
-    expect(page.el('dUsage').textContent).not.toContain('Einstellungen');
+    expect(page.el('dUsage').textContent).not.toContain('Porträt speichern');
     expect(page.el('detail').find('dDelete')).toBeNull();
   });
 

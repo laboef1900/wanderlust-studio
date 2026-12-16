@@ -1727,7 +1727,7 @@ describe('media library', () => {
         await save({ de: first, en: first });
         const snapshot = identityStore.get();
         const cache = vi.spyOn(identityStore, 'get').mockReturnValue(stale);
-        expect(await refuse(b, cookie, x.key, [portrait('de'), portrait('en')])).toMatch(/About portrait/);
+        expect(await refuse(b, cookie, x.key, [portrait('de'), portrait('en')])).toMatch(/About editor.*Save portrait/);
         cache.mockRestore();
         expect(identityStore.get()).toEqual(snapshot);
         const build = await builder.build('rebuild');
