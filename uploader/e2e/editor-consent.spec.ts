@@ -167,6 +167,41 @@ test('a slow page decision preserves the local copy; replacing edits with a revi
   check(put, put);
 });
 
+test('a profile conflict cannot dismiss an unseen About draft while the manuscript loads', async ({ page, context }) => {
+  const path = '/admin/about.html';
+  const check = await openEditor(page, path, '/settings/identity');
+  await expect(page.locator('#saveBtn')).toBeEnabled();
+  await title(page).fill('Unpublished biography');
+  await expect.poll(() => records(page, 'page:about')).toMatchObject([{ title: 'Unpublished biography' }]);
+  const original = await records(page, 'page:about');
+
+  const review = await context.newPage();
+  const gear = review.locator('#deGear');
+  const reload = review.getByRole('dialog', { name: 'Load saved equipment' });
+  await whileHeld(review, '**/pages/about', async () => { await review.goto(studio.base + path); }, async () => {
+    await gear.fill('Keep this lens');
+    await page.locator('#deGear').fill('New camera');
+    await page.locator('#deGearSave').click();
+    await expect(page.locator('#deGearStatus')).toContainText('Equipment saved.');
+    await review.locator('#deGearSave').click();
+    await expect(review.locator('#deGearReload')).toBeFocused();
+    await review.keyboard.press('Enter');
+    await expect(reload).toBeVisible();
+  });
+  await expect(review.locator('#saveBtn')).toBeEnabled();
+  await expect(reload).toBeVisible();
+  await review.keyboard.press('Escape');
+  const retry = review.getByRole('button', { name: 'Review local draft' });
+  await expect(retry).toBeVisible();
+  expect(await records(review, 'page:about')).toEqual(original);
+  await retry.press('Enter');
+  await review.getByRole('button', { name: 'Restore', exact: true }).press('Enter');
+  await expect(title(review)).toHaveValue('Unpublished biography');
+  await expect(gear).toHaveValue('Keep this lens');
+  await expect(review.locator('#actionStatus')).toContainText('Your local draft is back');
+  check();
+});
+
 test('navigation saved in another tab invalidates Delete until the new link is reviewed', async ({ page, context }) => {
   const check = await openEditor(page, '/admin/about.html?key=privacy', '/pages/privacy'), del = 'DELETE /pages/privacy';
   await expect(title(page)).toHaveValue('Privacy notice');
