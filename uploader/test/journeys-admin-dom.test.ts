@@ -13,7 +13,7 @@ import { editorDocument, EditorEvent, type EditorElement } from './editor-dom-ha
 import { ui } from '../../site/src/i18n/ui.js';
 const stamp = '2026-10-29T00:00:00.000Z';
 const savedStamp = '2026-10-29T00:01:00.000Z';
-const id = '11111111-2222-4333-8444-555555555555';
+const id = 'abcdef12-2222-4333-8444-555555555555';
 const copy = Object.fromEntries(Object.entries(ui).map(([locale, values]) => [locale, Object.fromEntries(Object.entries(values).filter(([key]) => key.startsWith('editor.chrome.')).map(([key, value]) => [key.slice(14), value]))]));
 const owner = '11111111-1111-4111-8111-111111111111';
 const otherOwner = '22222222-2222-4222-8222-222222222222';
@@ -57,11 +57,31 @@ async function storedEditorFixture() {
 }
 async function editor(options: { admin?: boolean; published?: boolean; single?: boolean; fresh?: boolean;
   lang?: 'en' | 'de'; realConfirm?: boolean;
+  primary?: 'de' | 'en'; includeSecondary?: boolean; intro?: string; alt?: string;
   storage?: Map<string, string>; userId?: string; updatedAt?: string; journeyId?: string;
   fetch?: (url: string, init: RequestInit) => Promise<{ status: number; ok: boolean; json: () => Promise<unknown> }> } = {}) {
   const dom = editorDocument(readFileSync('public/journey-editor.html', 'utf8'));
+  // The shared harness stores literal strings. Model the browser's value
+  // sanitization on assignment, which does not fire input or change events.
+  const create = dom.document.createElement;
+  dom.document.createElement = tag => {
+    const node = create(tag);
+    if (tag === 'input' || tag === 'textarea') {
+      let value = '';
+      Object.defineProperty(node, 'value', {
+        get: () => value,
+        set: (next: unknown) => { value = tag === 'textarea' ? String(next).replace(/\r\n?/g, '\n') : String(next).replace(/[\r\n]/g, ''); },
+      });
+    }
+    return node;
+  };
   const el = (id: string) => { const node = dom.document.getElementById(id); if (!node) throw new Error(id); return node; };
-  const locale = (name: string) => ({ slug: name + '-journey', title: name + ' journey', intro: name + ' intro', heroImage: { src: 'https://images.test/hero', width: 640, height: 480, alt: name + ' alt', format: 'jpeg', focus: { x: 12, y: 83 } }, omitted: name === 'en' && !!options.single, publishedAt: options.published && name === 'de' ? stamp : null });
+  const primary = options.primary ?? 'de';
+  const locale = (name: string) => ({
+    slug: name + '-journey', title: name + ' journey', intro: options.intro ?? name + ' intro',
+    heroImage: { src: 'https://images.test/hero', width: 640, height: 480, alt: options.alt ?? name + ' alt', format: 'jpeg', focus: { x: 12, y: 83 } },
+    omitted: name !== primary && !!options.single && !options.includeSecondary, publishedAt: options.published && name === primary ? stamp : null,
+  });
   const row = { id, status: options.published ? 'published' : 'draft', updatedAt: options.updatedAt ?? stamp, de: locale('de'), en: locale('en'), members: ['a', 'b', 'c'], hasUnpublishedChanges: false };
   const requests: { url: string; init: RequestInit }[] = [], questions: { title: string; body: string; danger?: boolean }[] = [];
   let failure: { status: number; body: object; publishOnly: boolean } | null = null, confirmed = true;
@@ -88,7 +108,7 @@ async function editor(options: { admin?: boolean; published?: boolean; single?: 
         if (!failure.status) throw new Error('PRIVATE transport detail');
         return response(failure.body, failure.status);
       }
-      if (url === '/language') return response({ primary: 'de', locales: options.single ? ['de'] : ['de', 'en'], updatedAt: stamp, lockedAt: null });
+      if (url === '/language') return response({ primary, locales: options.single ? [primary] : ['de', 'en'], updatedAt: stamp, lockedAt: null });
       if (url === '/posts') return response(['a', 'b', 'c', 'd'].map((key, index) => ({ translationKey: key, title: index === 1 ? '<img src=x onerror=alert(1)>' : 'Story ' + key, status: index === 1 ? 'draft' : 'published' })));
       if (init.method === 'PUT' || init.method === 'POST' && url === '/journey-admin') {
         const payload = JSON.parse(String(init.body));
@@ -213,6 +233,123 @@ describe('journey review, save and publication', () => {
     const locked = h.review();
     expect(locked.map(box => [box.checked, box.disabled])).toEqual([[true, true], [true, true]]);
     for (const box of locked) { select(box, false); expect(box.checked).toBe(true); }
+  });
+
+  it.each(['de', 'en'] as const)('blocks an unseen translation after unpublish in a stale %s-only tab', async primary => {
+    const hidden = primary === 'de' ? 'en' : 'de';
+    const h = await editor({ primary, lang: primary, single: true, published: true });
+    // A second tab enabled the other language and included it in the draft.
+    h.row[hidden].omitted = false;
+    h.row[hidden].intro = 'Other tab’s translation';
+    h.el('journeyUnpublish').click(); await settle();
+    expect(h.el('journeyUnpublish').hidden).toBe(true);
+    expect(h.dom.document.getElementById(`journey-${hidden}-intro`)).toBeNull();
+    h.el('journeyPublish').click();
+    expect(h.el('publishDialog').open).toBe(false);
+    const error = h.el('journeyError');
+    expect(h.dom.document.activeElement).toBe(error);
+    expect(error.textContent).toContain(hidden.toUpperCase());
+    expect(error.textContent).toMatch(primary === 'de' ? /Lade .* neu .*prüfe alle Sprachen/ : /reload .*review all languages/);
+    h.edit(`journey-${primary}-intro`, 'Local edits');
+    await h.submit(); h.hide();
+    expect(error.hidden).toBe(false);
+    expect(h.writes().map(w => w.url)).toEqual(['/journey-admin/' + id + '/unpublish']);
+    expect(JSON.parse([...h.storage.values()][0]!).payload).toMatchObject({
+      baseUpdatedAt: savedStamp, [primary]: { intro: 'Local edits' }, [hidden]: { omitted: false, intro: 'Other tab’s translation' },
+    });
+  });
+
+  it('refuses an unseen language on initial load but allows an explicitly primary-only draft', async () => {
+    const stale = await editor({ single: true, includeSecondary: true });
+    await stale.submit();
+    expect(stale.el('journeyError').textContent).toContain('reload');
+    stale.el('journeyPublish').click();
+    expect(stale.el('publishDialog').open).toBe(false);
+    expect(stale.writes()).toEqual([]);
+    const current = await editor({ single: true });
+    expect(current.review()).toEqual([]);
+    current.el('publishDialogConfirm').click(); await settle();
+    expect(current.writes()).toEqual([{ url: '/journey-admin/' + id + '/publish', method: 'POST', body: { baseUpdatedAt: stamp } }]);
+  });
+
+  it.each(['saved', 'restored'])('preserves recovery when only the %s copy includes a hidden language', async included => {
+    const first = await editor({ single: included === 'saved' });
+    first.edit('journey-de-title', 'Local title');
+    if (included === 'restored') first.edit('journey-en-intro', 'Local translation');
+    first.hide();
+    const [key, raw] = [...first.storage.entries()][0]!;
+    const h = await editor({ storage: first.storage, single: true, includeSecondary: included === 'saved' });
+    expect(h.el('journey-de-title').value).toBe('Local title');
+    await h.submit();
+    expect(h.el('journeyError').textContent).toContain('reload');
+    h.el('journeyPublish').click(); h.hide();
+    expect(h.el('publishDialog').open).toBe(false);
+    expect(h.writes()).toEqual([]);
+    expect(h.el('journeyStatus').textContent).toBe(ui.en['editor.chrome.journeyDirty']);
+    expect(h.storage.get(key)).toBe(raw);
+    expect(JSON.parse([...h.storage.values()].at(-1)!).payload).toEqual(JSON.parse(raw).payload);
+  });
+
+  const multiline = { intro: 'First\r\nSecond\rThird', alt: 'Lake\r\nand\nsky' };
+  it('publishes clean stored text with the loaded revision alone despite normalized browser values', async () => {
+    const h = await editor(multiline);
+    expect(h.el('journey-de-intro').value).toBe('First\nSecond\nThird');
+    expect(h.el('journey-de-alt').value).toBe('Lakeandsky');
+    h.review(); h.el('publishDialogConfirm').click(); await settle();
+    expect(h.writes()).toEqual([{ url: '/journey-admin/' + id + '/publish', method: 'POST', body: { baseUpdatedAt: stamp } }]);
+    expect(h.el('journeyError').hidden).toBe(true);
+  });
+
+  it.each(['title', 'coverage'])('keeps both locales’ raw text through a %s-only edit', async change => {
+    const h = await editor(multiline);
+    if (change === 'title') h.edit('journey-de-title', 'New title');
+    const boxes = h.review();
+    if (change === 'coverage') select(boxes[1]!, false);
+    h.el('publishDialogConfirm').click(); await settle();
+    const raw = { intro: multiline.intro, heroImage: { alt: multiline.alt } };
+    expect(h.writes()).toMatchObject([
+      { method: 'PUT', body: { de: { ...raw, title: change === 'title' ? 'New title' : 'de journey' }, en: { ...raw, omitted: change === 'coverage' } } },
+      { method: 'POST', body: { baseUpdatedAt: savedStamp } },
+    ]);
+  });
+
+  it('captures actual text edits and resets the description baseline when replacing a photo', async () => {
+    const h = await editor(multiline);
+    h.edit('journey-de-intro', 'Edited\nintroduction');
+    h.edit('journey-de-alt', 'Old photo edit');
+    h.el('journeyLocales').querySelector('button')!.click();
+    h.pick({ src: 'https://images.test/chosen', width: 640, height: 480, alt: { de: 'Picked\r\nphoto' } });
+    h.edit('journey-en-alt', 'Edited description');
+    h.hide();
+    const expected = {
+      de: { intro: 'Edited\nintroduction', heroImage: { alt: 'Picked\r\nphoto' } },
+      en: { intro: multiline.intro, heroImage: { alt: 'Edited description' } },
+    };
+    expect(JSON.parse([...h.storage.values()][0]!).payload).toMatchObject(expected);
+    await h.submit();
+    expect(h.writes()[0]!.body).toMatchObject(expected);
+    h.edit('journey-de-alt', 'Edited picked photo');
+    await h.submit();
+    expect(h.writes()[1]!.body.de.heroImage.alt).toBe('Edited picked photo');
+  });
+
+  it('accepts uppercase journey links through recovery, save and publish without accepting another ID', async () => {
+    const journeyId = id.toUpperCase();
+    const first = await editor({ journeyId });
+    first.edit('journey-de-title', 'Recovered title'); first.hide();
+    const h = await editor({ journeyId, storage: first.storage });
+    h.review(); h.el('publishDialogConfirm').click(); await settle();
+    expect(h.writes()).toMatchObject([
+      { method: 'PUT', body: { de: { title: 'Recovered title' }, baseUpdatedAt: stamp } },
+      { method: 'POST', url: '/journey-admin/' + id + '/publish', body: { baseUpdatedAt: savedStamp } },
+    ]);
+    expect(h.el('journeyError').hidden).toBe(true);
+    expect(h.storage.size).toBe(0);
+    const mismatch = await editor({ journeyId: otherOwner });
+    await mismatch.submit();
+    mismatch.review(); mismatch.el('publishDialogConfirm').click(); await settle();
+    expect(mismatch.writes()).toEqual([]);
+    expect(mismatch.el('journeyError').textContent).toBe(ui.en['editor.chrome.journeyRecoveryBaseMissing']);
   });
 
   it('blocks a title alone, names all gaps including the hero description and jumps to the picker', async () => {

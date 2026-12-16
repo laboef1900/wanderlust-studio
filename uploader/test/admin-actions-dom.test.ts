@@ -2315,16 +2315,19 @@ describe('posts.html row actions', () => {
     expect(draftDelete.attrs['aria-label']).toBe('Delete Draft story');
   });
 
-  it('says story, not trip, and what Unpublish does now when asking before it acts', async () => {
+  it.each(['en', 'de'])('explains both CMS changes without promising an immediate rebuild (%s)', async lang => {
     const questions: { title: string; body: string }[] = [];
     const { ctx } = loadPosts({ AdminConfirm: { ask: async (question: { title: string; body: string }) => { questions.push(question); return false; } } });
+    vm.runInContext(`document.documentElement.lang = ${JSON.stringify(lang)}`, ctx);
     await (vm.runInContext('unpublishPost', ctx) as (p: unknown, b: Element) => Promise<void>)(post, element());
     await (vm.runInContext('deletePost', ctx) as (p: unknown, b: Element) => Promise<void>)(post, element());
     expect(questions.map((q) => q.title)).toEqual(['Unpublish this story?', 'Delete this story?']);
-    expect(questions[0]!.body).toContain('returns to your drafts. A site rebuild starts right away');
-    expect(questions[0]!.body).not.toMatch(/next build|trip/i);
-    expect(questions[1]!.body).toContain('will be deleted from the CMS. A site rebuild starts right away');
-    expect(questions.every((q) => !/\btrip\b|\bpost\b/i.test(q.title + q.body))).toBe(true);
+    expect(questions[0]!.body).toContain(lang === 'de' ? 'wird wieder zum Entwurf.' : 'returns to your drafts.');
+    expect(questions[1]!.body).toContain(lang === 'de' ? 'wird aus dem CMS gelöscht.' : 'will be deleted from the CMS.');
+    for (const { title, body } of questions) {
+      expect(body).toContain(lang === 'de' ? 'fordert einen Neuaufbau der Website an' : 'will request a site rebuild');
+      expect(title + body).not.toMatch(/\btrip\b|\bpost\b|next build|right away|immediately|sofort/i);
+    }
   });
 
   // What a browser does on its own: focus inside the rows is lost when the

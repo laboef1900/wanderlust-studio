@@ -6,18 +6,21 @@
   let saved = null, language, session, stories = [], draft, busy = false, activeLocale = null, tabs = null, storySelect = null;
   const automatic = { de: false, en: false };
   const controls = {};
+  const editedFields = new WeakSet();
   const guard = DraftGuard.createDraftGuard({ resource: id ? 'journey:' + id : 'journey:new',
     collect: () => ({ ...collect(), baseUpdatedAt: saved?.updatedAt }), onChange: () => { if (guard.isDirty()) $('journeyStatus').textContent = text('Dirty'); } });
   function collect() {
     const value = structuredClone(draft);
     for (const locale of language.locales) {
       const c = controls[locale]; if (!c) continue;
-      // The stored field stays `omitted`; the author's checkbox says the opposite: publish in this language.
-      Object.assign(value[locale], { title: c.title.value, slug: c.slug.value, intro: c.intro.value });
+      Object.assign(value[locale], { title: c.title.value, slug: c.slug.value });
+      // Textareas normalize CRLF and text inputs strip line breaks. Reading
+      // either untouched control back would silently rewrite the stored text.
+      if (editedFields.has(c.intro)) value[locale].intro = c.intro.value;
       if (value[locale].heroImage) {
-        value[locale].heroImage.alt = c.alt.value;
+        if (editedFields.has(c.alt)) value[locale].heroImage.alt = c.alt.value;
         // Preserve absent focus exactly until the author changes a focus control.
-        if (c.focusEdited || value[locale].heroImage.focus) value[locale].heroImage.focus = { x: Number(c.x.value), y: Number(c.y.value) };
+        if (editedFields.has(c.x) || editedFields.has(c.y) || value[locale].heroImage.focus) value[locale].heroImage.focus = { x: Number(c.x.value), y: Number(c.y.value) };
       }
     }
     return value;
@@ -96,10 +99,11 @@
       c.heroFields = el('div', undefined, 'journey-hero-fields'); picture.append(c.heroFields);
       c.alt = field(c.heroFields, locale, 'alt', 'Alt'); c.alt.value = value.heroImage?.alt || '';
       const focus = el('div', undefined, 'journey-focus'); c.heroFields.append(focus);
-      for (const axis of ['x', 'y']) { const box = el('div'); focus.append(box); c[axis] = field(box, locale, axis, axis === 'x' ? 'FocusX' : 'FocusY'); c[axis].type = 'number'; c[axis].min = '0'; c[axis].max = '100'; c[axis].step = 'any'; c[axis].value = value.heroImage?.focus?.[axis] ?? 50; c[axis].addEventListener('input', () => { c.focusEdited = true; heroPreview(locale); }); }
+      for (const axis of ['x', 'y']) { const box = el('div'); focus.append(box); c[axis] = field(box, locale, axis, axis === 'x' ? 'FocusX' : 'FocusY'); c[axis].type = 'number'; c[axis].min = '0'; c[axis].max = '100'; c[axis].step = 'any'; c[axis].value = value.heroImage?.focus?.[axis] ?? 50; c[axis].addEventListener('input', () => heroPreview(locale)); }
       choose.addEventListener('click', () => MediaPicker.open({ onUnauthed: () => guard.redirectToLogin(), onPick(item) {
         draft = collect(); draft[locale].heroImage = { src: item.src, width: item.width, height: item.height, alt: item.alt?.[locale] || '', ...(item.format ? { format: item.format } : {}) };
-        c.alt.value = draft[locale].heroImage.alt; c.x.value = c.y.value = 50; c.focusEdited = false; heroPreview(locale); dirty();
+        for (const input of [c.alt, c.x, c.y]) editedFields.delete(input);
+        c.alt.value = draft[locale].heroImage.alt; c.x.value = c.y.value = 50; heroPreview(locale); dirty();
       } }));
       c.remove.addEventListener('click', () => { draft = collect(); draft[locale].heroImage = null; heroPreview(locale); dirty(); choose.focus(); });
       $('journeyLocales').append(section); heroPreview(locale);
@@ -142,9 +146,20 @@
     $('journeyUnpublish').hidden = !session?.isAdmin || saved?.status !== 'published';
     for (const locale of language.locales) { controls[locale].slug.readOnly = !!saved?.[locale].publishedAt; }
   }
+  function requireVisibleLanguages() {
+    // Unpublish can return a newer bilingual draft to a single-language tab.
+    // A restored copy can disagree with that saved coverage in either direction.
+    const hidden = ['de', 'en'].find(locale => !language.locales.includes(locale)
+      && (draft[locale].omitted !== true || (saved && saved[locale].omitted !== true)));
+    if (!hidden) return true;
+    cancelPublishDialog();
+    showError(new Error(text('HiddenLanguage', { code: hidden.toUpperCase() })));
+    return false;
+  }
   // No untitled journeys: the primary language's title is the journey's name everywhere.
   // Checked before the form is disabled for the request, so the field can take focus.
-  function requireTitle() {
+  function canSubmit() {
+    if (busy || !draft || !requireVisibleLanguages()) return false;
     const primary = language.primary, field = controls[primary]?.title;
     if (!field) return true;
     if (canonicalTitle(field.value).trim()) { AdminField.valid(field); return true; }
@@ -177,9 +192,10 @@
           && actual.slug === expected.slug && actual.intro === expected.intro && sameHero(actual.heroImage, expected.heroImage);
       });
   }
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   function validIdentity(row) {
-    return typeof row?.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.id)
-      && (!id || row.id === id) && validRevision(row.updatedAt);
+    return typeof row?.id === 'string' && uuid.test(row.id)
+      && (!id || (uuid.test(id) && row.id.toLowerCase() === id.toLowerCase())) && validRevision(row.updatedAt);
   }
   async function write(path, method, body, stage) {
     try {
@@ -302,7 +318,7 @@
   }
 
   function openPublishDialog() {
-    if (!session?.isAdmin || busy || !draft || !requireTitle()) return;
+    if (!session?.isAdmin || !canSubmit()) return;
     const opening = { rows: [] };
     const choice = language.locales.length > 1;
     opening.rows = language.locales.map((locale) => {
@@ -356,7 +372,7 @@
   });
   publishDialogConfirm.addEventListener('click', () => {
     const opening = publishOpening;
-    if (!opening || !publishDialog.open || !session?.isAdmin || busy) return;
+    if (!opening || !publishDialog.open || !session?.isAdmin || busy || !requireVisibleLanguages()) return;
     const payload = syncPublishDialog(opening);
     if (!payload) return;
     for (const row of opening.rows) {
@@ -435,8 +451,10 @@
       }
     }
   }
-  $('journeyForm').addEventListener('input', () => { dirty(); syncTabStates(); }); $('journeyForm').addEventListener('change', () => { dirty(); syncTabStates(); });
-  $('journeyForm').addEventListener('submit', event => { event.preventDefault(); if (busy || !draft || !requireTitle()) return; void operate(() => save(collect(), guard.snapshot())); });
+  function onEdit(event) { editedFields.add(event.target); dirty(); syncTabStates(); }
+  $('journeyForm').addEventListener('input', onEdit);
+  $('journeyForm').addEventListener('change', onEdit);
+  $('journeyForm').addEventListener('submit', event => { event.preventDefault(); if (!canSubmit()) return; void operate(() => save(collect(), guard.snapshot())); });
   $('journeyPublish').addEventListener('click', () => openPublishDialog());
   for (const action of ['Unpublish', 'Delete']) $('journey' + action).addEventListener('click', () => {
     if (session?.isAdmin && id) void operate(() => lifecycle(action));
