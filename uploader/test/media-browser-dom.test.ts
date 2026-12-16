@@ -1415,6 +1415,59 @@ describe('media-browser pagination', () => {
     await page.flush();
   }
 
+  it.each([
+    { total: 61, remaining: 60, move: false },
+    { total: 61, remaining: 60, move: true },
+    { total: 62, remaining: 61, move: false },
+    { total: 62, remaining: 60, move: false },
+  ])('hands off a focused Next only once it becomes unusable ($total to $remaining, move: $move)', async ({ total, remaining, move }) => {
+    const removing = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined });
+    const photos = Array.from({ length: total }, (_, i) => item('photo-' + i));
+    for (const photo of photos) page.rows.set(photo.key, photo);
+    await page.flush();
+    await answer(page, 1, photos.slice(0, 60), total);
+    tiles(page)[1]!.dispatch('keydown', { key: 'Enter' });
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    const next = page.el('nextPage');
+    next.focus();
+    expect(page.activeElement()).toBe(next);
+    removing.resolve(await reply({ ok: true }));
+    await page.flush();
+    expect(next.disabled).toBe(total === 61);
+    expect(page.activeElement()).toBe(total === 61 ? tiles(page)[1] : next);
+    if (move) tiles(page)[1]!.dispatch('keydown', { key: 'ArrowRight' });
+    const stale = page.listRequests.shift()!;
+    const winner = await uploadRefresh(page, 'later');
+    winner.resolve({ items: photos.slice(2, 62).concat(photos[0]!).slice(0, 60), total: remaining });
+    await page.flush();
+    stale.resolve({ items: photos.slice(0, 60), total });
+    await page.flush();
+    expect(next.disabled).toBe(remaining <= 60);
+    if (remaining > 60) expect(page.activeElement()).toBe(next);
+    else {
+      expect(page.activeElement()?.dataset.key).toBe(move ? 'photo-3' : 'photo-2');
+      expect(page.activeElement()?.tabIndex).toBe(0);
+    }
+    expect(keys(page)).not.toContain('photo-1');
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each([61, 121])('keeps a focused Previous on the corrected page only if usable (%i photos)', async total => {
+    const page = await lastPage(total);
+    const previous = page.el('prevPage');
+    previous.focus();
+    await deleteFirst(page);
+    expect(page.activeElement()).toBe(previous);
+    const last = Math.ceil(total / 60);
+    await answer(page, last, [], total - 1);
+    await answer(page, last - 1, [...page.rows.values()].slice(-60), total - 1);
+    expect(page.activeElement()).toBe(total === 61 ? tiles(page)[0] : previous);
+  });
+
   it('retires the last tile immediately and focuses the corrected page when it arrives', async () => {
     const page = await lastPage(61);
     expect(keys(page)).toEqual(['photo-60']);
@@ -3907,6 +3960,7 @@ describe('Media publication impact and bounded refresh', () => {
     await page.flush();
     expect(page.activeElement()).toBe(title);
     expect(title.value).toBe('B in progress');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaDeleteRefused']);
     expect(page.el('dDelete').disabled).toBe(false);
     expect(page.el('dUsage').hidden).toBe(true);
     expect(tiles(page)[0]!.textContent).not.toContain('Live site');
@@ -3915,6 +3969,7 @@ describe('Media publication impact and bounded refresh', () => {
     await page.flush();
     expect(page.el('dDelete').disabled).toBe(true);
     expect(page.el('dUsage').textContent).toContain('Live site');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaDeleteRefused']);
     await relist(page, [item('a'), item('b')]);
     expect(page.el('dDelete').disabled).toBe(false);
     refresh.resolve({ status: 200, ok: true, json: async () => ({ ...item('a'), usedIn: [{ kind: 'release' }] }) });
@@ -3933,6 +3988,7 @@ describe('Media publication impact and bounded refresh', () => {
       }) });
     } });
     await open(page);
+    const pending = await uploadRefresh(page, 'c');
     page.confirmAnswer.value = true;
     page.el('dDelete').focus();
     page.el('dDelete').click();
@@ -3943,6 +3999,12 @@ describe('Media publication impact and bounded refresh', () => {
     expect(page.el('dDelete').disabled).toBe(false);
     expect(page.activeElement()).toBe(page.el('dDelete'));
     expect(attempts).toBe(1);
+    pending.resolve({ items: [item('a'), item('b'), item('c')], total: 3 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui[locale]['editor.chrome.mediaDeleteBuildBusy']);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.activeElement()).toBe(page.el('dDelete'));
     page.el('dDelete').click();
     await page.flush();
     expect(page.confirms).toHaveLength(2);
@@ -3950,6 +4012,80 @@ describe('Media publication impact and bounded refresh', () => {
     page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
     await page.flush();
     expect(page.activeElement()?.dataset.key).toBe('b');
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each(['busy', 'used', 'incomplete', 'encoding'])('retains a %s refusal through failed and successful refreshes until navigation', async kind => {
+    const error = 'photo is still being encoded — wait for it to finish (or fail), then delete it';
+    const usage = kind === 'used' ? { usedIn: [{ kind: 'release' }] } : kind === 'incomplete' ? { usageUnavailable: true } : null;
+    const body = usage || (kind === 'busy' ? { code: 'build_busy' } : { error });
+    const expected = usage ? ui.en['editor.chrome.mediaDeleteRefused'] : kind === 'busy'
+      ? ui.en['editor.chrome.mediaDeleteBuildBusy'] : 'Error: ' + error;
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? reply(body, 409) : undefined });
+    await open(page);
+    const row = { ...item('a'), ...usage };
+    page.rows.set('a', row);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    const failed = await uploadRefresh(page, 'one');
+    failed.fail(503, 'offline');
+    await page.flush();
+    expect(page.el('out').textContent).toBe(expected + ' ' + ui.en['editor.chrome.mediaGridStale']);
+    const later = await uploadRefresh(page, 'two');
+    later.resolve({ items: [item('b'), row], total: 2 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe(expected);
+    expect(page.el('dDelete').disabled).toBe(!!usage);
+    expect(page.el('dUsage').hidden).toBe(!usage);
+    page.el('fStatus').dispatch('change');
+    expect(page.el('out').textContent).toBe('2 photos');
+    await showLibrary(page, [row]);
+    expect(page.el('out').textContent).toBe('1 photo');
+    expect(page.el('dDelete').disabled).toBe(!!usage);
+  });
+
+  it.each(['switch', 'reopen', 'navigate', 'retry'])('does not attach a delayed build refusal after %s', async change => {
+    const pending = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    const page = loadPage({ request: (_, init) => {
+      if (init?.method === 'DELETE') return ++attempts === 1 ? pending.promise : reply({ usageUnavailable: true }, 409);
+    } });
+    await open(page);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    if (change === 'switch') tiles(page)[1]!.click();
+    if (change === 'reopen') {
+      page.el('detailBack').click();
+      tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    }
+    if (change === 'navigate') await relist(page, [item('a')]);
+    if (change === 'retry') {
+      page.rows.set('a', { ...item('a'), usageUnavailable: true });
+      page.el('dDelete').click();
+      await page.flush();
+    }
+    pending.resolve(await reply({ code: 'build_busy' }, 409));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(change === 'retry' ? ui.en['editor.chrome.mediaDeleteRefused']
+      : change === 'navigate' ? '1 photo' : '2 photos');
+    if (change === 'retry') expect(page.el('dDelete').disabled).toBe(true);
+  });
+
+  it('retires a displayed build refusal when its inspector closes, including a same-key reopen', async () => {
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? reply({ code: 'build_busy' }, 409) : undefined });
+    await open(page);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaDeleteBuildBusy']);
+    page.el('detailBack').click();
+    expect(page.el('out').textContent).toBe('2 photos');
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    await page.flush();
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.el('dDelete').disabled).toBe(false);
   });
 
   it.each([

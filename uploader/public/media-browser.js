@@ -332,12 +332,14 @@
     return !!nav && /Mac|iPhone|iPad/.test(nav.platform || nav.userAgent || '');
   }
 
+  function errorMessage(err) { return 'Error: ' + (err?.message || String(err)); }
+
   function fail(err) {
     // The transport has already handled a server 401. A blocked local
     // action isn't new session evidence and must not supersede Resume.
     if (err?.status === 401 || err?.notSent) return;
     if (err?.code === 'owner_changed') { sessionEnded(); return; }
-    say('Error: ' + (err && err.message ? err.message : String(err)));
+    say(errorMessage(err));
   }
 
   // The configured image host (served by /admin/editor-image-copy.js). Only a
@@ -399,7 +401,6 @@
       }
       var folders = await client.folders();
       if (!loads.isCurrent(ticket)) return;
-      var replacingEmptyPage = !state.items.length && state.total > 0;
       state.page = query.page;
       state.items = res.items;
       // Keep newer evidence even if its inspector has since closed. Only a
@@ -427,8 +428,7 @@
       var losingEmpty = visible.length && active === $('emptyChoosePhotos');
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
-      if (focusedKey || losingBulk || losingEmpty || (losingDetail && $('detail').hidden)
-        || (replacingEmptyPage && active === $('prevPage'))) {
+      if (focusedKey || losingBulk || losingEmpty || (losingDetail && $('detail').hidden) || disabledPager(active)) {
         if (visible.length) focusCell(Math.max(0, visible.indexOf(focusedKey)));
         else $('emptyChoosePhotos').focus();
       }
@@ -605,6 +605,12 @@
     select.value = folders.indexOf(selected) !== -1 ? selected : '';
   }
 
+  // Disabling a focused button drops focus to the document. Check the
+  // pre-render control against the new total, not the request's old page.
+  function disabledPager(active) {
+    return active?.disabled && (active === $('prevPage') || active === $('nextPage'));
+  }
+
   function renderToolbar() {
     $('selCount').textContent = state.selected.length
       ? state.selected.length + ' selected'
@@ -770,6 +776,7 @@
     var selectionChanged = state.detailPanel.key !== state.detailKey;
     if (selectionChanged) {
       detailRefresh.beginAction();
+      if (state.deleteResult?.refused) state.deleteResult = null;
       // When a saved photo leaves the grid automatically, the empty panel
       // keeps only its clean receipt until navigation or the next opening.
       var result = state.detailPanel.result;
@@ -1865,7 +1872,7 @@
 
   // DELETE has committed. Do not leave a clickable tile or an editable form
   // behind while the replacement page loads (it may never arrive).
-  function retirePhoto(key, viewId, epoch) {
+  function retirePhoto(key, epoch) {
     var index = state.items.findIndex(function (photo) { return photo.key === key; });
     var active = document.activeElement;
     var focusedKey = active && $('grid').contains(active) ? active.dataset.key : null;
@@ -1892,15 +1899,19 @@
     render(true);
     if (viewer.currentKey === key) $('mediaViewer').close();
     if (focusedKey && focusedKey !== key) focusCell(visibleKeys().indexOf(focusedKey));
-    else if (returnToGrid || focusedKey === key) {
+    else if (returnToGrid || focusedKey === key || disabledPager(active)) {
       if (state.items.length) focusCell(Math.min(Math.max(index, 0), state.items.length - 1));
-      else (state.total > 0 ? $('prevPage') : $('emptyChoosePhotos')).focus();
+      else if (!state.total) $('emptyChoosePhotos').focus();
+      else ($('prevPage').disabled ? $('fSearch') : $('prevPage')).focus();
     }
-    state.deleteResult = { viewId: viewId, message: 'Photo deleted.' };
-    say('');
   }
 
+  // Only the latest attempt owns feedback. A successful removal is a grid
+  // result; a refusal is advice for the originating inspector and view only.
+  var deletes = api.makeSequence();
   async function deleteOne(item) {
+    var panel = state.detailPanel;
+    var navigation = state.viewId;
     var ok = await window.AdminConfirm.ask({
       title: 'Delete this photo?',
       body: '"' + photoName(item) + '"\n\nThe image files and its metadata are removed. This cannot be undone.',
@@ -1908,6 +1919,7 @@
       danger: true,
     });
     if (!ok) return;
+    var ticket = deletes.next();
     var viewId = state.listedViewId;
     var epoch = focusEpoch;
     if (state.deleteResult) {
@@ -1918,16 +1930,23 @@
     try {
       await client.remove(item.key);
       // Retire before endAction can schedule a versions read.
-      retirePhoto(item.key, viewId, epoch);
+      retirePhoto(item.key, epoch);
+      if (deletes.isCurrent(ticket)) {
+        state.deleteResult = { viewId: viewId, message: 'Photo deleted.' };
+        say('');
+      }
     } catch (e) {
-      if (e.status === 409 && e.code === 'build_busy') {
-        say(copy.mediaDeleteBuildBusy);
-      } else if (e.status === 409 && (e.usedIn || e.usageUnavailable)) {
-        // A refusal fences all outstanding reads, including a relist that
-        // could bring this photo back after it left the current page.
-        observeUsage(item.key, e, ++usageSequence);
-        say(copy.mediaDeleteRefused);
-      } else fail(e);
+      if (e.status !== 409) { fail(e); return; }
+      var busy = e.code === 'build_busy';
+      var usage = !busy && (e.usedIn || e.usageUnavailable);
+      // Even a retired inspector's refusal fences earlier reads of this
+      // photo. A busy build or encoding conflict supplies no usage facts.
+      if (usage) observeUsage(item.key, e, ++usageSequence);
+      if (deletes.isCurrent(ticket) && state.detailPanel === panel && state.viewId === navigation) {
+        state.deleteResult = { viewId: viewId, refused: true,
+          message: busy ? copy.mediaDeleteBuildBusy : usage ? copy.mediaDeleteRefused : errorMessage(e) };
+        say('');
+      }
       return;
     } finally { detailRefresh.endAction(); }
     await reload(undefined, !!state.detailKey);
