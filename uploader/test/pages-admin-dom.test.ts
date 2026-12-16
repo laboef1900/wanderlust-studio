@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { pagePairFromRows } from '../src/pages.js';
 import { editorDocument, type EditorElement } from './editor-dom-harness.js';
 import { browserScript, galleryCodecBindings } from './gallery-browser-module.js';
 import { markdownEditorDouble, type MarkdownEditor } from './page-editor-double.js';
@@ -29,6 +30,7 @@ const galleryCopy = { en: Object.fromEntries(Object.entries(ui.en).filter(([key]
 const buildCopy = Object.fromEntries(['de', 'en'].map(locale => [locale, Object.fromEntries(Object.entries(ui[locale as 'de' | 'en']).filter(([key]) => key.startsWith('admin.build.')).map(([key, value]) => [key.slice(12), value]))]));
 const owner = '11111111-1111-4111-8111-111111111111';
 const otherOwner = '22222222-2222-4222-8222-222222222222';
+const absentContact = () => ({ ...pagePairFromRows('contact', []), ownerUserId: owner, lastSaveId: null });
 const germanOnly = { primary: 'de', locales: ['de'], updatedAt: languageUpdatedAt };
 const bilingual = { ...germanOnly, locales: ['de', 'en'] };
 const catalogue = (language: unknown, key = 'contact') => ({ language, pages: [{ key, known: true, defaults: { de: 'kontakt', en: 'contact' } }] });
@@ -1490,9 +1492,8 @@ describe('page bootstrap and local recovery', () => {
   });
 
   it('still suggests both normal slugs for an uncreated page', async () => {
-    const blank = (locale: string) => ({ locale, title: '', slug: '', bodyMarkdown: '', images: {}, publishedAt: null });
     const h = await editor('contact', 'draft', false, { intercept: url => url === '/pages/contact'
-      ? response({ key: 'contact', status: 'draft', de: blank('de'), en: blank('en'), updatedAt: null, ownerUserId: owner, lastSaveId: null })
+      ? response(absentContact())
       : undefined });
     expect(h.el('deSlug').value).toBe('kontakt');
     expect(h.el('enSlug').value).toBe('contact');
@@ -2233,6 +2234,47 @@ describe('generalized page editor', () => {
     expect(lists).toBe(2);
     expect(pageWrites(h.requests)).toEqual([]);
     for (const [k, original] of retained) expect(storage.get(k)).toBe(original);
+  });
+
+  it.each(['Use mine', 'Load stored'])('skips absent history after sibling deletion without losing the missing-base choice: %s', async action => {
+    const storage = await localDraft(), [key, raw] = [...storage][0]!;
+    const draft = JSON.parse(raw);
+    delete draft.recovery.baseUpdatedAt;
+    const original = JSON.stringify(draft);
+    storage.set(key, original);
+    const old = Promise.withResolvers<Reply>();
+    let lists = 0, auth = 0, deleted = false;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url, init) {
+      if (url.endsWith('/revisions')) return ++lists === 1 ? old.promise : response({}, 404);
+      if (url === '/auth/me' && ++auth % 2 === 1) return response({}, 401);
+      if (url === '/pages/contact' && !init.method && deleted) return response(absentContact());
+    } });
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+    h.dispatch('focus'); await settle();
+    expect(h.resume().hidden).toBe(false);
+    deleted = true;
+    h.resume().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(lists).toBe(1);
+    old.resolve(response([revision])); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(h.dom.document.querySelector('details')!.hidden).toBe(false);
+    h.el('saveBtn').click(); await settle();
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+    const mine = action === 'Use mine';
+    h.choice(mine ? copy.en.writeRebase! : copy.en.writeUseStored!).click(); await settle();
+    expect(h.dom.document.querySelector('details')!.hidden).toBe(true);
+    expect(h.editors[0]!.value()).toBe(mine ? 'Local de body' : '');
+    expect(h.beforeUnload().defaultPrevented).toBe(mine);
+    if (mine) expect(JSON.parse([...storage.values()].at(-1)!).recovery.baseUpdatedAt).toBeNull();
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(lists).toBe(1);
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(storage.get(key)).toBe(original);
+    expect(pageWrites(h.requests)).toEqual([]);
   });
 
   it.each([undefined, 'not-a-token', ...extendedYears])('blocks a missing/malformed page base until explicit compare/rebase (%s)', async (base) => {

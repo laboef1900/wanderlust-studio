@@ -528,7 +528,7 @@ window.WriteRecovery = (function () {
         }
         paused = false; render();
         await checkStored(true);
-        if (!paused && epoch === ownerEpoch) options.onResumed?.();
+        if (!paused && epoch === ownerEpoch) options.onResumed?.(comparison);
       } catch (_) { /* stays paused, never a replay */ }
       finally {
         if (resumingEpoch === epoch) { resumingEpoch = null; render(); }
