@@ -234,3 +234,8 @@ This is a base update, not another issue in the hierarchy. Preserve both contrac
   Run the real Media recovery and protection journeys together, including desktop and phone,
   plus all affected tests. Preserve the existing rollback procedure and require independent
   review against the updated base.
+
+Independent design review: OMP `openai-codex/gpt-6.3-astra` high, Orca `ctx_40a8b6f3d746`,
+**r4 approved** at `59c8a472d5c73d245786510359167cb7178aa3f3` against `f3b264ab4d`.
+Verify that the form guard precedes metadata adoption and that a failed relist reports
+grid staleness separately from the acknowledged deletion.
