@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setImmediate as nextTurn } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -280,44 +280,108 @@ suite('one PostgreSQL view for the complete build', () => {
     }
   });
 
-  it('reports the pool-backed snapshot deadline as a timeout and retains the live release', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'snapshot-timeout-release-'));
+  it('allows a late import of the frozen view beyond the ordinary server idle limit', async () => {
+    const shortPool = new pg.Pool({
+      connectionString: url, options: `-c search_path=${schema}`, max: 2,
+      idle_in_transaction_session_timeout: 250, connectionTimeoutMillis: 1000, query_timeout: 2000,
+    });
+    const idleLimit = async (db: pg.Pool | pg.PoolClient) => {
+      const { rows } = await db.query<{ ms: number }>(
+        "SELECT setting::int AS ms FROM pg_settings WHERE name='idle_in_transaction_session_timeout'",
+      );
+      return rows[0]!.ms;
+    };
+    try {
+      expect(await idleLimit(shortPool)).toBe(250);
+      await shortPool.query("UPDATE pages SET body_markdown='captured' WHERE key='about'");
+      let exporter: pg.PoolClient;
+      shortPool.once('acquire', client => { exporter = client; });
+      await withBuildSnapshot(shortPool, { timeoutMs: 5000 }, async snapshot => {
+        expect(await idleLimit(exporter)).toBe(35_000);
+        await shortPool.query("UPDATE pages SET body_markdown='newer' WHERE key='about'");
+        // No queries on the exporter for twice the server's ordinary idle limit.
+        await delay(500);
+        await withLoaderSnapshot(shortPool, async client => {
+          expect(await idleLimit(client)).toBe(250);
+          const { rows } = await client.query("SELECT DISTINCT body_markdown FROM pages WHERE key='about'");
+          expect(rows).toEqual([{ body_markdown: 'captured' }]);
+        }, snapshot.databaseSnapshot);
+      });
+      expect(await idleLimit(shortPool)).toBe(250);
+      expect((await shortPool.query("SELECT DISTINCT body_markdown FROM pages WHERE key='about'")).rows)
+        .toEqual([{ body_markdown: 'newer' }]);
+    } finally {
+      await shortPool.end();
+    }
+  });
+
+  async function terminateExporter(applicationName: string) {
+    // The unique application name belongs ONLY to this test's one exporter.
+    const candidates = await owner.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+      WHERE application_name=$1 AND datname=current_database() AND usename=current_user
+        AND state='idle in transaction' AND pid<>pg_backend_pid()`, [applicationName]);
+    expect(candidates.rows).toHaveLength(1);
+    const terminated = await owner.query<{ terminated: boolean }>(`SELECT pg_terminate_backend(pid) AS terminated FROM pg_stat_activity
+      WHERE pid=$1 AND application_name=$2 AND datname=current_database() AND usename=current_user`,
+    [candidates.rows[0]!.pid, applicationName]);
+    expect(terminated.rows).toEqual([{ terminated: true }]);
+  }
+
+  it.each([
+    { cause: 'deadline', code: 'build_timeout' },
+    { cause: 'exporter loss', code: 'internal' },
+  ])('retains the live release on $cause and promotes the next build with the same lock and pool', async ({ cause, code }) => {
+    const root = await mkdtemp(join(tmpdir(), 'snapshot-recovery-'));
     const siteAppDir = join(root, 'app');
     const releasesRoot = join(root, 'site');
-    const entered = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
+    const applicationName = `snapshot-recovery-${randomUUID()}`;
+    const exporterPool = new pg.Pool({
+      connectionString: url, application_name: applicationName, max: 1,
+      options: `-c search_path=${schema}`, connectionTimeoutMillis: 1000, query_timeout: 2000,
+    });
+    const lock = createWorkLock();
+    const disconnected = Promise.withResolvers<void>();
+    let attempt = 0;
+    const builder = createSiteBuilder({
+      pool: exporterPool, lock, siteAppDir, releasesRoot, timeoutMs: cause === 'deadline' ? 1000 : 5000,
+      runBuild: async outDir => {
+        await mkdir(outDir, { recursive: true });
+        await writeFile(join(outDir, 'index.html'), `release ${++attempt}`);
+        if (attempt !== 2) return;
+        // Leave promotable output behind. Only snapshot cancellation should
+        // prevent the build from replacing the good release.
+        if (cause === 'deadline') await delay(1100);
+        else {
+          await terminateExporter(applicationName);
+          await disconnected.promise;
+        }
+      },
+    });
     await mkdir(siteAppDir);
     try {
-      const previous = await createSiteBuilder({
-        pool, siteAppDir, releasesRoot,
-        runBuild: async outDir => {
-          await mkdir(outDir, { recursive: true });
-          await writeFile(join(outDir, 'index.html'), 'previous release');
-        },
-      }).build('rebuild');
+      const previous = await builder.build('rebuild');
       expect(previous.ok).toBe(true);
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const builder = createSiteBuilder({
-        pool, siteAppDir, releasesRoot, timeoutMs: 1000,
-        // Advance only after real PostgreSQL capture has reached the consumer.
-        runBuild: async () => { entered.resolve(); await finish.promise; },
-      });
-      const pending = builder.build('rebuild');
-      await entered.promise;
-      await vi.advanceTimersByTimeAsync(1000);
-      finish.resolve();
-      const result = await pending;
-      expect(result).toMatchObject({ ok: false, code: 'build_timeout', liveRelease: previous.release });
+      exporterPool.once('acquire', client => client.once('end', () => disconnected.resolve()));
+      const result = await builder.build('rebuild');
+      expect(result).toMatchObject({ ok: false, code, liveRelease: previous.release });
+      if (cause === 'exporter loss') expect(result.cause).toMatchObject({ message: 'Build snapshot connection lost' });
+      else expect(result.cause).toMatchObject({ name: 'BuildSnapshotTimeoutError', timeoutMs: 1000 });
       expect(await builder.status()).toMatchObject({
-        running: null, last: { attemptId: result.attemptId, result: 'failed', failure: { code: 'build_timeout' } },
+        running: null, last: { attemptId: result.attemptId, result: 'failed', failure: { code } },
         live: { release: previous.release },
       });
       const persisted = JSON.parse(await readFile(join(releasesRoot, 'build-state.json'), 'utf8'));
-      expect(persisted.last.failure.code).toBe('build_timeout');
-      expect(await readFile(join(releasesRoot, 'current', 'index.html'), 'utf8')).toBe('previous release');
+      expect(persisted.last.failure.code).toBe(code);
+      const livePage = join(releasesRoot, 'current', 'index.html');
+      expect(await readFile(livePage, 'utf8')).toBe('release 1');
+      expect(lock.stats()).toMatchObject({ exclusiveRunning: false, exclusiveWaiting: 0 });
+      expect(exporterPool.totalCount).toBe(0);
+      const recovered = await builder.build('rebuild');
+      expect(recovered).toMatchObject({ ok: true, liveRelease: recovered.attemptId });
+      expect(await readFile(livePage, 'utf8')).toBe('release 3');
     } finally {
-      finish.resolve();
-      vi.useRealTimers();
+      await builder.quiesce();
+      await exporterPool.end();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -408,15 +472,7 @@ suite('one PostgreSQL view for the complete build', () => {
     try {
       const pid = await Promise.race([spawned.promise, result.then(() => { throw new Error('Capture ended before child spawn'); })]);
       const effectiveSignal = await capturedSignal.promise;
-      // The unique application name belongs ONLY to this test's one exporter.
-      const candidates = await owner.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
-        WHERE application_name=$1 AND datname=current_database() AND usename=current_user
-          AND state='idle in transaction' AND pid<>pg_backend_pid()`, [applicationName]);
-      expect(candidates.rows).toHaveLength(1);
-      const terminated = await owner.query<{ terminated: boolean }>(`SELECT pg_terminate_backend(pid) AS terminated FROM pg_stat_activity
-        WHERE pid=$1 AND application_name=$2 AND datname=current_database() AND usename=current_user`,
-      [candidates.rows[0]!.pid, applicationName]);
-      expect(terminated.rows).toEqual([{ terminated: true }]);
+      await terminateExporter(applicationName);
       await childStopped.promise;
       expect(effectiveSignal.aborted).toBe(true);
       expect(effectiveSignal.reason).toMatchObject({ message: 'Build snapshot connection lost' });
