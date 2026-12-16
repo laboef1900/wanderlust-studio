@@ -16,7 +16,7 @@
     if (!current) throw new Error(text('NotLoaded'));
     return current;
   }
-  function accept(value) {
+  function validate(value) {
     if (!value || !['de', 'en'].includes(value.primary) || !Array.isArray(value.locales)
       || value.locales.length < 1 || value.locales.length > 2
       || new Set(value.locales).size !== value.locales.length
@@ -24,6 +24,9 @@
       || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
       throw new Error(text('Invalid'));
     }
+  }
+  function accept(value) {
+    validate(value);
     current = Object.freeze({ ...value, locales: Object.freeze([value.primary, ...value.locales.filter((l) => l !== value.primary)]) });
     return current;
   }
@@ -102,7 +105,7 @@
     note.textContent = shown ? ' — ' + name : '';
     tab.title = shown ? name : '';
   }
-  const api = { get, read, config, accept, publicPath, tabs, error, text, localize, chip, tabState,
+  const api = { get, read, config, validate, accept, publicPath, tabs, error, text, localize, chip, tabState,
     get names() { return { de: text('German'), en: text('English') }; } };
   root.SiteLanguage = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

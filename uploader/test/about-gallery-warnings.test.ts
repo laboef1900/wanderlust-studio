@@ -36,6 +36,7 @@ function storage() {
 
 async function loadPage(save: (payload: PagePayload) => Promise<Response>) {
   const dom = editorDocument(markup);
+  const language = { primary: 'de', locales: ['de', 'en'], lockedAt: null, updatedAt: '2026-10-27T00:00:00.000Z' };
   const editors: MarkdownEditor[] = [];
   const el = (id: string) => {
     const node = dom.document.getElementById(id);
@@ -61,9 +62,9 @@ async function loadPage(save: (payload: PagePayload) => Promise<Response>) {
     ])),
     fetch: async (url: string, init?: RequestInit) => {
       // The page loads its language mode (#284) before it can save.
-      if (url === '/language') return response({ primary: 'de', locales: ['de', 'en'], lockedAt: null, updatedAt: '2026-10-27T00:00:00.000Z' });
+      if (url === '/language') return response(language);
       // The generalized editor (#288) resolves its page kind from the catalogue first.
-      if (url === '/pages' && !init?.method) return response({ pages: [{ key: 'about', known: true, defaults: { de: 'uber-mich', en: 'about-me' } }] });
+      if (url === '/pages' && !init?.method) return response({ language, pages: [{ key: 'about', known: true, defaults: { de: 'uber-mich', en: 'about-me' } }] });
       if (url === '/pages/about' && !init?.method) return response({ key: 'about', status: 'published', updatedAt: null, ownerUserId: OWNER, lastSaveId: null,
         de: { locale: 'de', title: '', bodyMarkdown: '', images: {}, slug: '' }, en: { locale: 'en', title: '', bodyMarkdown: '', images: {}, slug: '' } });
       if (url === '/gallery/analyze') return response(await analyzeGallerySource(JSON.parse(String(init?.body)).bodyMarkdown));

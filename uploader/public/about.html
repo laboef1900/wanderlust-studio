@@ -347,7 +347,13 @@
           ];
         }),
         restoreBase: (value) => { loadedUpdatedAt = value; },
-        error: (body, status) => { showErr(body?.error || (editorCopy.writeRefused + ' ' + status)); setStatus(''); },
+        error: (body, status) => {
+          if (status === 409 && body?.code === 'page_scope_changed') {
+            if (guard.isDirty()) guard.stashNow();
+            showErr(editorCopy.pagesScopeChanged);
+          } else showErr(body?.error || (editorCopy.writeRefused + ' ' + status));
+          setStatus('');
+        },
         adopt: async (saved, attempt, acknowledgement) => {
           acceptSaved(saved);
           // Gallery diagnostics ride only on this tab's own acknowledgement, never a probe.
@@ -484,13 +490,24 @@
       });
 
       const pageContent = document.querySelectorAll('[data-page-content]');
+      // Opening a native dialog blurs the active field. Its change event
+      // commits the last input, not a second edit after the question opened.
+      const textInputs = new WeakMap();
       for (const control of pageContent) {
         control.addEventListener('input', (event) => {
+          if (event.target.type === 'text') textInputs.set(event.target, event.target.value);
           guard.markDirty();
           if (event.target.hasAttribute('aria-invalid')) AdminField.valid(event.target);
           syncTabStates();
         });
-        control.addEventListener('change', () => guard.markDirty());
+        control.addEventListener('change', ({ target }) => {
+          if (target.type === 'text') {
+            const previous = textInputs.get(target);
+            textInputs.delete(target);
+            if (previous === target.value) return;
+          }
+          guard.markDirty();
+        });
       }
       for (const mde of [deMDE, enMDE]) mde.codemirror.on('change', () => { guard.markDirty(); syncTabStates(); });
 
@@ -570,7 +587,7 @@
         if (!current()) { showErr(PagesUI.text('Changed')); return; }
         showErr(''); setStatus(PagesUI.text('Busy'));
         const snap = guard.snapshot();
-        const payload = { updatedAt: loadedUpdatedAt,
+        const payload = { updatedAt: loadedUpdatedAt, languageUpdatedAt: language.updatedAt,
           ...Object.fromEntries(editableLocales.map((locale) => [locale, localeObj(locale)])),
           ...(prepareLocale ? { prepareLocale } : {}) };
         const btn = $('saveBtn');
@@ -872,6 +889,8 @@
 
       function fill(loc, data, slug = data?.slug) {
         if (!data) return;
+        textInputs.delete($(loc + 'Title'));
+        textInputs.delete($(loc + 'Slug'));
         $(loc + 'Title').value = data.title || '';
         $(loc + 'Slug').value = slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '') || '';
         const images = loc === 'de' ? deImages : enImages;
@@ -891,11 +910,22 @@
         try {
           const value = await SiteLanguage.read();
           if (!current()) return false;
-          if (language && (value?.primary !== language.primary || !sameLocales(value.locales, language.locales))) return false;
-          language = SiteLanguage.accept(value);
-          if (setupComplete) return true;
+          SiteLanguage.validate(value);
+          if (!WriteRecovery.pageVersion(value.updatedAt)
+            || language && (value.primary !== language.primary || !sameLocales(value.locales, language.locales))) {
+            throw new Error(editorCopy.pagesScopeChanged);
+          }
+          // Remember the first scope across a pause during the catalogue GET,
+          // but install no new version in the shared cache until both agree.
+          language ??= value;
           const catalogue = await PagesUI.request('', { cache: 'no-store' });
           if (!current()) return false;
+          const scope = catalogue?.language;
+          if (scope?.primary !== value.primary || scope.updatedAt !== value.updatedAt || !sameLocales(scope.locales, value.locales)) {
+            throw new Error(editorCopy.pagesScopeChanged);
+          }
+          language = SiteLanguage.accept(value);
+          if (setupComplete) return true;
           const entry = catalogue.pages.find((page) => page.key === KEY && page.known);
           if (!entry) throw new Error(PagesUI.text('Unknown'));
           pageDefaults = entry.defaults;

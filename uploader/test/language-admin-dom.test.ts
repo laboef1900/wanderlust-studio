@@ -196,7 +196,7 @@ async function about(primary: Locale, prepareLocale?: Locale, route?: (url: stri
     fetch: async (url: string, init: RequestInit = {}) => {
       requests.push({ url, init });
       let result;
-      if (url === '/pages') result = response({ pages: [{ key: 'about', known: true, defaults: { de: '', en: '' } }] });
+      if (url === '/pages') result = response({ language: state(primary, [primary]), pages: [{ key: 'about', known: true, defaults: { de: '', en: '' } }] });
       else if (route && url !== '/language') result = await route(url, init);
       else if (url === '/language') result = response(state(primary, [primary]));
       else if (url.endsWith('/revisions')) result = response([]);
@@ -239,7 +239,7 @@ describe('About inactive translation preparation', () => {
     const request = h.requests.find(({ init }) => init.method === 'PUT')!;
     const payload = JSON.parse(String(request.init.body));
     expect(payload).toEqual({
-      updatedAt, prepareLocale: secondary,
+      updatedAt, languageUpdatedAt: stamp, prepareLocale: secondary,
       expectedOwnerId: expect.any(String), saveId: expect.any(String),
       [secondary]: { ...h.page[secondary], title: 'Prepared title' },
     });
@@ -257,7 +257,7 @@ describe('About inactive translation preparation', () => {
     h.el('saveBtn').click();
     await settle();
     const payload = JSON.parse(String(h.requests.find(({ init }) => init.method === 'PUT')!.init.body));
-    expect(payload).toEqual({ updatedAt: stamp, [primary]: h.page[primary], expectedOwnerId: expect.any(String), saveId: expect.any(String) });
+    expect(payload).toEqual({ updatedAt: stamp, languageUpdatedAt: stamp, [primary]: h.page[primary], expectedOwnerId: expect.any(String), saveId: expect.any(String) });
     expect(h.el('actionStatus').textContent).toContain(ui.en['admin.build.page']);
     expect(h.el('actionStatus').textContent).toContain(ui.en['admin.build.liveUnavailable']);
     expect(h.el('actionStatus').textContent).not.toContain('Live:');
@@ -282,7 +282,6 @@ describe('About acknowledged save and failed rebuild', () => {
     const pending = Promise.withResolvers<BrowserResponse>();
     let saves = 0;
     const h = await about('en', undefined, async (url, init) => {
-      if (url === '/pages') return response({ pages: [{ key: 'about', known: true, defaults: { de: 'uber-mich', en: 'about-me' } }] });
       if (url.endsWith('/revisions')) throw new Error('optional list unavailable');
       if (init.method === 'PUT') {
         const payload = JSON.parse(String(init.body));

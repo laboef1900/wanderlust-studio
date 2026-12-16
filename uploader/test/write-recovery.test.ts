@@ -21,6 +21,7 @@ function storage() {
     getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => { map.set(key, value); }, removeItem: (key: string) => { map.delete(key); } };
 }
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const languageUpdatedAt = '2026-10-01T00:05:00.000Z';
 type Payload = { de: Record<string, string>; en: Record<string, string> };
 type Describe = (version: Payload) => { label: string; value: string }[];
 function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?: string; storage?: ReturnType<typeof storage>; describe?: Describe } = {}) {
@@ -55,7 +56,8 @@ function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?:
   return { owner, recovery, guard, local, calls, adoptions, dom, context,
     handle: (fn: typeof handle) => { handle = fn; }, edit: (title: string) => { payload = { ...payload, de: { title } }; guard.markDirty(); },
     setPayload: (value: Payload) => { payload = value; guard.markDirty(); },
-    save: () => recovery.save(payload, guard.snapshot()), setBase: (value: string | null) => { base = value; } };
+    save: () => recovery.save(kind === 'pages' ? { ...payload, languageUpdatedAt } : payload, guard.snapshot()),
+    setBase: (value: string | null) => { base = value; } };
 }
 
 describe('write outcome reconciliation', () => {
@@ -245,6 +247,54 @@ describe('write outcome reconciliation', () => {
     f.setPayload({ de: { title: 'Another writer', body: localBody }, en: { title: 'English' } });
     f.dom.document.querySelector('main')!.fire('input');
     expect(table.querySelector('tbody')!.querySelectorAll('tr').map(row => row.children[0]!.textContent)).toEqual(['Body (DE)']);
+  });
+  describe.each(['direct', 'probe'])('legacy page coverage on %s receipt', mode => {
+    const sent = {
+      de: { title: 'Kontakt', slug: 'kontakt', bodyMarkdown: 'Hallo', images: {} },
+      en: { title: 'Contact', slug: 'contact', bodyMarkdown: 'Hello', images: { photo: { width: 30, height: 40, alt: 'Harbour' } } },
+    };
+    const stored = {
+      de: { ...sent.de, publishedAt: languageUpdatedAt },
+      en: { images: { photo: { alt: 'Harbour', height: 40, width: 30 } }, bodyMarkdown: 'Hello', slug: 'contact', title: 'Contact', publishedAt: null },
+    };
+    function receipt(en: object) {
+      const f = fixture({ kind: 'pages', resource: 'contact' });
+      f.edit('Kontakt');
+      f.handle(async (_url, init) => {
+        if (mode === 'probe' && init?.method) throw new Error('lost response');
+        const saveId = f.recovery.exportState().attempts[0]!.saveId;
+        const saved = { key: 'contact', updatedAt: '2026-10-02T00:00:00.000Z', de: stored.de, en };
+        // A version in the response cannot upgrade an older request.
+        return response(init?.method
+          ? { ownerUserId: f.owner, languageUpdatedAt, saveId, saved }
+          : { ...saved, ownerUserId: f.owner, languageUpdatedAt, lastSaveId: saveId });
+      });
+      return f;
+    }
+    it('accepts identical editable rows regardless of JSON order and publication dates', async () => {
+      const f = receipt(stored.en);
+      expect(await f.recovery.save(sent, f.guard.snapshot())).toBe(true);
+      expect(f.adoptions).toHaveLength(1);
+      expect(f.guard.isDirty()).toBe(false);
+      expect(f.local.map.size).toBe(0);
+    });
+    it.each([
+      { field: 'images', change: { images: { photo: { ...sent.en.images.photo, alt: 'Beach' } } }, token: undefined },
+      { field: 'title', change: { title: 'Previous heading' }, token: null },
+      { field: 'slug', change: { slug: 'old' }, token: 123 },
+      { field: 'body', change: { bodyMarkdown: 'Old body' }, token: '2026-10-01T00:05:00Z' },
+      { field: 'invalid date', change: { bodyMarkdown: 'Old body' }, token: '2026-02-30T00:05:00.000Z' },
+    ])('keeps the attempted content and offers comparison on $field mismatch', async ({ change, token }) => {
+      const f = receipt({ ...stored.en, ...change });
+      const payload = token === undefined ? sent : { ...sent, languageUpdatedAt: token };
+      expect(await f.recovery.save(payload, f.guard.snapshot())).toBe(false);
+      expect(f.adoptions).toEqual([]);
+      expect(f.guard.isDirty()).toBe(true);
+      expect(f.guard.tryRestore()?.recovery).toMatchObject({ attempts: [{ sentPayload: payload }] });
+      expect(f.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+      expect(await f.save()).toBe(false);
+      expect(f.calls.map(c => c.init?.method ?? 'GET')).toEqual(mode === 'direct' ? ['PUT'] : ['PUT', 'GET']);
+    });
   });
   it.each(['pages', 'posts'] as const)('retains earlier %s evidence after an acknowledged later save and recheck', async kind => {
     const f = fixture({ kind, resource: 'example' });

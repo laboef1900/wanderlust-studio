@@ -54,6 +54,22 @@ window.WriteRecovery = (function () {
     return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k)
       && (ignoreBase && k === 'updatedAt' || sameJSON(a[k], b[k])));
   }
+  function pageVersion(value) {
+    return validDate(value) && new Date(value).toISOString() === value;
+  }
+  // Versioned PUTs check the exact submitted locale set under the language
+  // lock, so gallery normalization cannot invalidate their receipt. Older
+  // PUTs could silently ignore a disabled row despite returning the save ID.
+  function pageCovered(sent, saved) {
+    if (pageVersion(sent.languageUpdatedAt)) return true;
+    const locales = ['de', 'en'].filter(locale => Object.hasOwn(sent, locale));
+    return locales.length > 0 && locales.every(locale => {
+      const row = sent[locale], stored = saved[locale];
+      return object(row) && ['title', 'slug', 'bodyMarkdown'].every(field =>
+        typeof row[field] === 'string' && stored[field] === row[field])
+        && object(row.images) && sameJSON(row.images, stored.images);
+    });
+  }
   function create(options) {
     let owner = null;
     let paused = false;
@@ -308,6 +324,13 @@ window.WriteRecovery = (function () {
         && (options.kind !== 'posts' || body.translationKey === resource())
         && (options.kind !== 'pages' || body.key === resource());
     }
+    function compareStored(saved) {
+      if (hasLocalCopy()) options.guard.stashNow();
+      comparison = saved;
+      needsProbe = false;
+      status = copy.writeChanged;
+      render();
+    }
     async function adopt(body, attempt, acknowledged, checked = false) {
       if (!uuid.test(body?.ownerUserId)) return false;
       if (body.ownerUserId !== owner || attempt.expectedOwnerId !== owner) {
@@ -320,6 +343,10 @@ window.WriteRecovery = (function () {
           attempt.acknowledgement = { ownerUserId: owner, saveId: attempt.saveId, saved: structuredClone(saved) };
           options.guard.stashNow();
         }
+        return false;
+      }
+      if (options.kind === 'pages' && !pageCovered(attempt.sentPayload, saved)) {
+        compareStored(acknowledged ? { ...saved, ownerUserId: owner, lastSaveId: attempt.saveId } : saved);
         return false;
       }
       await options.adopt(saved, attempt, acknowledged ? body : null);
@@ -363,14 +390,12 @@ window.WriteRecovery = (function () {
           || !(body.lastSaveId === null || typeof body.lastSaveId === 'string')) throw new Error('unsupported');
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
         if (matched) return await adopt(body, matched, false, checked) && (awaitingId === null || matched.saveId === awaitingId);
-        needsProbe = false;
-        const base = options.base();
-        if (!unsafeRestore && body.updatedAt === base) status = pending ? copy.writeNotVisible : '';
+        if (unsafeRestore || body.updatedAt !== options.base()) compareStored(body);
         else {
-          if (hasLocalCopy()) options.guard.stashNow();
-          comparison = body; status = copy.writeChanged;
+          needsProbe = false;
+          status = pending ? copy.writeNotVisible : '';
+          render();
         }
-        render();
         return false;
       } catch (_) { status = copy.writeUnknown; render(); return false; }
       finally { clearTimeout(timer); }
@@ -405,6 +430,7 @@ window.WriteRecovery = (function () {
         if (response.status === 403 && body?.code === 'owner_changed') { observeOwner(null); return false; }
         if (response.ok) {
           if (body?.saveId === attempt.saveId && await adopt(body, attempt, true)) return true;
+          if (comparison) return false; // A valid but incomplete legacy receipt already needs a choice.
           return await probe(false, attempt.saveId);
         }
         if (response.status >= 500 || response.status === 409 && ['conflict', 'already_exists'].includes(body?.code)) return await probe(false, attempt.saveId);
@@ -511,5 +537,5 @@ window.WriteRecovery = (function () {
     return { initialize, ownerId: () => owner, ownerEpoch: () => ownerEpoch, canAdopt, observeOwner, resumeOwner,
       exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, refreshComparison, createKey: () => createKey };
   }
-  return { create, storedPost, completePost, sameJSON };
+  return { create, storedPost, completePost, sameJSON, pageVersion };
 })();
