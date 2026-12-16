@@ -1332,7 +1332,7 @@ describe('media-browser pagination', () => {
     await page.flush();
   }
 
-  it('deletes the only photo on the last page and loads the remaining photos before rendering', async () => {
+  it('retires the last tile immediately and focuses the corrected page when it arrives', async () => {
     const page = await lastPage(61);
     expect(keys(page)).toEqual(['photo-60']);
     await deleteFirst(page);
@@ -1341,11 +1341,14 @@ describe('media-browser pagination', () => {
     expect(page.rows.has('photo-60')).toBe(false);
 
     await answer(page, 2, [], 60);
-    // The intermediate empty response must not paint a phantom page.
-    expect(keys(page)).toEqual(['photo-60']);
+    expect(keys(page)).toEqual([]);
+    expect(page.el('mediaEmpty').hidden).toBe(true);
+    expect(page.el('pageInfo').textContent).toBe('');
+    expect(page.activeElement()).toBe(page.el('prevPage'));
     const remaining = [...page.rows.values()];
     await answer(page, 1, remaining, remaining.length);
     expect(keys(page)).toEqual(remaining.map((row) => row.key));
+    expect(page.activeElement()).toBe(tiles(page)[0]);
     expect(page.el('pageInfo').textContent).toBe('Page 1 of 1');
     expect(page.el('prevPage').disabled).toBe(true);
     expect(page.el('nextPage').disabled).toBe(true);
@@ -2882,6 +2885,90 @@ describe('media-browser encoding poll', () => {
     expect(pollPending(page)).toBe(1);
   });
 
+  it.each([false, true])('reconciles a focused processing form on relist without advancing its edit base (dirty: %s)', async dirty => {
+    const page = loadPage();
+    await showLibrary(page, [processing('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    if (dirty) {
+      title.value = 'Local title';
+      title.dispatchBubbling('input');
+    }
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    const ready = { ...item('a'), title: 'Changed elsewhere', variantBytes: 1536 };
+    page.rows.set('a', ready);
+    page.versions.set('a', { availability: 'available', items: [version('a', 'webp', 640, 480, 1536)] });
+    await relist(page, [item('b'), ready]);
+    expect(pollPending(page)).toBe(0);
+    expect(tiles(page)[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe(dirty ? 'Local title' : 'a');
+    expect(page.el('dUnsaved').hidden).toBe(!dirty);
+    expect(page.el('detail').find('deleteNote')).toBeNull();
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBeNull();
+    expect(page.el('dSuggest').disabled).toBe(false);
+    expect(page.el('detail').querySelector('.media-detail__preview')!.querySelector('img')!.src).toBe(ready.thumbSrc);
+    expect(page.el('detail').querySelector('dl')!.textContent).toContain('1.5 kB');
+    expect(page.el('dVersions').querySelector('a')!.href).toContain('640.webp');
+    title.value = 'My title';
+    title.dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches).toEqual([{ url: '/media/items/a', body: { conditional: {
+      version: 1, patch: { title: 'My title' }, expect: { title: 'a' },
+    } } }]);
+  });
+
+  it('reconciles retry, processing and usage reasons on the same dirty form, then follows the poll', async () => {
+    const page = loadPage();
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const alt = page.el('dAltEn');
+    alt.value = 'My description';
+    alt.dispatchBubbling('input');
+    const update = async (row: Item) => {
+      page.rows.set('a', row);
+      await relist(page, [row]);
+      expect(page.el('dAltEn')).toBe(alt);
+      expect(alt.value).toBe('My description');
+    };
+    page.el('dDelete').focus();
+    await update(processing('a'));
+    expect(page.activeElement()).toBe(page.el('deleteNote'));
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(page.el('dSuggest').disabled).toBe(true);
+    expect(page.el('detail').querySelector('.media-detail__preview')!.textContent).toContain('processing');
+    alt.focus();
+    const usedIn = [{ kind: 'release' }];
+    await update({ ...processing('a'), status: 'failed', error: 'decode_failed', usedIn });
+    expect(page.activeElement()).toBe(alt);
+    expect(page.el('dRetry').disabled).toBe(false);
+    expect(page.el('detail').find('deleteNote')).toBeNull();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    page.el('dRetry').focus();
+    await update({ ...processing('a'), usedIn });
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(page.activeElement()).toBe(page.el('deleteNote'));
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote dUsage');
+    // The processing note currently holds focus; the poll will retire it.
+    page.rows.set('a', { ...item('a'), usedIn });
+    await runPoll(page);
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+    expect(page.activeElement()).toBe(page.el('dUsage'));
+    expect(alt.value).toBe('My description');
+    page.el('dSuggest').click();
+    await page.flush();
+    expect(page.described).toEqual([item('a').thumbSrc]);
+  });
+
   it('enables Delete in the open panel without touching what the author is typing', async () => {
     const page = loadPage();
     await listed(page, [processing('a')]);
@@ -3151,6 +3238,45 @@ describe('media-browser focus after actions', () => {
     expect(page.activeElement()?.dataset.key).toBe('b');
   });
 
+  it.each([false, true])('retires the form and tile before a slow relist settles (failed: %s)', async failed => {
+    const page = loadPage();
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const removed = tiles(page)[0]!, oldTitle = page.el('dTitle');
+    page.confirmAnswer.value = true;
+    page.el('dDelete').focus();
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.deletions).toEqual(['a']);
+    expect(removed.isConnected).toBe(false);
+    expect(oldTitle.isConnected).toBe(false);
+    expect(page.el('detail').hidden).toBe(true);
+    expect(page.el('detail').find('dSave')).toBeNull();
+    expect(page.el('bulkTools').hidden).toBe(true);
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+    oldTitle.value = 'Late input';
+    oldTitle.dispatchBubbling('input');
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'Editing B';
+    title.dispatchBubbling('input');
+    const pending = page.listRequests.shift()!;
+    if (failed) pending.fail(503, 'Listing unavailable');
+    else pending.resolve({ items: [item('b'), item('c')], total: 2 });
+    await page.flush();
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(failed ? ['b'] : ['b', 'c']);
+    expect(page.el('out').textContent).toBe(failed ? 'Error: Listing unavailable' : 'Photo deleted.');
+    expect(page.el('detail').dataset.key).toBe('b');
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Editing B');
+    expect(page.confirms).toHaveLength(1);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/b?versions=1']);
+  });
+
   it('refreshes a different photo selected during DELETE without stealing its edits or focus', async () => {
     const pending = Promise.withResolvers<unknown>();
     const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? pending.promise : undefined });
@@ -3167,6 +3293,8 @@ describe('media-browser focus after actions', () => {
     page.el('detail').dispatch('input');
     pending.resolve({ status: 200, ok: true, json: async () => ({}) });
     await page.flush();
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.activeElement()).toBe(page.el('dTitle'));
     page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
     await page.flush();
     expect(page.itemReads).toEqual(['/media/items/b?versions=1']);
@@ -3348,13 +3476,13 @@ describe('media-browser photo details without the storage key (#570)', () => {
     expect(page.confirms).toEqual(['The details of "IMG_0042" have unsaved changes. Discarding them cannot be undone.']);
   });
 
-  it('names the last key segment, not the key, when the panel has no row to name', async () => {
+  it('names the file, not its path, when a filter removes the dirty inspector’s row', async () => {
     const page = loadPage();
-    await showLibrary(page, [item('b')]);
-    // Not reachable through the page (a dirty panel always has its row); pinned
-    // so this fallback can never put a storage path into the question.
-    page.el('detail').dataset.key = 'library/2025/IMG_0042';
-    page.el('detail').dispatch('input');
+    await showLibrary(page, [{ ...item('library/2025/IMG_0042'), title: '' }, item('b')]);
+    tiles(page)[0]!.click();
+    page.el('dTitle').value = 'Unsaved';
+    page.el('dTitle').dispatchBubbling('input');
+    await relist(page, [item('b')]);
     tiles(page)[0]!.click();
     await page.flush();
     expect(page.confirms).toEqual(['The details of "IMG_0042" have unsaved changes. Discarding them cannot be undone.']);

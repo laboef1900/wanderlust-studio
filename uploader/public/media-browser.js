@@ -308,6 +308,7 @@
       }
       var folders = await client.folders();
       if (!loads.isCurrent(ticket)) return;
+      var replacingEmptyPage = !state.items.length && state.total > 0;
       state.page = query.page;
       state.items = res.items;
       // Keep newer evidence even if its inspector has since closed. Only a
@@ -319,7 +320,6 @@
         return row.key;
       });
       state.usage = usage;
-      if (usage.has(state.detailKey)) renderUsage();
       state.total = res.total;
       state.altMissing = Number(res.altMissing) || 0;
       state.folders = folders;
@@ -331,6 +331,10 @@
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
       if (focusedKey) focusCell(visible.indexOf(focusedKey));
+      else if (replacingEmptyPage && active === $('prevPage')) {
+        if (visible.length) focusCell(0);
+        else $('emptyChoosePhotos').focus();
+      }
       say(message != null ? message : photos(state.total));
       foregroundPending = false;
       foregroundMessage = undefined;
@@ -383,7 +387,9 @@
     grid.innerHTML = '';
     var empty = !state.items.length;
     var narrowed = Boolean(state.folder || state.q || state.tag || state.status || state.alt || !state.recursive || state.page > 1);
-    $('mediaEmpty').hidden = !empty;
+    // The last tile on a later page may be gone before its replacement
+    // list arrives. Previous remains usable even if that request fails.
+    $('mediaEmpty').hidden = !empty || state.total > 0;
     grid.hidden = empty;
     $('mediaEmptyMessage').textContent = empty
       ? (narrowed ? copy.mediaNoResults + ' ' + copy.mediaNoResultsHelp : copy.mediaEmpty + ' ' + copy.mediaEmptyHelp)
@@ -503,7 +509,7 @@
     var uploadFolder = $('uploadFolder');
     fillFolderSelect(uploadFolder, state.folders, uploadDialog && uploadDialog.open ? uploadFolder.value : state.folder);
     if (uploadFolderMenu) uploadFolderMenu.sync();
-    $('pageInfo').textContent = state.total
+    $('pageInfo').textContent = state.items.length
       ? 'Page ' + state.page + ' of ' + Math.max(1, Math.ceil(state.total / state.pageSize))
       : '';
     $('prevPage').disabled = state.page <= 1;
@@ -619,14 +625,19 @@
     if (focusTarget) focusTarget.focus();
   }
 
-  // The detail panel is the one place on this page the author types. Rebuilding
-  // it mid-edit throws that text away, so while `detailDirty` is set the panel
-  // is left untouched — whatever reload() or a selection change did to the rest
-  // of the page — until the edits are saved or explicitly discarded
-  // (see whenReplaceable).
+  // Relists and encoding polls may refresh the photo and actions while the
+  // author edits. Never replace the inputs or their conditional-write base.
   function renderDetail(preserveFocus) {
-    if (state.detailDirty) return;
-    var item = state.items.filter(function (i) { return i.key === state.detailKey; })[0];
+    var panel = $('detail');
+    var item = state.items.find(function (i) { return i.key === state.detailKey; });
+    var samePhoto = item && panel.dataset.key === item.key;
+    var encodingChanged = samePhoto && panel.dataset.status !== item.status;
+    if (encodingChanged) detailRefresh.refresh();
+    if (state.detailDirty || (preserveFocus && samePhoto && panel.contains(document.activeElement))) {
+      if (encodingChanged) updateEncoding(panel, item);
+      else if (samePhoto) renderUsage();
+      return;
+    }
     if (!item) state.detailKey = null;
     var selectionChanged = state.observedKey !== state.detailKey;
     if (selectionChanged) {
@@ -635,15 +646,10 @@
       state.detailObservation = null;
       state.detailChanged = null;
     }
-    var panel = $('detail');
     panel.hidden = !item;
     $('detailJump').hidden = !item;
     var help = $('mediaSelectionHelp');
     help.hidden = !!item;
-    // A relist may finish after focus has moved into a different inspector.
-    // Save and discard rebuild their own clean form explicitly.
-    if (preserveFocus && item && panel.dataset.key === item.key
-      && panel.contains(document.activeElement)) return;
     if (detailFolderMenu) { detailFolderMenu.close(); detailFolderMenu = null; }
     panel.innerHTML = '';
     // A suggestion belongs to the photo it was asked for: once the panel shows
@@ -652,6 +658,9 @@
     if (state.suggest && (!item || state.suggest.key !== item.key)) cancelSuggest();
     if (state.offers && (!item || state.offers.key !== item.key)) state.offers = null;
     if (!item) {
+      state.detailItem = null;
+      state.detailRecovery = null;
+      delete panel.dataset.status;
       delete panel.dataset.key;
       help.innerHTML = '';
       var hints = el('ul', 'media-detail__hints muted');
@@ -695,7 +704,7 @@
     var view = el('button', 'btn-secondary', copy.mediaViewFullscreen);
     view.type = 'button';
     view.id = 'dViewer';
-    view.addEventListener('click', function () { openViewer(item, 'button'); });
+    view.addEventListener('click', function () { openViewer(state.detailItem, 'button'); });
     actions.appendChild(view);
     panel.appendChild(actions);
     renderSuggest(actions, item);
@@ -773,7 +782,9 @@
     }
     rows.forEach(function (r) {
       dl.appendChild(el('dt', null, r[0]));
-      dl.appendChild(el('dd', null, r[1]));
+      var value = el('dd', null, r[1]);
+      if (r[0] === 'Variants') value.id = 'dVariantBytes';
+      dl.appendChild(value);
     });
     panel.appendChild(dl);
 
@@ -894,6 +905,7 @@
    * (#116). The encoding poll flips it the moment the status settles.
    */
   function renderEncodingActions(panel, item) {
+    panel.dataset.status = item.status;
     ['dRetry', 'dDelete', 'deleteNote'].forEach(function (id) { var old = $(id); if (old) old.remove(); });
     if (item.status === 'failed') {
       var retryOne = el('button', 'btn-secondary', 'Retry encoding');
@@ -917,6 +929,7 @@
     if (item.status === 'processing') {
       var note = el('p', 'muted', copy.mediaEncodingHelp);
       note.id = 'deleteNote';
+      note.tabIndex = -1;
       panel.appendChild(note);
     }
     del.addEventListener('click', function () { deleteOne(item); });
@@ -1016,35 +1029,37 @@
     var index = state.items.findIndex(function (i) { return i.key === key; });
     var current = state.items[index];
     if (!current || current.status !== 'processing' || fresh.status === 'processing') return null;
-    // The same object stays in state.items: the tile's listeners and the open
-    // panel hold it. Only what encoding changes is copied — never the text the
-    // panel's diff base must keep reflecting what the author saw.
-    current.status = fresh.status;
-    current.error = fresh.error === undefined ? null : fresh.error;
-    current.thumbSrc = fresh.thumbSrc === undefined ? current.thumbSrc : fresh.thumbSrc;
-    current.fullSrc = fresh.fullSrc === undefined ? current.fullSrc : fresh.fullSrc;
-    if (typeof fresh.variantBytes === 'number') current.variantBytes = fresh.variantBytes;
+    copyEncoding(current, fresh);
     var cell = $('grid').querySelectorAll('.media-cell')[index];
     if (cell && cell.dataset.key === key) fillCell(cell, current);
-    updateOpenDetail(current);
+    if (state.detailKey === key) renderDetail(true);
     // A photo that finishes encoding while it is on the viewer's stage appears there.
     if (viewer.currentKey === key) renderViewer();
-    // Its variant files exist now: list them without waiting for the 30 s cycle.
-    if (state.detailKey === key) detailRefresh.refresh();
     return current.status;
   }
 
-  /** The open panel follows an encoded photo: rebuilt when clean and unfocused, patched in place otherwise. */
-  function updateOpenDetail(item) {
-    var panel = $('detail');
-    if (panel.dataset.key !== item.key) return;
-    if (!state.detailDirty && !panel.contains(document.activeElement)) { renderDetail(); return; }
-    // The author is typing here: swap the preview, enable Delete, offer Retry
-    // and the AI suggestion — and leave every field exactly as it is.
-    var preview = panel.querySelector('.media-detail__preview');
-    if (preview) fillPreview(preview, item);
+  function copyEncoding(target, fresh) {
+    target.status = fresh.status;
+    target.error = fresh.error === undefined ? null : fresh.error;
+    if (fresh.thumbSrc !== undefined) target.thumbSrc = fresh.thumbSrc;
+    if (fresh.fullSrc !== undefined) target.fullSrc = fresh.fullSrc;
+    if (typeof fresh.variantBytes === 'number') target.variantBytes = fresh.variantBytes;
+  }
+
+  function updateEncoding(panel, item) {
+    var focused = document.activeElement?.id;
+    // A relist replaces the row. Keep the panel's own metadata as the save
+    // baseline, but let its viewer and Suggest action use the new files.
+    if (item !== state.detailItem) copyEncoding(state.detailItem, item);
+    fillPreview(panel.querySelector('.media-detail__preview'), item);
+    $('dVariantBytes').textContent = api.formatBytes(item.variantBytes);
     renderEncodingActions(panel, item);
     refreshSuggest(item);
+    if (focused === 'dDelete' || focused === 'dRetry' || focused === 'deleteNote') {
+      var action = $(focused);
+      var reason = $('deleteNote') || (!$('dUsage').hidden && $('dUsage'));
+      (action && !action.disabled ? action : reason || panel).focus({ preventScroll: true });
+    } else if (focused === 'dSuggest' && $('dSuggest').disabled) $('dViewer').focus({ preventScroll: true });
   }
 
   // ---- selection ----------------------------------------------------------
@@ -1066,8 +1081,7 @@
    */
   function whenReplaceable(nextKey, proceed) {
     if (!state.detailDirty || nextKey === state.detailKey) { proceed(); return; }
-    // A panel without its row still knows its key: name the file, never the path.
-    var name = photoName(state.detailItem || { key: $('detail').dataset.key });
+    var name = photoName(state.detailItem);
     window.AdminConfirm.ask({
       title: 'Discard unsaved details?',
       body: 'The details of "' + name + '" have unsaved changes. Discarding them cannot be undone.',
@@ -1081,6 +1095,8 @@
   }
 
   function markDetailDirty() {
+    // Hiding the deleted form can commit a focused input's change event.
+    if (!state.detailKey) return;
     state.detailGeneration++;
     state.detailDirty = true;
     var hint = $('dUnsaved');
@@ -1349,7 +1365,7 @@
     var button = el('button', 'btn-secondary', 'Suggest with AI');
     button.id = 'dSuggest';
     button.type = 'button';
-    button.addEventListener('click', function () { suggestDetail(item, suggestUrl(item)); });
+    button.addEventListener('click', function () { suggestDetail(state.detailItem, suggestUrl(state.detailItem)); });
     var status = el('p', 'muted');
     status.id = 'dSuggestStatus';
     status.setAttribute('role', 'status');
@@ -1655,6 +1671,37 @@
     }
   }
 
+  // DELETE has committed. Do not leave a clickable tile or an editable form
+  // behind while the replacement page loads (it may never arrive).
+  function retirePhoto(key) {
+    var index = state.items.findIndex(function (photo) { return photo.key === key; });
+    var active = document.activeElement;
+    var focusedKey = active && $('grid').contains(active) ? active.dataset.key : null;
+    var closing = state.detailKey === key;
+    var returnToGrid = closing && (!active || active === document.body || $('detail').contains(active));
+    if (closing) {
+      state.detailKey = null;
+      state.detailDirty = false;
+    }
+    if (index !== -1) {
+      var photo = state.items[index];
+      state.items.splice(index, 1);
+      state.total--;
+      if (state.altMissing && photo.status === 'ready' && !photo.alt.de.trim() && !photo.alt.en.trim()) state.altMissing--;
+    }
+    state.usage.delete(key);
+    state.selected = state.selected.filter(function (selected) { return selected !== key; });
+    if (state.anchor === key) state.anchor = null;
+    render(true);
+    if (viewer.currentKey === key) $('mediaViewer').close();
+    if (focusedKey && focusedKey !== key) focusCell(visibleKeys().indexOf(focusedKey));
+    else if (returnToGrid || focusedKey === key) {
+      if (state.items.length) focusCell(Math.min(Math.max(index, 0), state.items.length - 1));
+      else (state.total > 0 ? $('prevPage') : $('emptyChoosePhotos')).focus();
+    }
+    say('Photo deleted.');
+  }
+
   async function deleteOne(item) {
     var ok = await window.AdminConfirm.ask({
       title: 'Delete this photo?',
@@ -1663,16 +1710,11 @@
       danger: true,
     });
     if (!ok) return;
-    var index = state.items.findIndex(function (photo) { return photo.key === item.key; });
     detailRefresh.beginAction();
     try {
       await client.remove(item.key);
-      // Retire the deleted resource before endAction can schedule a versions read.
-      // A different photo selected while DELETE was pending still needs its refresh.
-      if (state.detailKey === item.key) {
-        state.detailKey = null;
-        state.detailDirty = false;
-      }
+      // Retire before endAction can schedule a versions read.
+      retirePhoto(item.key);
     } catch (e) {
       if (e.status === 409 && e.code === 'build_busy') {
         say(copy.mediaDeleteBuildBusy);
@@ -1685,12 +1727,6 @@
       return;
     } finally { detailRefresh.endAction(); }
     await reload('Photo deleted.', !!state.detailKey);
-    if (state.detailKey) return;
-    // The tile is gone and the panel with it: land on the photo that took its
-    // place, else the one before it, else the upload action of the empty state.
-    var cells = $('grid').querySelectorAll('.media-cell');
-    if (cells.length) focusCell(Math.min(Math.max(index, 0), cells.length - 1));
-    else $('emptyChoosePhotos').focus();
   }
 
   // ---- wiring -------------------------------------------------------------
