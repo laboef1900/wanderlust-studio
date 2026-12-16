@@ -332,6 +332,7 @@
       writeRecovery = WriteRecovery.create({
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
+        languageUpdatedAt: () => language.updatedAt,
         validateResume: setupPage, resumeInitial,
         onAvailabilityChange() {
           if (pendingDraft && pendingDraft.epoch !== writeRecovery.ownerEpoch()) $('reviewDraftBtn').hidden = true;
@@ -349,7 +350,6 @@
         restoreBase: (value) => { loadedUpdatedAt = value; },
         error: (body, status) => {
           if (status === 409 && body?.code === 'page_scope_changed') {
-            if (guard.isDirty()) guard.stashNow();
             showErr(editorCopy.pagesScopeChanged);
           } else showErr(body?.error || (editorCopy.writeRefused + ' ' + status));
           setStatus('');
@@ -388,8 +388,13 @@
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
       const shortcutLabel = (key) => (isMac ? '⌘' : 'Ctrl+') + key;
       const compactEditor = window.matchMedia('(max-width: 52rem)');
+      function pausePage() { writeRecovery.observeOwner(null); }
+      function onUnauthed() {
+        pausePage();
+        guard.redirectToLogin();
+      }
       const galleryLibrary = GalleryLibrary.create({
-        client: MediaApi.makeClient({ onUnauthed: () => guard.redirectToLogin() }),
+        client: MediaApi.makeClient({ onUnauthed }),
         imageOrigin: EditorGalleryImageOrigin,
       });
       const bodyEditors = {};
@@ -405,7 +410,7 @@
       }
       const linkDialog = InternalLinkDialog.create({
         copy: editorCopy,
-        onUnauthed: () => guard.redirectToLogin(),
+        onUnauthed,
       });
       function wireManuscriptBar(locale) {
         const bar = $(locale + 'ManuscriptBar');
@@ -486,7 +491,7 @@
         activate: (locale) => { tabsApi.select(locale); mdeFor(locale).codemirror.refresh(); },
         // A diagnostic names a source line, so it is shown in the Markdown view.
         reveal: (locale) => bodyEditors[locale].setMode('markdown'),
-        onUnauthed: () => guard.redirectToLogin(),
+        onUnauthed,
       });
 
       const pageContent = document.querySelectorAll('[data-page-content]');
@@ -526,7 +531,7 @@
           const body = await UploadRecovery.run({
             file, fields: { key: 'pages/' + KEY + '/' + imgSlug, alt }, ownerId, recovery: writeRecovery,
             status: statusEl, button: $(locale + 'BodyImgUpload'), copy: editorCopy,
-            onUnauthed: () => guard.redirectToLogin(),
+            onUnauthed,
           });
           if (!body || !writeRecovery.canAdopt(ownerId)) return;
           (locale === 'de' ? deImages : enImages)[body.src] = {
@@ -649,10 +654,11 @@
         const restoreFocus = AdminFocus.hold(button);
         button.disabled = true; showErr('');
         try {
-          const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ updatedAt: loadedUpdatedAt }) });
+          const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ updatedAt: loadedUpdatedAt }) }, pausePage);
           acceptSaved(result.saved);
           BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
-        } catch (error) { showErr(error.message); }
+        } catch (error) { if (error.status !== 401) showErr(error.message); }
         finally {
           button.disabled = false;
           // The action just taken hides its own button; Save is the next thing to do.
@@ -666,7 +672,7 @@
         const restoreFocus = AdminFocus.hold($('deleteBtn'));
         $('deleteBtn').disabled = true; showErr('');
         try {
-          const result = await PagesUI.remove(KEY, current);
+          const result = await PagesUI.remove(KEY, current, pausePage);
           if (!result) return;
           const unchanged = current();
           loadBlocked = true;
@@ -682,7 +688,7 @@
           AdminFlash.set(BuildReporting.describeOutcome('delete', result, { title: PagesUI.kind(KEY) }));
           location.href = $('pagesBack').getAttribute('href');
         } catch (error) {
-          showErr(error.message);
+          if (error.status !== 401) showErr(error.message);
         } finally {
           $('deleteBtn').disabled = loadBlocked;
           restoreFocus();
@@ -691,9 +697,14 @@
 
       // ---- revisions (#141): same shape as the post editor's card ----
       async function loadRevisions() {
+        const epoch = writeRecovery.ownerEpoch();
         const res = await fetch('/pages/' + KEY + '/revisions');
-        if (!res.ok) return; // non-fatal: the card just stays as-is
+        // Listing revisions is optional, but losing the owner invalidates
+        // even a local-copy question that is already on screen.
+        if (res.status === 401) { pausePage(); return; }
+        if (!res.ok || epoch !== writeRecovery.ownerEpoch()) return;
         const revs = await res.json();
+        if (epoch !== writeRecovery.ownerEpoch()) return;
         $('revisionsCard').hidden = false;
         $('revisionsEmpty').hidden = revs.length > 0;
         const ul = $('revisionsList');
@@ -738,8 +749,8 @@
         showErr('');
         try {
           const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id));
+          if (res.status === 401) { onUnauthed(); return; }
           if (!context()) { showErr(PagesUI.text('Changed')); return; }
-          if (res.status === 401) { guard.redirectToLogin(); return; }
           if (!res.ok) { showErr('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
           const rev = await res.json();
           if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
@@ -818,8 +829,8 @@
 
       async function loadPage(context) {
         const res = await fetch('/pages/' + KEY, { cache: 'no-store' });
+        if (res.status === 401) { pausePage(); return; }
         if (!context()) return;
-        if (res.status === 401) { writeRecovery.observeOwner(null); return; }
         if (!res.ok) { setStatus('Could not load the page (HTTP ' + res.status + '). Reload to try again.'); return; }
         const p = await res.json();
         if (!context()) return;
@@ -946,7 +957,7 @@
           // Profile fields share an identity revision, separate from the page draft.
           // A translation in preparation has no active identity locale to write.
           if (KEY === 'about' && !prepareLocale) {
-            void AboutIdentity.init({ locales: language.locales, onUnauthed: () => guard.redirectToLogin() });
+            void AboutIdentity.init({ locales: language.locales, onUnauthed });
           }
           setupComplete = true;
           return true;

@@ -4,8 +4,12 @@
   function localize(container) { for (const el of container.querySelectorAll('[data-pages-copy]')) el.textContent = text(el.dataset.pagesCopy); }
   function kind(key) { const label = { about: 'About', contact: 'Contact', privacy: 'Privacy', legal: 'Legal' }[key]; return label ? text(label) : key; }
   function paths(pair, language) { return language.locales.map((locale) => root.SiteLanguage.publicPath(language, locale, pair.key === 'about' ? 'about' : 'story', pair[locale].slug)).filter(Boolean); }
-  async function request(path, options) {
+  async function request(path, options, onUnauthed) {
     const response = await fetch('/pages' + path, options);
+    if (response.status === 401) {
+      onUnauthed?.();
+      throw Object.assign(new Error(text('Failed')), { status: 401 });
+    }
     const body = await response.json();
     if (!response.ok) { const error = new Error(body.error || text('Failed')); error.status = response.status; error.body = body; throw error; }
     return body;
@@ -13,9 +17,9 @@
   function timestamp(value) {
     return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
   }
-  async function remove(key, current) {
+  async function remove(key, current, onUnauthed) {
     const path = '/' + encodeURIComponent(key);
-    const info = await request(path + '/deletion', { cache: 'no-store' });
+    const info = await request(path + '/deletion', { cache: 'no-store' }, onUnauthed);
     if (info?.key !== key || !timestamp(info.updatedAt) || !timestamp(info.navigationUpdatedAt) || !timestamp(info.languageUpdatedAt)) {
       throw new Error(text('DeleteUnavailable'));
     }
@@ -28,7 +32,7 @@
     if (!current()) throw new Error(text('Changed'));
     try {
       return await request(path, { method: 'DELETE', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ updatedAt, navigationUpdatedAt, languageUpdatedAt }) });
+        body: JSON.stringify({ updatedAt, navigationUpdatedAt, languageUpdatedAt }) }, onUnauthed);
     } catch (error) {
       if (error.status === 409 && error.body.code === 'conflict') throw new Error(text('DeleteChanged'));
       throw error;

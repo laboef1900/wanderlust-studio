@@ -157,6 +157,104 @@ async function localDraft(key = 'contact') {
 }
 
 describe('interrupted page load and owner epochs', () => {
+  it.each(['ok', 'cancel'] as const)('a list 401 invalidates an open draft %s without revealing, dismissing or redirecting', async choice => {
+    const storage = await localDraft(), original = [...storage];
+    const held = Promise.withResolvers<Reply>();
+    let lists = 0, decoded = false;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, storage, revisions: [revision],
+      intercept: url => url.endsWith('/revisions') && ++lists === 1 ? held.promise : undefined });
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    held.resolve({ ok: false, status: 401, json: async () => { decoded = true; throw new Error('empty reply'); } });
+    await settle();
+    expect(decoded).toBe(false);
+    expect(h.resume().hidden).toBe(false);
+    expect(h.context.location).toMatchObject({ href: '' });
+    await answer(h.dom, choice);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.editors[0]!.value()).toBe('de body');
+    expect(h.session.size).toBe(0);
+    expect(h.reads()).toBe(1);
+    expect([...storage]).toEqual(original);
+    h.resume().click(); await settle();
+    expect(h.reads()).toBe(2);
+    expect(lists).toBe(2);
+    expect(h.el('adminConfirm').open).toBe(true);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['fetch', 'decode'])('ignores list success from before owner loss during %s', async phase => {
+    const gate = Promise.withResolvers<void>();
+    let auth = 0, lists = 0;
+    const h = await editor('contact', 'draft', false, { storage: await localDraft(), nativeConfirm: true, revisions: [revision],
+      async intercept(url) {
+        if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+        if (url.endsWith('/revisions') && ++lists === 1) {
+          if (phase === 'fetch') await gate.promise;
+          return { ok: true, status: 200, json: async () => { await gate.promise; return [{ ...revision, title: 'Old list' }]; } };
+        }
+      } });
+    h.dispatch('focus'); await settle();
+    await answer(h.dom, 'cancel');
+    h.resume().click(); await settle();
+    expect(lists).toBe(2);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    gate.resolve(); await settle();
+    expect(h.el('revisionsList').textContent).not.toContain('Old list');
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+  });
+
+  it('keeps the draft offer usable on a non-auth revision list failure', async () => {
+    const h = await editor('contact', 'draft', false, { storage: await localDraft(), nativeConfirm: true,
+      intercept: url => url.endsWith('/revisions') ? response({}, 503) : undefined });
+    await answer(h.dom, 'ok');
+    expect(h.resume().hidden).toBe(true);
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['identity', 'gallery'])('invalidates the open draft before redirect on %s 401', async source => {
+    const storage = await localDraft('about'), before = [...storage];
+    const held = Promise.withResolvers<Reply>();
+    const h = await editor('about', 'published', false, { storage, nativeConfirm: true,
+      intercept: url => url === (source === 'identity' ? '/settings/identity' : '/gallery/analyze') ? held.promise : undefined });
+    expect(h.el('adminConfirm').open).toBe(true);
+    held.resolve(response({}, 401)); await settle();
+    expect(h.context.location).toMatchObject({ href: '/login?next=' + encodeURIComponent('/admin/about.html?key=about') });
+    expect(h.resume().hidden).toBe(false);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.session.size).toBe(0);
+    expect([...storage]).toEqual(before);
+    expect(h.reads()).toBe(1);
+  });
+
+  it.each(['catalogue', 'publish', 'unpublish', 'impact', 'delete', 'revision', 'save'])('pauses on a %s 401 before attempting to decode the response', async action => {
+    let decoded = false;
+    const h = await editor('contact', action === 'unpublish' ? 'published' : 'draft', false, { revisions: [revision], intercept(url, init) {
+      if (action === 'catalogue' && url === '/pages' || action === 'revision' && url.endsWith('/rev-1')
+        || action === 'impact' && url.endsWith('/deletion') || action === 'delete' && init.method === 'DELETE'
+        || action === 'save' && init.method === 'PUT' || init.method === 'POST' && url.endsWith('/' + action)) {
+        return { ok: false, status: 401, json: async () => { decoded = true; throw new Error('not JSON'); } };
+      }
+    } });
+    if (action === 'revision') h.restore().click();
+    else if (action !== 'catalogue') h.el((action === 'impact' ? 'delete' : action) + 'Btn').click();
+    await settle();
+    expect(h.resume().hidden).toBe(false);
+    expect(decoded).toBe(false);
+    const redirect = action === 'revision' || action === 'save';
+    expect(h.context.location).toMatchObject({ href: redirect ? '/login?next=' + encodeURIComponent('/admin/about.html?key=contact') : '' });
+    expect(h.storage.size).toBe(0);
+    const count = pageWrites(h.requests).length;
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests)).toHaveLength(count);
+  });
+
   it.each([
     { reason: 'missing catalogue scope', scope: undefined },
     { reason: 'duplicate locale', scope: { ...bilingual, locales: ['de', 'de'] } },
@@ -471,13 +569,16 @@ describe('independent About controls and local-copy review', () => {
     expect(h.beforeUnload().defaultPrevented).toBe(true); // Identity's own protection.
   });
 
-  it.each(['restore', 'typing', 'changed record', 'new save', 'lost save'])('defers to the actual equipment confirmation without queueing or dismissing the draft: %s', async action => {
+  it.each(['restore', 'typing', 'changed record', 'new save', 'lost save', 'list 401'])('defers to the actual equipment confirmation without queueing or dismissing the draft: %s', async action => {
     const storage = await localDraft('about');
     const original = [...storage];
     const gate = Promise.withResolvers<Reply>();
+    const list = Promise.withResolvers<Reply>();
+    let lists = 0;
     let receipt: Reply;
     let reads = 0;
     const h = await editor('about', 'published', false, { storage, nativeConfirm: true, intercept(url, init) {
+      if (action === 'list 401' && url.endsWith('/revisions') && ++lists === 1) return list.promise;
       if (url === '/pages/about' && !init.method) {
         if (++reads === 1) return gate.promise;
         if (action === 'lost save' && reads === 2) return response({}, 503);
@@ -500,6 +601,24 @@ describe('independent About controls and local-copy review', () => {
     const retry = h.el('reviewDraftBtn');
     expect(retry.hidden).toBe(false);
     expect(retry.textContent).toBe(copy.en.pagesReviewDraft);
+    if (action === 'list 401') {
+      list.resolve(response({}, 401)); await settle();
+      expect(retry.hidden).toBe(true);
+      retry.click(); await settle();
+      expect(h.el('adminConfirm').open).toBe(false);
+      expect(h.el('deTitle').value).toBe('de title');
+      expect(h.session.size).toBe(0);
+      expect([...storage]).toEqual(original);
+      expect(h.context.location).toMatchObject({ href: '' });
+      h.resume().click(); await settle();
+      expect(h.reads()).toBe(2);
+      expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+      await answer(h.dom, 'ok');
+      expect(h.el('deTitle').value).toBe('Local heading');
+      expect(h.el('deGear').value).toBe('Equipment edit');
+      expect(pageWrites(h.requests)).toEqual([]);
+      return;
+    }
     if (action === 'lost save') {
       h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
       expect(h.reads()).toBe(2);
@@ -696,6 +815,132 @@ describe('inline page upload owner checks', () => {
       expect(sends[1]!.get('retryGeneration')).toBe('1');
     }
     expect(pageWrites(h.requests)).toEqual([]);
+  });
+});
+
+describe('page save evidence and language versions', () => {
+  it.each(['direct', 'owner pause', 'validation'])('retires only the pristine temporary Save on refusal (%s) and reoffers the real draft in a fresh session', async phase => {
+    const storage = await localDraft(), original = [...storage];
+    const held = Promise.withResolvers<Reply>();
+    let scope = bilingual;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url, init) {
+      if (url === '/language') return response(scope);
+      if (url === '/pages') return response(catalogue(scope));
+      if (url === '/auth/me') return response({}, 401);
+      if (init.method === 'PUT') return held.promise;
+    } });
+    await answer(h.dom, 'cancel');
+    if (phase !== 'validation') scope = { ...germanOnly, updatedAt: revision.savedAt };
+    h.el('saveBtn').click(); await settle();
+    const sent = JSON.parse(String(pageWrites(h.requests)[0]!.init.body));
+    expect(sent.languageUpdatedAt).toBe(languageUpdatedAt);
+    expect(storage.size).toBe(2);
+    if (phase === 'owner pause') {
+      h.dispatch('focus'); await settle();
+      expect(h.resume().hidden).toBe(false);
+      expect(storage.size).toBe(2);
+    }
+    held.resolve(phase === 'validation' ? response({ error: 'Refused' }, 400) : response({ code: 'page_scope_changed' }, 409));
+    await settle();
+    expect(h.el('actionError').textContent).toBe(phase === 'validation' ? 'Refused' : copy.en.pagesScopeChanged);
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+    expect([...storage]).toEqual(original);
+    scope = { ...bilingual, updatedAt: '2026-10-30T00:00:00.000Z' };
+    const intercept: Intercept = url => url === '/language' ? response(scope) : url === '/pages' ? response(catalogue(scope)) : undefined;
+    const same = await editor('contact', 'draft', false, { storage, session: h.session, intercept });
+    expect(same.questions).toEqual([]);
+    const fresh = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept });
+    expect(fresh.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    expect([...storage]).toEqual(original);
+    await answer(fresh.dom, 'ok');
+    expect(fresh.el('deTitle').value).toBe('Local heading');
+    expect(fresh.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(fresh.requests)).toEqual([]);
+  });
+
+  it.each(['older', 'matching receipt', 'same', 'absent', 'malformed', '404', '503', 'malformed JSON', 'other owner', 'wrong page', 'missing receipt'])(
+    'only releases an older attempt after an owner-bound same-base unmatched read: %s', async outcome => {
+      const first = await editor();
+      first.editors[1]!.codemirror.replaceSelection('Recovered ');
+      first.fail(500, {}); first.el('saveBtn').click(); await settle();
+      const storage = first.storage, [key, raw] = [...storage][0]!;
+      const record = JSON.parse(raw);
+      const attempt = record.recovery.attempts[0];
+      if (outcome === 'absent') delete attempt.sentPayload.languageUpdatedAt;
+      if (outcome === 'malformed') attempt.sentPayload.languageUpdatedAt = '2026-10-29T00:03:00Z';
+      const original = JSON.stringify(record);
+      storage.set(key, original);
+      const scope = outcome === 'same' ? bilingual : { ...bilingual, updatedAt: revision.savedAt };
+      const held = Promise.withResolvers<Reply>();
+      let reads = 0;
+      const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+        if (url === '/language') return response(scope);
+        if (url === '/pages') return response(catalogue(scope));
+        if (url === '/pages/contact' && ++reads === 2) return held.promise;
+      } });
+      await answer(h.dom, 'ok');
+      h.restore().click(); await settle();
+      expect(h.requests.filter(r => r.url.endsWith('/rev-1'))).toEqual([]);
+      const current = { ...h.page, ownerUserId: owner, lastSaveId: null };
+      if (outcome === 'matching receipt') held.resolve(response({ ...current, updatedAt: nextNavigation,
+        en: attempt.sentPayload.en, lastSaveId: attempt.saveId }));
+      else if (outcome === '404' || outcome === '503') held.resolve(response({}, Number(outcome)));
+      else if (outcome === 'malformed JSON') held.resolve({ ok: true, status: 200, json: async () => { throw new SyntaxError(); } });
+      else if (outcome === 'other owner') held.resolve(response({ ...current, ownerUserId: otherOwner }));
+      else if (outcome === 'wrong page') held.resolve(response({ ...current, key: 'about' }));
+      else if (outcome === 'missing receipt') held.resolve(response({ ...current, lastSaveId: undefined }));
+      else held.resolve(response(current));
+      await settle();
+      expect(h.reads()).toBe(2);
+      expect(h.editors[1]!.value()).toBe('Recovered en body');
+      if (outcome === 'matching receipt') {
+        expect(h.storage.size).toBe(0);
+        expect(h.beforeUnload().defaultPrevented).toBe(false);
+        expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeSaved);
+      } else {
+        expect(h.beforeUnload().defaultPrevented).toBe(true);
+        expect(storage.get(key)).toBe(original);
+        h.restore().click(); await settle();
+        expect(h.el('adminConfirm').open).toBe(outcome === 'older');
+        expect(h.requests.filter(r => r.url.endsWith('/rev-1'))).toHaveLength(outcome === 'older' ? 1 : 0);
+        if (outcome === 'older') {
+          await answer(h.dom, 'ok');
+          expect(h.editors[0]!.value()).toBe('Earlier German body');
+          h.flushStash();
+          expect(JSON.parse([...storage.values()].at(-1)!).recovery.attempts).toEqual([attempt]);
+          expect(storage.get(key)).toBe(original);
+        }
+      }
+      expect(pageWrites(h.requests)).toEqual([]);
+    });
+
+  it('keeps a newer sibling PUT pending when this tab’s initial read spans a language round trip', async () => {
+    const storage = new Map<string, string>();
+    const held = Promise.withResolvers<Reply>(), put = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const older = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision],
+      intercept: url => url === '/pages/contact' && ++reads === 1 ? held.promise : undefined });
+    const newer = { ...bilingual, updatedAt: revision.savedAt };
+    const sibling = await editor('contact', 'draft', false, { storage, intercept(url, init) {
+      if (url === '/language') return response(newer);
+      if (url === '/pages') return response(catalogue(newer));
+      if (init.method === 'PUT') return put.promise;
+    } });
+    sibling.editors[1]!.codemirror.replaceSelection('In flight ');
+    sibling.el('saveBtn').click(); await settle();
+    const [key, raw] = [...storage][0]!;
+    expect(JSON.parse(raw).recovery.attempts[0].sentPayload.languageUpdatedAt).toBe(newer.updatedAt);
+    held.resolve(undefined); await settle(); await answer(older.dom, 'ok');
+    expect(older.reads()).toBe(2);
+    older.restore().click(); await settle();
+    expect(older.el('adminConfirm').open).toBe(false);
+    expect(older.requests.filter(r => r.url.endsWith('/rev-1'))).toEqual([]);
+    expect(older.editors[1]!.value()).toBe('In flight en body');
+    expect(storage.get(key)).toBe(raw);
+    expect(pageWrites(older.requests)).toEqual([]);
+    put.resolve(undefined); await settle();
+    expect(pageWrites(sibling.requests)).toHaveLength(1);
   });
 });
 

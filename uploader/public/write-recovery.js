@@ -71,6 +71,8 @@ window.WriteRecovery = (function () {
     });
   }
   function create(options) {
+    let pristineSave = null;
+    let verifiedScope = null;
     let owner = null;
     let paused = false;
     let ownerEpoch = 0;
@@ -251,7 +253,8 @@ window.WriteRecovery = (function () {
       ownerEpoch++;
       paused = true;
       pauseMessage = reason;
-      if (hasLocalCopy()) options.guard.stashNow();
+      verifiedScope = null;
+      if (hasLocalCopy()) options.guard.stashNow(pristineSave);
       render();
     }
     function canAdopt(userId) { return !!owner && userId === owner && !paused; }
@@ -276,7 +279,15 @@ window.WriteRecovery = (function () {
       return !!owner && !busy && !unsafeRestore && !unresolved() && attempts.length === 0;
     }
     function pendingAttempt(attempt) {
-      return attempt.resource === resource() && (options.kind !== 'pages' || attempt.baseUpdatedAt === options.base());
+      if (attempt.resource !== resource()) return false;
+      if (options.kind !== 'pages') return true;
+      if (attempt.baseUpdatedAt !== options.base()) return false;
+      // A sibling may already have a newer version than our setup read.
+      // Only an older token and an unmatched read at this base prove that
+      // the attempt neither committed nor can still pass the language lock.
+      const sent = attempt.sentPayload.languageUpdatedAt;
+      return verifiedScope?.base !== attempt.baseUpdatedAt || !pageVersion(sent)
+        || Date.parse(sent) >= verifiedScope.time;
     }
     // A different acknowledged page Save supersedes the old base, not the
     // evidence. An explicit Save may race an earlier attempt via the same CAS;
@@ -295,6 +306,7 @@ window.WriteRecovery = (function () {
     function restore(state) {
       // A corrupt/missing base must never inherit the initial server load's token.
       unsafeRestore = true;
+      verifiedScope = null;
       options.restoreBase(undefined);
       if (!state || state.version !== 1 || state.expectedOwnerId !== owner || state.kind !== options.kind
         || !uuid.test(state.createKey) || typeof state.resource !== 'string' || !Array.isArray(state.attempts)
@@ -371,6 +383,7 @@ window.WriteRecovery = (function () {
     }
     async function probe(checked = false, awaitingId = null) {
       if (!owner || paused) return false;
+      verifiedScope = null;
       needsProbe = true;
       status = copy.writeChecking; render();
       const controller = new AbortController();
@@ -378,22 +391,23 @@ window.WriteRecovery = (function () {
       try {
         const response = await fetch('/' + options.kind + '/' + encodeURIComponent(resource()), { cache: 'no-store', signal: controller.signal });
         if (response.status === 401) { observeOwner(null); return false; }
-        // A superseded page attempt is still evidence, but it can no longer
-        // commit against the page's current base.
-        const pending = attempts.some(pendingAttempt);
-        if (response.status === 404) { needsProbe = false; status = pending ? copy.writeNotVisible : ''; render(); return false; }
+        if (response.status === 404) {
+          needsProbe = false; status = attempts.some(pendingAttempt) ? copy.writeNotVisible : ''; render(); return false;
+        }
         if (!response.ok) throw new Error('unavailable');
         const body = await response.json();
         if (!uuid.test(body?.ownerUserId)) throw new Error('unsupported');
         if (!canAdopt(body.ownerUserId)) { observeOwner(body.ownerUserId); return false; }
         if (!validContent(body) || options.validateStored && !options.validateStored(body, resource())
-          || !(body.lastSaveId === null || typeof body.lastSaveId === 'string')) throw new Error('unsupported');
+          || !(body.lastSaveId === null || (options.kind === 'pages' ? uuid.test(body.lastSaveId) : typeof body.lastSaveId === 'string'))) throw new Error('unsupported');
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
         if (matched) return await adopt(body, matched, false, checked) && (awaitingId === null || matched.saveId === awaitingId);
         if (unsafeRestore || body.updatedAt !== options.base()) compareStored(body);
         else {
+          const version = options.languageUpdatedAt?.();
+          if (pageVersion(version)) verifiedScope = { base: body.updatedAt, time: Date.parse(version) };
           needsProbe = false;
-          status = pending ? copy.writeNotVisible : '';
+          status = attempts.some(pendingAttempt) ? copy.writeNotVisible : '';
           render();
         }
         return false;
@@ -415,8 +429,9 @@ window.WriteRecovery = (function () {
         && attempt.generation === generation && JSON.stringify(attempt.sentPayload) === JSON.stringify(sentPayload));
       const attempt = prior || { saveId: crypto.randomUUID(), expectedOwnerId: owner, resource: resource(), baseUpdatedAt,
         generation, sentPayload };
+      if (options.kind === 'pages' && !hasLocalCopy()) pristineSave = attempt.saveId;
       if (!prior) attempts.push(attempt);
-      options.guard.stashNow(); render();
+      options.guard.stashNow(pristineSave); render();
       try {
         let response, body;
         try {
@@ -426,6 +441,10 @@ window.WriteRecovery = (function () {
           });
           if (response.status !== 401) body = await response.json();
         } catch (_) { return await probe(false, attempt.saveId); }
+        if (pristineSave && response.status >= 400 && response.status < 500 && !options.guard.isDirty()) {
+          options.guard.retireTemporary(pristineSave);
+          attempts.pop(); // The only attempt; no earlier evidence was present at dispatch.
+        }
         if (response.status === 401) { ownerEpoch++; paused = true; options.guard.redirectToLogin(); return false; }
         if (response.status === 403 && body?.code === 'owner_changed') { observeOwner(null); return false; }
         if (response.ok) {
@@ -436,8 +455,9 @@ window.WriteRecovery = (function () {
         if (response.status >= 500 || response.status === 409 && ['conflict', 'already_exists'].includes(body?.code)) return await probe(false, attempt.saveId);
         // A refusal never resolves an earlier attempt with the same identity.
         if (!prior) attempts = attempts.filter(item => item !== attempt);
+        if (options.kind === 'pages' && hasLocalCopy()) options.guard.stashNow();
         options.error(body, response.status); return false;
-      } finally { busy = false; render(); }
+      } finally { pristineSave = null; busy = false; render(); }
     }
     // Restoring, Check again and resuming the account share the same read
     // lock. An initial restore must not race a second probe from the panel.

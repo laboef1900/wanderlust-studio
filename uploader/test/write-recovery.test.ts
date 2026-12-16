@@ -371,6 +371,71 @@ describe('scoped draft recovery', () => {
     expect([...current.local.map.entries()]).toEqual(retained);
     expect(page().guard.tryRestore()).toEqual(offered);
   });
+  it.each(['replaced', 'quota', 'read error', 'delete error', 'protected'])('does not discard protected evidence on pristine refusal (%s)', async failure => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    if (failure === 'protected' || failure === 'quota') f.guard.stashNow();
+    const protectedCopy = [...f.local.map];
+    if (failure === 'quota') f.local.setItem = () => { throw new Error('quota'); };
+    let retained = protectedCopy;
+    f.handle(async () => {
+      if (failure === 'replaced') {
+        const [key, raw] = [...f.local.map][0]!;
+        f.local.map.set(key, raw + ' ');
+        retained = [...f.local.map];
+        f.recovery.observeOwner(null);
+      }
+      if (failure === 'read error' || failure === 'delete error') {
+        retained = [...f.local.map];
+        if (failure === 'read error') f.local.getItem = () => { throw new Error('unavailable'); };
+        else f.local.removeItem = () => { throw new Error('unavailable'); };
+      }
+      return response({ code: 'page_scope_changed' }, 409);
+    });
+    expect(await f.save()).toBe(false);
+    expect(retained).toHaveLength(1);
+    expect([...f.local.map]).toEqual(retained);
+    expect(f.adoptions).toEqual([]);
+    expect(f.guard.isDirty()).toBe(false);
+  });
+  it.each(['before', 'during', 'adopted'])('keeps real edits from %s a refused page save', async phase => {
+    const original = fixture({ kind: 'pages', resource: 'contact' });
+    const f = fixture({ kind: 'pages', resource: 'contact', owner: original.owner, storage: original.local });
+    if (phase === 'adopted') {
+      original.edit('Local'); original.guard.stashNow();
+      expect(f.guard.adopt(f.guard.tryRestore())).toBe(true);
+    }
+    const before = [...f.local.map];
+    if (phase === 'before') f.edit('Private');
+    f.handle(async () => {
+      if (phase === 'during') f.edit('Private');
+      return response({ error: 'Rejected' }, 400);
+    });
+    expect(await f.save()).toBe(false);
+    expect(f.guard.isDirty()).toBe(true);
+    for (const [key, raw] of before) expect(f.local.map.get(key)).toBe(raw);
+    expect(JSON.parse([...f.local.map.values()].at(-1)!)).toMatchObject({
+      payload: { de: { title: phase === 'adopted' ? 'Local' : 'Private' } }, recovery: { attempts: [] },
+    });
+    expect(f.adoptions).toEqual([]);
+  });
+  it.each(['same', 'new'])('does not retire an earlier uncertain attempt on refusal of the %s save identity', async mode => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    let sends = 0;
+    f.handle(async (_url, init) => {
+      if (!init?.method) return response({ key: 'contact', de: {}, en: {}, ownerUserId: f.owner, lastSaveId: null, updatedAt: '2026-10-01T00:00:00.000Z' });
+      if (++sends === 1) throw new Error('lost');
+      return response({ code: 'page_scope_changed' }, 409);
+    });
+    expect(await f.save()).toBe(false);
+    const pending = f.recovery.exportState().attempts;
+    expect(pending).toHaveLength(1);
+    if (mode === 'new') f.edit('Different');
+    expect(await f.save()).toBe(false);
+    expect(f.guard.tryRestore()?.recovery).toMatchObject({ attempts: pending });
+    expect(f.recovery.pageDecisionReady()).toBe(false);
+    expect(f.adoptions).toEqual([]);
+    expect(sends).toBe(2);
+  });
   it('preserves dirty pages, clean pages with pending attempts and pristine stories on owner loss', async () => {
     const dirty = fixture({ kind: 'pages', resource: 'about' });
     dirty.edit('Unsaved heading');
