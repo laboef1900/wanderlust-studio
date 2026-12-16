@@ -10,13 +10,29 @@
     if (!response.ok) { const error = new Error(body.error || text('Failed')); error.status = response.status; error.body = body; throw error; }
     return body;
   }
-  async function remove(key) {
-    const info = await request('/' + encodeURIComponent(key) + '/deletion');
+  function timestamp(value) {
+    return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+  }
+  async function remove(key, current) {
+    const path = '/' + encodeURIComponent(key);
+    const info = await request(path + '/deletion', { cache: 'no-store' });
+    if (info?.key !== key || !timestamp(info.updatedAt) || !timestamp(info.navigationUpdatedAt)) {
+      throw new Error(text('DeleteUnavailable'));
+    }
+    if (!current()) throw new Error(text('Changed'));
+    const { updatedAt, navigationUpdatedAt } = info;
     const scope = text('DeleteScope', { kind: kind(key), de: info.titles.de, en: info.titles.en,
       paths: info.paths.join(' · ') || text('None'), revisions: info.revisions,
       navigation: info.navigation.map((item) => item.slot + ': ' + (item.label?.en || item.label?.de || kind(key))).join(', ') || text('None'), references: info.bodyReferences });
     if (!await root.AdminConfirm.ask({ title: text('Delete'), body: scope, confirmLabel: text('Delete'), danger: true })) return null;
-    return request('/' + encodeURIComponent(key), { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ updatedAt: info.updatedAt }) });
+    if (!current()) throw new Error(text('Changed'));
+    try {
+      return await request(path, { method: 'DELETE', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ updatedAt, navigationUpdatedAt }) });
+    } catch (error) {
+      if (error.status === 409 && error.body.code === 'conflict') throw new Error(text('DeleteChanged'));
+      throw error;
+    }
   }
   root.PagesUI = { text, localize, kind, paths, request, remove };
 })(window);

@@ -7,28 +7,57 @@ import { browserScript, galleryCodecBindings } from './gallery-browser-module.js
 import { markdownEditorDouble, type MarkdownEditor } from './page-editor-double.js';
 import { ui } from '../../site/src/i18n/ui.js';
 const stamp = '2026-10-29T00:00:00.000Z';
+const navigationUpdatedAt = '2026-10-29T00:01:00.000Z';
+const nextNavigation = '2026-10-29T00:02:00.000Z';
+const revision = { id: 'rev-1', savedAt: '2026-10-29T10:05:00.000Z', title: 'Earlier German heading' };
+const impact = (key: string, version = navigationUpdatedAt) => ({
+  key, titles: { de: 'Kontakt', en: 'Contact' }, paths: ['/de-contact/', '/en/en-contact/'], revisions: 3,
+  navigation: [{ slot: 'footer', index: 0, label: { en: version === navigationUpdatedAt ? 'Write to Simon' : 'New footer link' } }],
+  bodyReferences: 2, updatedAt: stamp, navigationUpdatedAt: version,
+});
+const response = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+type Reply = { ok: boolean; status: number; json(): Promise<unknown> } | undefined;
+type Intercept = (url: string, init: RequestInit) => Reply | Promise<Reply>;
+type Request = { url: string; init: RequestInit };
+const deletions = (requests: Request[]) => requests.filter(({ init }) => init.method === 'DELETE').map(({ init }) => JSON.parse(String(init.body)));
+const pageWrites = (requests: Request[]) => requests.filter(({ url, init }) => url.startsWith('/pages/') && init.method);
 const copy = { en: Object.fromEntries(Object.entries(ui.en).filter(([key]) => key.startsWith('editor.chrome.')).map(([key, value]) => [key.slice(14), value])) };
 const galleryCopy = { en: Object.fromEntries(Object.entries(ui.en).filter(([key]) => key.startsWith('editor.gallery.')).map(([key, value]) => [key.slice('editor.gallery.'.length), value])) };
 const buildCopy = Object.fromEntries(['de', 'en'].map(locale => [locale, Object.fromEntries(Object.entries(ui[locale as 'de' | 'en']).filter(([key]) => key.startsWith('admin.build.')).map(([key, value]) => [key.slice(12), value]))]));
 const owner = '11111111-1111-4111-8111-111111111111';
 type UnloadEvent = { defaultPrevented: boolean; returnValue?: string; preventDefault(): void };
 async function settle() { for (let i = 0; i < 40; i++) await Promise.resolve(); }
-async function editor(key = 'contact', status = 'draft', prepare = false, options: { storage?: Map<string, string>; userId?: string; singleLocale?: boolean; revisions?: { id: string; savedAt: string; title: string }[] } = {}) {
+async function answer(dom: { document: { getElementById(id: string): EditorElement | null }; flushDialogEvents(): void }, choice: 'ok' | 'cancel' | 'Escape') {
+  const dialog = dom.document.getElementById('adminConfirm')!;
+  expect(dialog.open).toBe(true);
+  if (choice === 'Escape') dialog.fire('keydown', { key: 'Escape' });
+  else { dialog.returnValue = choice; dialog.close(); }
+  dom.flushDialogEvents();
+  await settle();
+}
+async function editor(key = 'contact', status = 'draft', prepare = false, options: {
+  storage?: Map<string, string>; session?: Map<string, string>; userId?: string; singleLocale?: boolean;
+  revisions?: typeof revision[]; nativeConfirm?: boolean; intercept?: Intercept;
+} = {}) {
   const html = readFileSync('public/about.html', 'utf8'); const dom = editorDocument(html);
   const el = (id: string) => { const node = dom.document.getElementById(id); if (!node) throw new Error(id); return node; };
   const locale = (locale: 'de' | 'en') => ({ locale, title: locale + ' title', bodyMarkdown: locale + ' body', images: {}, slug: key === 'about' ? '' : locale + '-contact', publishedAt: status === 'published' && !(prepare && locale === 'en') ? stamp : null });
   const page = { key, status, updatedAt: stamp, de: locale('de'), en: locale('en') };
-  const requests: { url: string; init: RequestInit }[] = []; const questions: { title: string; body: string }[] = [];
+  const requests: Request[] = []; const questions: { title: string; body: string }[] = [];
   let confirmed = true; let failure: { status: number; body: object } | null = null;
   let lifecycleWait: Promise<void> | undefined;
-  let unload: ((event: UnloadEvent) => void) | undefined;
+  const listeners = new Map<string, ((event: UnloadEvent) => void)[]>();
+  function dispatch(type: string) {
+    const event: UnloadEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    for (const listener of listeners.get(type) ?? []) listener(event);
+    return event;
+  }
   const storage = options.storage ?? new Map<string, string>();
-  const session = new Map<string, string>();
+  const session = options.session ?? new Map<string, string>();
   const userId = options.userId ?? owner;
   const timers = new Map<number, () => void>();
   let timerId = 0;
   const editors: MarkdownEditor[] = [];
-  const response = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
   const context: Record<string, unknown> = {
     document: dom.document, URLSearchParams, EasyMDE: markdownEditorDouble({ document: dom.document, editors }), EditorCopy: copy, BuildCopy: buildCopy,
     EditorGalleryCopy: galleryCopy, EditorGalleryImageOrigin: 'https://journal.test',
@@ -45,20 +74,27 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
     sessionStorage: { getItem: (key: string) => session.get(key) ?? null, setItem: (key: string, value: string) => session.set(key, value), removeItem: (key: string) => session.delete(key) },
     setTimeout: (callback: () => void) => { const id = ++timerId; timers.set(id, callback); return id; },
     clearTimeout: (id: number) => timers.delete(id),
-    addEventListener: (type: string, callback: (event: UnloadEvent) => void) => { if (type === 'beforeunload') unload = callback; },
+    addEventListener: (type: string, callback: (event: UnloadEvent) => void) => listeners.set(type, [...listeners.get(type) ?? [], callback]),
     Auth: { ensureAuthed: async () => ({ userId, isAdmin: true }), renderHeader() {}, setPageTitle() {} },
     AdminConfirm: { ask: async (question: { title: string; body: string }) => { questions.push(question); return confirmed; } },
     fetch: async (url: string, init: RequestInit = {}) => {
       requests.push({ url, init });
+      if (options.intercept) {
+        const override = await options.intercept(url, init);
+        if (override) return override;
+      }
+      if (url === '/auth/me') return response({ userId });
       if (init.method === 'POST' && lifecycleWait) await lifecycleWait;
       if (init.method && failure) return response(failure.body, failure.status);
       if (url === '/language') return response({ primary: 'de', locales: prepare || options.singleLocale ? ['de'] : ['de', 'en'], updatedAt: stamp, lockedAt: null });
       if (url === '/pages') return response({ pages: [{ key, known: true, defaults: { de: 'kontakt', en: 'contact' } }] });
       if (url.endsWith('/revisions')) return response(options.revisions ?? []);
-      const revision = options.revisions?.find((rev) => url === '/pages/' + key + '/revisions/' + rev.id);
-      if (revision) return response({ ...revision, snapshot: { de: { ...page.de, title: 'Earlier German heading', bodyMarkdown: 'Earlier German body' }, en: page.en } });
-      if (url.endsWith('/deletion')) return response({ key, titles: { de: page.de.title, en: page.en.title }, paths: ['/de-contact/', '/en/en-contact/'], revisions: 3,
-        navigation: [{ slot: 'footer', label: { en: 'Write to Simon' } }], bodyReferences: 2, updatedAt: stamp });
+      const selected = options.revisions?.find((rev) => url === '/pages/' + key + '/revisions/' + rev.id);
+      if (selected) return response({ ...selected, snapshot: {
+        de: { ...page.de, title: selected.title, bodyMarkdown: 'Earlier German body', slug: 'old-contact', images: { 'https://journal.test/old': { width: 40, height: 30 } } },
+        en: { ...page.en, title: 'Earlier English heading', bodyMarkdown: 'Earlier English body', slug: 'earlier-contact' },
+      } });
+      if (url.endsWith('/deletion')) return response(impact(key));
       if (init.method === 'PUT') {
         const sent = JSON.parse(String(init.body));
         if (sent.updatedAt !== page.updatedAt) return response({ code: 'conflict' }, 409);
@@ -74,24 +110,331 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   // admin-ui.js first: build-reporting.js formats through AdminFormat. No RichTextEditor is
   // installed, so the production bridge falls back to the Markdown view, as in the story editor's tests.
   for (const file of ['admin-ui.js', 'build-reporting.js', 'draft-guard.js', 'language.js', 'tabs.js', 'link-dialog.js', 'editor-rich-bridge.js', 'manuscript-bar.js', 'media-api.js', 'gallery-library.js', 'posts-filter.js', 'pages-ui.js', 'about-equipment.js', 'gallery-fence.js', 'gallery-metadata-warnings.js', 'write-recovery.js']) vm.runInContext(browserScript(file), context);
+  if (options.nativeConfirm) vm.runInContext(browserScript('admin-confirm.js'), context);
   // The page script is a module (it imports the gallery fence); run its body.
   const start = html.lastIndexOf('<script type="module">');
   vm.runInContext(html.slice(html.indexOf("'use strict'", start), html.lastIndexOf('</script>')), context);
   await settle();
   return {
-    dom, el, requests, questions, page, context, storage, editors,
+    dom, el, requests, questions, page, context, storage, session, editors, dispatch,
+    restore: (index = 0) => el('revisionsList').querySelectorAll('button')[index]!,
     confirm(value: boolean) { confirmed = value; },
     fail(status: number, body: object) { failure = { status, body }; },
     pauseLifecycle() { const gate = Promise.withResolvers<void>(); lifecycleWait = gate.promise; return gate.resolve; },
     flushStash() { for (const [id, callback] of timers) { timers.delete(id); callback(); } },
     /** What the Pages list would show after this editor navigated away. */
     flash: () => vm.runInContext('AdminFlash.take()', context) as string,
-    beforeUnload() {
-      const event: UnloadEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
-      unload?.(event); return event;
+    beforeUnload: () => dispatch('beforeunload'),
+    hide() {
+      Object.assign(dom.document, { visibilityState: 'hidden' });
+      dispatch('visibilitychange'); dispatch('pagehide');
     },
   };
 }
+
+async function localDraft() {
+  const h = await editor();
+  h.el('deTitle').value = 'Local heading'; h.el('deTitle').fire('input');
+  h.editors[0]!.codemirror.replaceSelection('Local ');
+  h.flushStash();
+  return h.storage;
+}
+
+describe('page bootstrap and local recovery', () => {
+  it('only retires the approved original after save, preserving independent work from a different tab', async () => {
+    const storage = await localDraft();
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true });
+    const other = await localDraft();
+    for (const [key, raw] of other) storage.set(key, raw);
+    await answer(h.dom, 'ok');
+    h.el('deTitle').value = 'My edit'; h.el('deTitle').fire('input');
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests)).toHaveLength(1);
+    expect([...storage]).toEqual([...other]);
+  });
+
+  it('never stashes the nonempty server page while waiting or declining; a fresh tab restores, edits and saves the real copy', async () => {
+    const storage = await localDraft();
+    const original = [...storage];
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true });
+    expect(h.el('adminConfirm').open).toBe(true);
+    expect(h.editors[0]!.value()).toBe('de body');
+    h.flushStash(); h.hide();
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    expect([...storage]).toEqual(original);
+    await answer(h.dom, 'Escape');
+    h.flushStash(); h.hide();
+    expect([...storage]).toEqual(original);
+    const same = await editor('contact', 'draft', false, { storage, session: h.session });
+    expect(same.questions).toEqual([]);
+    expect(same.el('deTitle').value).toBe('de title');
+    const reopened = await editor('contact', 'draft', false, { storage });
+    expect(reopened.el('deTitle').value).toBe('Local heading');
+    expect(reopened.editors[0]!.value()).toBe('Local de body');
+    expect(reopened.requests.filter(({ url }) => url === '/pages/contact')).toHaveLength(2);
+    expect(pageWrites(reopened.requests)).toEqual([]);
+    reopened.editors[1]!.codemirror.replaceSelection('More ');
+    reopened.el('saveBtn').click(); await settle();
+    const writes = pageWrites(reopened.requests);
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0]!.init.body))).toMatchObject({ updatedAt: stamp, expectedOwnerId: owner,
+      de: { title: 'Local heading', bodyMarkdown: 'Local de body' }, en: { bodyMarkdown: 'More en body' } });
+    expect(reopened.beforeUnload().defaultPrevented).toBe(false);
+    expect(storage.size).toBe(0);
+  });
+
+  it('does not install a delayed server body over input or allow an unbased save', async () => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { intercept: url => url === '/pages/contact' ? gate.promise : undefined });
+    expect(h.el('tab-de').hasAttribute('inert')).toBe(true);
+    h.el('deTitle').value = 'Before load'; h.el('deTitle').fire('input');
+    h.editors[0]!.codemirror.replaceSelection('Before load body');
+    gate.resolve(undefined); await settle();
+    expect(h.el('deTitle').value).toBe('Before load');
+    expect(h.editors[0]!.value()).toBe('Before load body');
+    expect(h.el('actionStatus').textContent).toBe(copy.en.pagesChanged);
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+  });
+
+  it.each(['ok', 'cancel'] as const)('does not apply a stale %s over real typing or dismiss the original record', async choice => {
+    const storage = await localDraft();
+    const [key, raw] = [...storage][0]!;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true });
+    h.el('enTitle').value = 'Other work'; h.el('enTitle').fire('input');
+    await answer(h.dom, choice);
+    expect(h.el('enTitle').value).toBe('Other work');
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(h.session.size).toBe(0);
+    h.flushStash();
+    expect(storage.get(key)).toBe(raw);
+    expect([...storage.values()].map(value => JSON.parse(value).payload.en.title)).toContain('Other work');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+  });
+
+  it.each(['ok', 'cancel'] as const)('rejects %s when another tab replaces the offered bytes at the same key', async choice => {
+    const storage = await localDraft();
+    const [key, raw] = [...storage][0]!;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true });
+    const changed = JSON.parse(raw); changed.payload.de.title = 'Other tab';
+    storage.set(key, JSON.stringify(changed));
+    await answer(h.dom, choice);
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.session.size).toBe(0);
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    const again = await editor('contact', 'draft', false, { storage, session: h.session });
+    expect(again.el('deTitle').value).toBe('Other tab');
+  });
+
+  it.each(['bootstrap', 'prompt'])('pauses on owner loss during %s without a blank or pristine stash', async phase => {
+    const storage = await localDraft();
+    const original = [...storage];
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url === '/auth/me') return phase === 'bootstrap' ? response({}, 401) : response({ userId: '22222222-2222-4222-8222-222222222222' });
+      if (phase === 'bootstrap' && url === '/pages/contact') return gate.promise;
+    } });
+    h.dispatch('focus'); await settle();
+    expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeOwnerChanged);
+    if (phase === 'prompt') await answer(h.dom, 'ok');
+    else { gate.resolve(undefined); await settle(); }
+    h.flushStash(); h.hide();
+    expect(h.el('deTitle').value).not.toBe('Local heading');
+    expect([...storage]).toEqual(original);
+    expect(h.session.size).toBe(0);
+    const again = await editor('contact', 'draft', false, { storage, session: h.session });
+    expect(again.el('deTitle').value).toBe('Local heading');
+  });
+
+  it('reconciles a restored attempt by receipt without replaying it or cleaning later typing', async () => {
+    const first = await editor();
+    first.editors[0]!.codemirror.replaceSelection('Pending ');
+    first.fail(500, {}); first.el('saveBtn').click(); await settle();
+    const sent = JSON.parse(String(pageWrites(first.requests)[0]!.init.body));
+    const gate = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { storage: first.storage, intercept(url) {
+      if (url === '/pages/contact' && ++reads === 2) return gate.promise;
+    } });
+    expect(h.editors[0]!.value()).toBe('Pending de body');
+    h.editors[1]!.codemirror.replaceSelection('After receipt ');
+    gate.resolve(response({ ...h.page, ...sent, ownerUserId: owner, lastSaveId: sent.saveId, updatedAt: nextNavigation }));
+    await settle();
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect([...h.storage.values()].map(raw => JSON.parse(raw))).toContainEqual(expect.objectContaining({
+      payload: expect.objectContaining({ en: expect.objectContaining({ bodyMarkdown: 'After receipt en body' }) }),
+      recovery: expect.objectContaining({ baseUpdatedAt: nextNavigation, attempts: [] }),
+    }));
+  });
+});
+
+describe('page revision consent', () => {
+  it('loads a clean revision without a question and keeps the page save base, not the revision date', async () => {
+    const h = await editor('contact', 'draft', false, { revisions: [revision] });
+    h.restore().click(); await settle();
+    expect(h.questions).toEqual([]);
+    expect(h.el('deSlug').value).toBe('old-contact');
+    expect(h.editors[1]!.value()).toBe('Earlier English body');
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    h.el('saveBtn').click(); await settle();
+    expect(JSON.parse(String(pageWrites(h.requests)[0]!.init.body))).toMatchObject({ updatedAt: stamp,
+      de: { images: { 'https://journal.test/old': { width: 40, height: 30 } } } });
+  });
+
+  it('serializes requests, asks after a held read, and preserves both documents, images, history and recovery on Escape', async () => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true,
+      revisions: [revision, { ...revision, id: 'rev-2' }], intercept: url => url.endsWith('/rev-1') ? gate.promise : undefined });
+    h.restore().click(); h.restore(1).click(); await settle();
+    expect(h.requests.filter(({ url }) => url.includes('/revisions/'))).toHaveLength(1);
+    expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
+    h.el('deTitle').value = 'Current title'; h.el('deTitle').fire('input');
+    h.el('enSlug').value = 'current-slug'; h.el('enSlug').fire('input');
+    const cm = h.editors[0]!.codemirror;
+    cm.replaceSelection('Current '); h.flushStash();
+    const original = [...h.storage];
+    h.restore().focus();
+    gate.resolve(undefined); await settle();
+    expect(h.el('adminConfirmBody').textContent).toContain('Earlier German heading');
+    expect(h.el('adminConfirmBody').textContent).toContain(vm.runInContext(`AdminFormat.dateTime("${revision.savedAt}")`, h.context));
+    expect(h.el('adminConfirmBody').textContent).toContain('DE, EN');
+    expect(h.el('adminConfirmBody').textContent).toContain('Nothing will be saved or published.');
+    expect(h.dom.document.activeElement).toBe(h.el('adminConfirmCancel'));
+    await answer(h.dom, 'Escape');
+    expect(h.dom.document.activeElement).toBe(h.restore());
+    expect(h.el('deTitle').value).toBe('Current title');
+    expect(h.el('enSlug').value).toBe('current-slug');
+    expect(cm.getValue()).toBe('Current de body');
+    expect(h.editors[1]!.value()).toBe('en body');
+    h.flushStash();
+    expect([...h.storage]).toEqual(original);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(JSON.parse([...h.storage.values()][0]!).payload.de.images).toEqual({});
+    cm.undo();
+    expect(cm.getValue()).toBe('de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('rechecks the generation after consent, even when a change was undone; a fresh approval resets undo without writing', async () => {
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision] });
+    const cm = h.editors[0]!.codemirror;
+    cm.replaceSelection('Unsent '); h.restore().click(); await settle();
+    cm.replaceSelection('temporary'); cm.undo();
+    await answer(h.dom, 'ok');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(cm.getValue()).toBe('Unsent de body');
+    h.restore().click(); await settle(); await answer(h.dom, 'ok');
+    cm.undo();
+    expect(cm.getValue()).toBe('Earlier German body');
+    expect(h.el('enTitle').value).toBe('Earlier English heading');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('refuses an approved revision after an account pause', async () => {
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision],
+      intercept: url => url === '/auth/me' ? response({}, 401) : undefined });
+    h.editors[0]!.codemirror.replaceSelection('Mine ');
+    h.restore().click(); await settle();
+    h.dispatch('focus'); await settle(); await answer(h.dom, 'ok');
+    expect(h.editors[0]!.value()).toBe('Mine de body');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('does not share the revision answer with a competing live Save', async () => {
+    const h = await editor('contact', 'published', false, { nativeConfirm: true, revisions: [revision] });
+    h.editors[1]!.codemirror.replaceSelection('Mine ');
+    h.restore().click(); await settle();
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    await answer(h.dom, 'ok');
+    expect(h.editors[1]!.value()).toBe('Earlier English body');
+    expect(h.el('deSlug').value).toBe('de-contact');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('handles legacy slug omission, retains locked slugs, and still validates a restored blank heading', async () => {
+    const row = { title: '', bodyMarkdown: 'Legacy', images: {} };
+    const h = await editor('contact', 'published', false, { revisions: [revision], intercept: url => url.endsWith('/rev-1')
+      ? response({ ...revision, title: '', snapshot: { de: { ...row, locale: 'de' }, en: { ...row, locale: 'en', slug: 'older' } } }) : undefined });
+    h.editors[0]!.codemirror.replaceSelection('Unsent ');
+    h.restore().click(); await settle();
+    expect(h.questions[0]!.body).toContain(copy.en.revisionUntitled);
+    expect(h.el('deSlug').value).toBe('de-contact');
+    expect(h.el('enSlug').value).toBe('en-contact');
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('deTitle').getAttribute('aria-invalid')).toBe('true');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('confirms only the candidate translation and leaves the hidden locale untouched', async () => {
+    const h = await editor('contact', 'published', true, { revisions: [revision] });
+    h.el('enTitle').value = 'My English'; h.el('enTitle').fire('input');
+    h.restore().click(); await settle();
+    expect(h.questions[0]!.body).toContain('for EN.');
+    expect(h.questions[0]!.body).toContain('translation in preparation (English)');
+    expect(h.el('enSlug').value).toBe('earlier-contact');
+    expect(h.editors[1]!.value()).toBe('Earlier English body');
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.editors[0]!.value()).toBe('de body');
+    h.flushStash();
+    expect(JSON.parse([...h.storage.values()][0]!).payload.de.images).toEqual({});
+    expect(pageWrites(h.requests)).toEqual([]);
+    h.el('saveBtn').click(); await settle();
+    const sent = JSON.parse(String(pageWrites(h.requests)[0]!.init.body));
+    expect(sent.de).toBeUndefined();
+    expect(sent).toMatchObject({ updatedAt: stamp, prepareLocale: 'en', en: { title: 'Earlier English heading' } });
+  });
+
+  it.each(['network', 'HTTP', 'invalid second locale'])('leaves the entire dirty form alone on %s failure and allows a fresh read', async failure => {
+    let failed = false;
+    const h = await editor('contact', 'draft', false, { revisions: [revision], intercept(url) {
+      if (failed || !url.endsWith('/rev-1')) return;
+      failed = true;
+      if (failure === 'network') throw new Error('offline');
+      if (failure === 'HTTP') return response({}, 404);
+      const row = { title: 'Old', bodyMarkdown: 'Old body', images: {} };
+      return response({ ...revision, snapshot: { de: { ...row, locale: 'de' }, en: { ...row, locale: 'en', images: [] } } });
+    } });
+    h.editors[0]!.codemirror.replaceSelection('My ');
+    h.flushStash();
+    const original = [...h.storage];
+    h.restore().click(); await settle();
+    expect(h.el('actionError').hidden).toBe(false);
+    expect(h.questions).toEqual([]);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.editors[0]!.value()).toBe('My de body');
+    h.flushStash();
+    expect([...h.storage]).toEqual(original);
+    h.confirm(false); h.restore().click(); await settle();
+    expect(h.questions).toHaveLength(1);
+    expect(h.editors[0]!.value()).toBe('My de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+});
+
+describe('superseded page context', () => {
+  it('refuses a late revision read after the current page was saved, even though the form is clean again', async () => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { revisions: [revision],
+      intercept: url => url.endsWith('/rev-1') ? gate.promise : undefined });
+    h.restore().click();
+    h.editors[0]!.codemirror.replaceSelection('New ');
+    h.el('saveBtn').click(); await settle();
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    gate.resolve(undefined); await settle();
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(h.editors[0]!.value()).toBe('New de body');
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+});
 
 describe('generalized page editor', () => {
   it.each(['about', 'contact', 'privacy', 'legal'])('retains the actual restored base and full copy when rebasing %s', async (key) => {
@@ -200,7 +543,63 @@ describe('generalized page editor', () => {
     expect(h.context.location).toMatchObject({ href: '' });
     h.confirm(true); h.el('deleteBtn').click(); await settle();
     const request = h.requests.find(({ init }) => init.method === 'DELETE')!;
-    expect(JSON.parse(String(request.init.body))).toEqual({ updatedAt: stamp });
+    expect(JSON.parse(String(request.init.body))).toEqual({ updatedAt: stamp, navigationUpdatedAt });
+    expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(2);
+  });
+  it.each(['impact', 'consent', 'delete'])('keeps edits made during %s and never sends a stale delete', async phase => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, intercept(url, init) {
+      if (phase === 'impact' && url.endsWith('/deletion') || phase === 'delete' && init.method === 'DELETE') return gate.promise;
+    } });
+    h.el('deleteBtn').click(); await settle();
+    if (phase === 'delete') await answer(h.dom, 'ok');
+    h.editors[0]!.codemirror.replaceSelection('New ');
+    h.flushStash();
+    const before = [...h.storage];
+    if (phase === 'consent') await answer(h.dom, 'ok');
+    else { gate.resolve(undefined); await settle(); }
+    if (phase === 'impact') expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
+    expect(deletions(h.requests)).toEqual(phase === 'delete' ? [{ updatedAt: stamp, navigationUpdatedAt }] : []);
+    expect(h.context.location).toMatchObject({ href: '' });
+    expect(h.el('actionError').textContent).toBe(phase === 'delete' ? copy.en.pagesDeletedWithEdits : copy.en.pagesChanged);
+    if (phase === 'delete') {
+      expect(h.el('actionStatus').textContent).toContain(ui.en['admin.build.noBuild']);
+      expect(h.el('saveBtn').disabled).toBe(true);
+      expect(h.el('deleteBtn').disabled).toBe(true);
+    }
+    expect([...h.storage]).toEqual(before);
+    expect(h.editors[0]!.value()).toBe('New de body');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+  });
+  it('requires another explicit Delete and fresh review after navigation changed in another tab', async () => {
+    let version = navigationUpdatedAt;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, intercept(url, init) {
+      if (url.endsWith('/deletion')) return response(impact('contact', version));
+      if (init.method === 'DELETE' && JSON.parse(String(init.body)).navigationUpdatedAt !== version) return response({ code: 'conflict' }, 409);
+    } });
+    h.el('deleteBtn').focus(); h.el('deleteBtn').click(); await settle();
+    expect(h.el('adminConfirmBody').textContent).toContain('Write to Simon');
+    version = nextNavigation;
+    await answer(h.dom, 'ok');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesDeleteChanged);
+    expect(h.context.location).toMatchObject({ href: '' });
+    expect(h.dom.document.activeElement).toBe(h.el('deleteBtn'));
+    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }]);
+    expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(1);
+    h.el('deleteBtn').click(); await settle();
+    expect(h.el('adminConfirmBody').textContent).toContain('New footer link');
+    await answer(h.dom, 'ok');
+    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }, { updatedAt: stamp, navigationUpdatedAt: nextNavigation }]);
+    expect(h.context.location).toMatchObject({ href: '/admin/pages.html' });
+  });
+  it.each([{ key: 'legal' }, { updatedAt: null }, { updatedAt: '2026-10-29' }, { navigationUpdatedAt: undefined },
+    { navigationUpdatedAt: 'invalid' }, { navigationUpdatedAt: '2026-10-29T00:01:00Z' }])('refuses mismatched or incomplete impact %j before confirmation', async invalid => {
+    const h = await editor('contact', 'draft', false, { intercept: url => url.endsWith('/deletion') ? response({ ...impact('contact'), ...invalid }) : undefined });
+    h.el('deleteBtn').click(); await settle();
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesDeleteUnavailable);
+    expect(h.questions).toEqual([]);
+    expect(deletions(h.requests)).toEqual([]);
+    expect(h.el('deleteBtn').disabled).toBe(false);
   });
   it('returns to the Pages list after a deletion, carrying the outcome and without an unload prompt', async () => {
     const h = await editor('contact', 'published');
@@ -404,7 +803,7 @@ describe('page catalogue DOM', () => {
   interface ListedPage { key: string; known: boolean; exists: boolean; status: string; deletable: boolean; locales: { de: { title: string }; en: { title: string } } }
   const catalogue = async (options: {
     pages: ListedPage[]; language?: { primary: 'de' | 'en'; locales: ('de' | 'en')[] }; flash?: string; search?: string;
-    deletion?: (pages: ListedPage[]) => ListedPage[];
+    deletion?: (pages: ListedPage[]) => ListedPage[]; intercept?: Intercept;
   }) => {
     const html = readFileSync('public/pages.html', 'utf8'); const dom = editorDocument(html);
     const requests: { url: string; init: RequestInit }[] = []; const titles: string[] = [];
@@ -416,7 +815,11 @@ describe('page catalogue DOM', () => {
       sessionStorage: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); } },
       fetch: async (url: string, init: RequestInit = {}) => {
         requests.push({ url, init });
-        if (url.endsWith('/deletion')) return { ok: true, status: 200, json: async () => ({ titles: { de: 'Kontakt', en: 'Contact' }, paths: ['/contact/'], revisions: 2, navigation: [], bodyReferences: 0, updatedAt: stamp }) };
+        if (options.intercept) {
+          const override = await options.intercept(url, init);
+          if (override) return override;
+        }
+        if (url.endsWith('/deletion')) return response(impact(url.split('/')[2]!));
         if (init.method === 'DELETE') { pages = options.deletion!(pages); return { ok: true, status: 200, json: async () => ({ deleted: true }) }; }
         return { ok: true, status: 200, json: async () => ({ pages, language: options.language ?? { primary: 'en', locales: ['en'] } }) };
       },
@@ -496,6 +899,49 @@ describe('page catalogue DOM', () => {
     expect(h.dom.document.activeElement).toBe(remove);
     expect(h.requests.some(({ init }) => init.method === 'DELETE')).toBe(false);
     expect(h.list.querySelector('button')).toBe(remove);
+  });
+
+  it('binds overlapping row reads to the one displayed decision', async () => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await catalogue({ pages: [page('contact'), page('legal', { exists: true })], deletion: pages => pages,
+      intercept: url => url === '/pages/contact/deletion' ? gate.promise : undefined });
+    const [contact, legal] = h.list.querySelectorAll('button');
+    contact!.click(); legal!.click(); await settle();
+    const body = h.dom.document.getElementById('adminConfirmBody')!;
+    expect(body.textContent).toContain(copy.en.pagesLegal);
+    gate.resolve(undefined); await settle();
+    expect(body.textContent).toContain(copy.en.pagesLegal);
+    await answer(h.dom, 'ok');
+    expect(h.requests.filter(({ init }) => init.method === 'DELETE').map(({ url }) => url)).toEqual(['/pages/legal']);
+  });
+
+  it('requires fresh catalogue impact and another decision after conflict, without automatically retrying', async () => {
+    let version = navigationUpdatedAt;
+    const h = await catalogue({ pages: [page('contact')], deletion: pages => pages.map(item => ({ ...item, exists: false })),
+      intercept(url, init) {
+        if (url.endsWith('/deletion')) return response(impact('contact', version));
+        if (init.method === 'DELETE' && version === navigationUpdatedAt) return response({ code: 'conflict' }, 409);
+      } });
+    const remove = h.list.querySelector('button')!;
+    remove.click(); await settle(); await answer(h.dom, 'ok');
+    expect(h.dom.document.getElementById('pagesError')!.textContent).toBe(copy.en.pagesDeleteChanged);
+    expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(1);
+    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }]);
+    version = nextNavigation;
+    remove.click(); await settle();
+    expect(h.dom.document.getElementById('adminConfirmBody')!.textContent).toContain('New footer link');
+    await answer(h.dom, 'ok');
+    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }, { updatedAt: stamp, navigationUpdatedAt: nextNavigation }]);
+    expect(h.list.textContent).toContain(copy.en.pagesMissing);
+  });
+
+  it('rejects an old server impact from the catalogue without opening a destructive dialog', async () => {
+    const h = await catalogue({ pages: [page('contact')], intercept: url => url.endsWith('/deletion')
+      ? response({ ...impact('contact'), navigationUpdatedAt: undefined }) : undefined });
+    h.list.querySelector('button')!.click(); await settle();
+    expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
+    expect(h.dom.document.getElementById('pagesError')!.textContent).toBe(copy.en.pagesDeleteUnavailable);
+    expect(deletions(h.requests)).toEqual([]);
   });
 
   it('hands keyboard focus to the row’s Create link after deleting its page', async () => {

@@ -31,7 +31,11 @@ export class MarkdownEditor {
     },
     setOption() {},
     refresh() {},
-    clearHistory() {},
+    clearHistory: () => { this.undo.length = 0; },
+    undo: () => {
+      const previous = this.undo.pop();
+      if (previous !== undefined) this.value(previous);
+    },
     scrollIntoView() {},
     focus: () => this.input.focus(),
     getValue: () => this.text,
@@ -54,6 +58,7 @@ export class MarkdownEditor {
       for (const callback of this.cursorChanges) callback();
     },
     replaceSelection: (value: string) => {
+      this.undo.push(this.text);
       this.text = this.text.slice(0, this.cursor) + value + this.text.slice(this.cursor);
       this.cursor += value.length;
       for (const callback of this.changes) callback();
