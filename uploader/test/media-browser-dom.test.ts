@@ -1640,6 +1640,79 @@ describe('folder and move ambiguous outcomes', () => {
     expect(writes).toEqual(counts.map(() => ({ keys: ['a', 'b', 'c'], folder: 'Trips' })));
   });
 
+  it.each(['folder', 'search', 'status', 'recursive', 'alt', 'page'])(
+    'restores the total after %s navigation, even when an upload wins and move reconciliation finishes last', async action => {
+      const page = loadPage({ folders: ['Trips'], request: url => {
+        if (url === '/media/move') return reply({ ok: true, moved: 1 });
+      } });
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [item('a')], total: 61 });
+      await page.flush();
+      tiles(page)[0]!.click();
+      page.el('moveSelected').click();
+      await page.flush();
+      const reconciliation = page.listRequests.shift()!;
+      expect(page.el('out').textContent).toBe('1 photo moved.');
+      if (action === 'folder') page.el('folderTree').querySelectorAll('button')[1]!.click();
+      if (action === 'search') {
+        page.el('fSearch').value = 'dawn';
+        page.el('fSearch').dispatch('input');
+        runTimers(page.timers);
+      }
+      if (action === 'status') { page.el('fStatus').value = 'ready'; page.el('fStatus').dispatch('change'); }
+      if (action === 'recursive') { page.el('fRecursive').checked = false; page.el('fRecursive').dispatch('change'); }
+      if (action === 'alt') { page.el('fAlt').value = 'missing'; page.el('fAlt').dispatch('change'); }
+      if (action === 'page') page.el('nextPage').click();
+      const navigation = page.listRequests.shift()!;
+      expect(navigation.url).not.toBe(reconciliation.url);
+      const winner = await uploadRefresh(page, 'new');
+      expect(winner.url).toBe(navigation.url);
+      const total = action === 'page' ? 62 : 2;
+      winner.resolve({ items: [item('b'), item('new')], total });
+      await page.flush();
+      expect(page.el('out').textContent).toBe(`${total} photos`);
+      navigation.fail(503, 'superseded');
+      reconciliation.resolve({ items: [item('a')], total: 61 });
+      await page.flush();
+      expect(page.el('out').textContent).toBe(`${total} photos`);
+      expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b', 'new']);
+    });
+
+  it.each(['pending', 'settled'])('keeps a late move count alongside the total of the %s destination query', async order => {
+    const held = Promise.withResolvers<unknown>();
+    const page = loadPage({ folders: ['Trips'], request: url => url === '/media/move' ? held.promise : undefined });
+    await showLibrary(page, [item('a'), item('b'), item('c')]);
+    tiles(page)[0]!.click();
+    page.el('moveSelected').click();
+    await page.flush();
+    page.el('folderTree').querySelectorAll('button')[1]!.click();
+    const folder = page.listRequests.shift()!;
+    if (order === 'settled') {
+      folder.resolve({ items: [item('d'), item('e')], total: 2 });
+      await page.flush();
+      expect(page.el('out').textContent).toBe('2 photos');
+    }
+    held.resolve(await reply({ ok: true, moved: 1 }));
+    await page.flush();
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').textContent).not.toContain('3 photos');
+    if (order === 'settled') expect(page.el('out').textContent).toContain('2 photos');
+    const reconciliation = page.listRequests.shift()!;
+    expect(reconciliation.url).toBe(folder.url);
+    reconciliation.resolve({ items: [item('d'), item('e')], total: 2 });
+    await page.flush();
+    if (order === 'pending') { folder.fail(503, 'superseded'); await page.flush(); }
+    expect(page.el('out').textContent).toBe('1 photo moved. · 2 photos');
+    expect(page.el('out').adjacent).toEqual([]);
+    const later = await uploadRefresh(page, 'new');
+    later.resolve({ items: [item('d'), item('e'), item('new')], total: 3 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe('1 photo moved. · 3 photos');
+    page.el('folderTree').querySelectorAll('button')[0]!.click();
+    await showLibrary(page, [item('a')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+  });
+
   it('retires only the successful move, including manual retries, and hands off only lost focus', async () => {
     const writes: unknown[] = [], lookups: unknown[] = [];
     const retry = Promise.withResolvers<unknown>();
@@ -2093,6 +2166,44 @@ describe('media conditional save recovery in real consumers', () => {
         expect(page.el('dUnsaved').hidden).toBe(true);
       });
   }
+
+  it('retires a reconciled receipt on search without clearing newer edits or another move’s evidence', async () => {
+    let moves = 0;
+    const held = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/media/move') return ++moves === 1 ? response(503, {}) : response(200, { ok: true, moved: 1 });
+      if (url === '/media/lookup') return response(200, { items: [{ key: 'a', folder: 'Observed' }] });
+      if (init?.method === 'PATCH') return held.promise;
+    } });
+    await open(page);
+    page.el('moveSelected').click();
+    await showLibrary(page, [item('a')]);
+    const evidence = page.el('out').adjacent[0]!;
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    await page.flush();
+    change(page, 'dTitle', 'Still editing');
+    const stored = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    held.resolve(await response(200, stored));
+    await showLibrary(page, [stored]);
+    page.el('moveSelected').click();
+    await showLibrary(page, [stored]);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    page.el('fSearch').value = 'dawn';
+    page.el('fSearch').dispatch('input');
+    runTimers(page.timers);
+    await showLibrary(page, []);
+    const status = page.el('out').textContent;
+    expect(status).toContain('0 photos');
+    expect(status).not.toContain('moved');
+    expect(status).toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+    expect(page.el('dTitle').value).toBe('Still editing');
+    expect(page.el('out').adjacent).toEqual([evidence]);
+    expect(evidence.textContent).toContain('a: Observed');
+    expect(evidence.querySelectorAll('button').filter(button => !button.hidden && !button.disabled)
+      .map(button => button.textContent)).toEqual([ui.en['editor.chrome.writeCheckAgain'], ui.en['editor.chrome.moveAgain']]);
+    expect(moves).toBe(2);
+  });
 
   it('keeps newer edits and session recovery visible when a pending move succeeds, without replaying writes', async () => {
     const patch = Promise.withResolvers<unknown>(), move = Promise.withResolvers<unknown>();

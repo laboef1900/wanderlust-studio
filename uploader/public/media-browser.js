@@ -63,8 +63,10 @@
     detailRecovery: null,
     detailObservation: null,
     detailChanged: null, // only this session's acknowledged write, never inferred by a read
-    detailPanel: { key: null, result: '' }, // stable across clean redraws, replaced on close or switch
-    moveResult: '',
+    detailPanel: { key: null, result: null }, // stable across clean redraws, replaced on close or switch
+    viewId: 0,           // intentional navigation, not reconciliation or upload refreshes
+    listedViewId: 0,     // the view whose total is actually on screen
+    moveResult: null,
     sessionMessage: '',
     gridStale: false,
     notice: '',
@@ -242,8 +244,16 @@
   // The grid count is a fallback, not a write receipt. Keep the latest move,
   // this panel's save and any session or refresh problem independently visible.
   function renderStatus() {
-    var text = [state.sessionMessage, state.detailPanel.result, state.moveResult,
-      state.gridStale && copy.mediaGridStale, state.notice].filter(Boolean).join(' ') || photos(state.total);
+    var move = state.moveResult;
+    var text = [state.sessionMessage, state.detailPanel.result?.message, move?.message,
+      state.gridStale && copy.mediaGridStale, state.notice].filter(Boolean).join(' ');
+    // After navigation, a delayed receipt belongs alongside the new total,
+    // not in its place. Never pair it with a total from a still-pending view.
+    var receipt = move || state.detailPanel.result;
+    if (!text) text = photos(state.total);
+    else if (receipt && receipt.viewId !== state.viewId && state.listedViewId === state.viewId) {
+      text += ' · ' + photos(state.total);
+    }
     if ($('out').textContent !== text) $('out').textContent = text;
   }
   function say(msg) {
@@ -251,7 +261,7 @@
     renderStatus();
   }
   function detailResult(message) {
-    state.detailPanel.result = message;
+    state.detailPanel.result = message ? { viewId: state.viewId, message: message } : null;
     say('');
   }
   function photos(n) { return window.AdminFormat.count(n, 'photo'); }
@@ -302,6 +312,12 @@
   var foregroundPending = false;
   var foregroundMessage;
 
+  function navigate(msg) {
+    state.viewId++;
+    state.moveResult = null;
+    return reload(msg);
+  }
+
   async function reload(msg, background) {
     var ticket = loads.next();
     // A newer completion request may win the response race, but must still
@@ -334,6 +350,7 @@
       state.page = query.page;
       state.items = res.items;
       state.total = res.total;
+      state.listedViewId = state.viewId;
       state.altMissing = Number(res.altMissing) || 0;
       state.folders = folders;
       // Drop selections for photos no longer in view.
@@ -397,7 +414,7 @@
       btn.addEventListener('click', function () {
         state.folder = path;
         state.page = 1;
-        reload();
+        navigate();
       });
       li.appendChild(btn);
       list.appendChild(li);
@@ -503,7 +520,7 @@
     state.page = 1;
     $('fAlt').value = state.alt;
     if (altMenu) altMenu.sync();
-    reload();
+    navigate();
   }
 
   function fillFolderSelect(select, folders, selected) {
@@ -672,7 +689,7 @@
     var selectionChanged = state.detailPanel.key !== state.detailKey;
     if (selectionChanged) {
       detailRefresh.beginAction();
-      state.detailPanel = { key: state.detailKey, result: '' };
+      state.detailPanel = { key: state.detailKey, result: null };
       state.detailObservation = null;
       state.detailChanged = null;
       renderStatus();
@@ -1071,7 +1088,7 @@
   function markDetailDirty() {
     state.detailGeneration++;
     state.detailDirty = true;
-    if (state.detailPanel.result === copy.mediaConditionalSaved) detailResult('');
+    if (state.detailPanel.result?.message === copy.mediaConditionalSaved) detailResult('');
     var hint = $('dUnsaved');
     if (hint) hint.hidden = false;
   }
@@ -1681,23 +1698,23 @@
     $('fSearch').addEventListener('input', api.debounce(function () {
       state.q = $('fSearch').value;
       state.page = 1;
-      reload();
+      navigate();
     }, 200));
     $('fStatus').addEventListener('change', function () {
       state.status = $('fStatus').value;
       state.page = 1;
-      reload();
+      navigate();
     });
     $('fRecursive').addEventListener('change', function () {
       state.recursive = $('fRecursive').checked;
-      reload();
+      navigate();
     });
     $('fAlt').addEventListener('change', function () { setAltFilter($('fAlt').value); });
     $('altMissingAction').addEventListener('click', function () {
       setAltFilter(state.alt === 'missing' ? '' : 'missing');
     });
-    $('prevPage').addEventListener('click', function () { state.page = Math.max(1, state.page - 1); reload(); });
-    $('nextPage').addEventListener('click', function () { state.page += 1; reload(); });
+    $('prevPage').addEventListener('click', function () { state.page = Math.max(1, state.page - 1); navigate(); });
+    $('nextPage').addEventListener('click', function () { state.page += 1; navigate(); });
     // The encoding poll follows the tab: nothing is read while it is hidden.
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) stopPoll(); else schedulePoll();
@@ -1807,9 +1824,10 @@
     async function send() {
       if (busy || (operation.kind === 'move' && !canWrite())) return;
       var retry = !again.hidden;
+      var viewId = state.viewId;
       var restore = window.AdminFocus.hold(again);
       if (operation.kind === 'move' && state.moveResult) {
-        state.moveResult = '';
+        state.moveResult = null;
         renderStatus();
       }
       busy = true; check.hidden = true; again.hidden = true;
@@ -1828,11 +1846,14 @@
           panel.remove();
           state.folder = operation.path;
           state.page = 1;
-          void reload('Folder created.').catch(function () {});
+          void navigate('Folder created.');
           return;
         }
         panel.remove();
-        state.moveResult = fill(acknowledged.moved === 1 ? copy.moveOne : copy.moveCount, { count: acknowledged.moved });
+        state.moveResult = {
+          viewId: viewId,
+          message: fill(acknowledged.moved === 1 ? copy.moveOne : copy.moveCount, { count: acknowledged.moved }),
+        };
         say('');
         void reload();
       } catch (error) {
@@ -1886,7 +1907,7 @@
       try {
         var res = await client.renameFolder(from, to);
         state.folder = to;
-        await reload('Folder renamed (' + photos(res.moved) + ' moved).');
+        await navigate('Folder renamed (' + photos(res.moved) + ' moved).');
       } catch (e) { fail(e); }
     });
     $('deleteFolder').addEventListener('click', async function () {
@@ -1901,7 +1922,7 @@
       try {
         await client.deleteFolder(state.folder);
         state.folder = api.parentOf(state.folder);
-        await reload('Folder deleted.');
+        await navigate('Folder deleted.');
       } catch (e) { fail(e); return; }
       // Delete is disabled for "All photos", so focus moves on to the folder
       // that is now current — the parent, or All photos.
@@ -2016,7 +2037,7 @@
       if (altMenu) altMenu.sync();
       $('fRecursive').checked = true;
       $('fSearch').focus();
-      reload();
+      navigate();
     });
     bindFilters();
     bindUpload();
