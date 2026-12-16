@@ -282,6 +282,7 @@
       Auth.setPageTitle($('pageHeading').textContent);
       for (const locale of ['de', 'en']) $(locale + 'SlugLabel').textContent = PagesUI.text('Slug', { code: locale.toUpperCase() });
       let storedPage = null;
+      let pageDeleted = false;
       let pageDefaults = null;
       const deImages = Object.create(null), enImages = Object.create(null);
       // updatedAt of the page as loaded/last saved in THIS tab. Echoed back on
@@ -694,11 +695,12 @@
           if (!result) return;
           const unchanged = current();
           loadBlocked = true;
+          pageDeleted = true;
+          $('revisionsCard').hidden = true;
           if (!unchanged) {
             // A committed deletion cannot be retried or saved over. Keep the
             // newer form, its unload warning and its recovery records intact.
             for (const id of ['saveBtn', 'publishBtn', 'unpublishBtn', 'previewBtn']) $(id).disabled = true;
-            $('revisionsCard').hidden = true;
             BuildReporting.renderOutcome($('actionStatus'), 'delete', result, { title: PagesUI.kind(KEY) });
             showErr(PagesUI.text('DeletedWithEdits'));
             return;
@@ -718,13 +720,15 @@
       // retry it; an empty list is complete and a receipt starts its own read.
       let revisionRead = null;
       function resumeRevisions() {
-        if (loadBlocked || currentRead() || revisionRead?.complete || revisionRead?.epoch === writeRecovery.ownerEpoch()) return;
+        // An unsafe restored base blocks writes, not the installed page's
+        // history. A deleted page can still back an unsaved local form.
+        if (!storedPage || pageDeleted || currentRead() || revisionRead?.complete || revisionRead?.epoch === writeRecovery.ownerEpoch()) return;
         loadRevisions().catch(() => {});
       }
       async function loadRevisions() {
         const read = { epoch: writeRecovery.ownerEpoch(), complete: false };
         revisionRead = read;
-        const current = () => revisionRead === read && read.epoch === writeRecovery.ownerEpoch();
+        const current = () => !pageDeleted && revisionRead === read && read.epoch === writeRecovery.ownerEpoch();
         const res = await fetch('/pages/' + KEY + '/revisions');
         // Listing revisions is optional, but losing the owner invalidates
         // even a local-copy question that is already on screen.
@@ -824,7 +828,10 @@
           // Legacy records contain both rows even for a one-language form.
           // A hidden difference might be the author's only unsaved edit.
           const hidden = editableLocales[0] === 'de' ? 'en' : 'de';
-          if (!WriteRecovery.sameJSON(payload[hidden], localeObj(hidden))) return false;
+          // Form values may contain suggested slugs or trimmed titles. Compare
+          // only persisted manuscript fields, excluding publication metadata.
+          const { locale, title, slug, bodyMarkdown, images } = storedPage[hidden];
+          if (!WriteRecovery.sameJSON(payload[hidden], { locale, title, slug, bodyMarkdown, images })) return false;
         }
         // A receipt for another scope must never clean this form, even if
         // the hidden row was edited back to the stored value after sending.

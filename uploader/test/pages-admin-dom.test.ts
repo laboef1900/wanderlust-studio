@@ -1433,6 +1433,73 @@ describe('page save evidence and language versions', () => {
 });
 
 describe('page bootstrap and local recovery', () => {
+  it.each(['suggested slug', 'trimmed title', 'image map'])('preserves a legacy hidden %s edit through DE-only Save and bilingual recovery', async difference => {
+    const first = await editor();
+    const stored = { ...first.page, ownerUserId: owner, lastSaveId: null, en: {
+      ...first.page.en, slug: '', title: difference === 'trimmed title' ? ' en title ' : 'en title',
+    } };
+    // The legacy copy's only difference is in EN. The catalogue suggests
+    // "contact" for this page, but that is not the stored slug.
+    first.el('enSlug').value = difference === 'suggested slug' ? 'contact' : '';
+    first.el('enSlug').fire('input'); first.flushStash();
+    const storage = first.storage, [key, raw] = [...storage][0]!;
+    const candidate = JSON.parse(raw);
+    delete candidate.recovery.editableLocales;
+    if (difference === 'image map') candidate.payload.en.images = { 'https://journal.test/lake': { width: 40, height: 30 } };
+    storage.set(key, JSON.stringify(candidate));
+    const [siblingKey, siblingRaw] = [...await localDraft()][0]!;
+    storage.set(siblingKey, JSON.stringify({ ...JSON.parse(siblingRaw), savedAt: stamp }));
+    const retained = [...storage];
+
+    // A matching, older unscoped draft can still be used and cleaned. The
+    // stored row includes publishedAt, which was never part of the draft.
+    const [safeKey, safeRaw] = [...await localDraft()][0]!;
+    const safe = JSON.parse(safeRaw);
+    delete safe.recovery.editableLocales;
+    safe.payload.en.slug = stored.en.slug;
+    safe.payload.en.title = stored.en.title;
+    storage.set(safeKey, JSON.stringify({ ...safe, savedAt: nextNavigation }));
+    const de = await editor('contact', 'draft', false, { storage, singleLocale: true, nativeConfirm: true, intercept(url, init) {
+      if (url !== '/pages/contact') return;
+      if (!init.method) return response(stored);
+      const sent = JSON.parse(String(init.body));
+      return response({ ownerUserId: owner, saveId: sent.saveId, saved: { ...stored, de: sent.de, updatedAt: nextNavigation }, build: null });
+    } });
+    await answer(de.dom, 'ok');
+    expect(de.el('deTitle').value).toBe('Local heading');
+    expect(de.editors[0]!.value()).toBe('Local de body');
+    de.el('saveBtn').click(); await settle();
+    expect(pageWrites(de.requests)).toHaveLength(1);
+    const sent = JSON.parse(String(pageWrites(de.requests)[0]!.init.body));
+    expect(sent.en).toBeUndefined();
+    expect(de.session.size).toBe(0);
+    expect([...storage]).toEqual(retained);
+
+    const current = { ...stored, de: sent.de, updatedAt: nextNavigation, lastSaveId: sent.saveId };
+    const back = await editor('contact', 'draft', false, { storage, nativeConfirm: true,
+      intercept: url => url === '/pages/contact' ? response(current) : undefined });
+    expect(back.el('deTitle').value).toBe('Local heading');
+    await answer(back.dom, 'ok');
+    expect(back.el('deTitle').value).toBe('de title');
+    expect(back.el('enSlug').value).toBe(candidate.payload.en.slug);
+    expect(back.el('enTitle').value).toBe(candidate.payload.en.title);
+    expect(back.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeChanged);
+    expect(JSON.parse([...storage.values()].at(-1)!).payload.en).toEqual(candidate.payload.en);
+    for (const [k, bytes] of retained) expect(storage.get(k)).toBe(bytes);
+    expect(pageWrites(back.requests)).toEqual([]);
+  });
+
+  it('still suggests both normal slugs for an uncreated page', async () => {
+    const blank = (locale: string) => ({ locale, title: '', slug: '', bodyMarkdown: '', images: {}, publishedAt: null });
+    const h = await editor('contact', 'draft', false, { intercept: url => url === '/pages/contact'
+      ? response({ key: 'contact', status: 'draft', de: blank('de'), en: blank('en'), updatedAt: null, ownerUserId: owner, lastSaveId: null })
+      : undefined });
+    expect(h.el('deSlug').value).toBe('kontakt');
+    expect(h.el('enSlug').value).toBe('contact');
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    expect(h.storage.size).toBe(0);
+  });
+
   it.each(['keep editing', 'owner pause', 'load stored', 'rebase'])('does not mask a sibling with a pristine comparison on %s', async action => {
     let auth = 0;
     const h = await editor('contact', 'draft', false, {
@@ -2125,6 +2192,49 @@ describe('generalized page editor', () => {
     expect(sent.en.images).toEqual(source.payload.en.images);
     expect(restored.storage.get(sourceKey)).toBe(JSON.stringify(source));
   });
+  it.each(['Use mine', 'Load stored'])('recovers interrupted history without authorizing replacement before %s on a missing base', async action => {
+    const storage = await localDraft(), [key, raw] = [...storage][0]!;
+    const draft = JSON.parse(raw);
+    delete draft.recovery.baseUpdatedAt;
+    storage.set(key, JSON.stringify(draft));
+    const [sibling, bytes] = [...await localDraft()][0]!;
+    storage.set(sibling, JSON.stringify({ ...JSON.parse(bytes), savedAt: stamp }));
+    const retained = [...storage];
+    const old = Promise.withResolvers<Reply>(), fresh = Promise.withResolvers<Reply>();
+    let lists = 0, auth = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url.endsWith('/revisions')) return ++lists === 1 ? old.promise : fresh.promise;
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+    } });
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(h.dom.document.querySelector('details')!.hidden).toBe(false);
+    h.dispatch('focus'); await settle();
+    expect(h.resume().hidden).toBe(false);
+    h.resume().click(); await settle();
+    expect(lists).toBe(2);
+    fresh.resolve(response([revision])); await settle();
+    old.resolve(response([])); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    h.restore().click(); h.el('saveBtn').click(); await settle();
+    expect(h.requests.some(r => r.url.endsWith('/rev-1'))).toBe(false);
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+    const mine = action === 'Use mine';
+    h.choice(mine ? copy.en.writeRebase! : copy.en.writeUseStored!).click(); await settle();
+    expect(h.editors[0]!.value()).toBe(mine ? 'Local de body' : 'de body');
+    h.restore().click(); await settle();
+    expect(h.el('adminConfirm').open).toBe(mine);
+    if (mine) await answer(h.dom, 'ok');
+    expect(h.editors[0]!.value()).toBe('Earlier German body');
+    expect(h.requests.filter(r => r.url.endsWith('/rev-1'))).toHaveLength(1);
+    expect(lists).toBe(2);
+    expect(pageWrites(h.requests)).toEqual([]);
+    for (const [k, original] of retained) expect(storage.get(k)).toBe(original);
+  });
+
   it.each([undefined, 'not-a-token', ...extendedYears])('blocks a missing/malformed page base until explicit compare/rebase (%s)', async (base) => {
     const first = await editor();
     first.el('deTitle').value = 'Unsubmitted text'; first.el('deTitle').fire('input'); first.flushStash();
@@ -2201,6 +2311,40 @@ describe('generalized page editor', () => {
     expect(JSON.parse(String(request.init.body))).toEqual(reviewed);
     expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(2);
   });
+  it.each(['delivery', 'decode', '401'])('keeps deleted history closed across late list %s and Continue with unsaved input', async phase => {
+    const list = Promise.withResolvers<void>(), deletion = Promise.withResolvers<Reply>();
+    let lists = 0, auth = 0, deleted = false, decoded = false;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, async intercept(url, init) {
+      if (init.method === 'DELETE') return deletion.promise;
+      if (url === '/pages/contact' && deleted) return response({}, 404);
+      if (url === '/auth/me' && phase !== '401' && ++auth === 1) return response({}, 401);
+      if (url.endsWith('/revisions')) {
+        lists++;
+        if (phase !== 'decode') await list.promise;
+        return { ok: phase !== '401', status: phase === '401' ? 401 : 200,
+          json: async () => { decoded = true; await list.promise; return [revision]; } };
+      }
+    } });
+    h.el('deleteBtn').click(); await settle(); await answer(h.dom, 'ok');
+    h.editors[0]!.codemirror.replaceSelection('New ');
+    deleted = true; deletion.resolve(undefined); await settle();
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesDeletedWithEdits);
+    list.resolve(); await settle();
+    expect(decoded).toBe(phase === 'decode');
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    if (phase !== '401') { h.dispatch('focus'); await settle(); }
+    expect(h.resume().hidden).toBe(false);
+    h.resume().click(); await settle();
+    expect(h.resume().hidden).toBe(true);
+    expect(lists).toBe(1);
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(h.el('revisionsList').textContent).toBe('');
+    expect(h.el('saveBtn').disabled).toBe(true);
+    expect(h.editors[0]!.value()).toBe('New de body');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(['DELETE']);
+  });
+
   it.each(['impact', 'consent', 'delete'])('keeps edits made during %s and never sends a stale delete', async phase => {
     const gate = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'draft', false, { nativeConfirm: true, intercept(url, init) {
