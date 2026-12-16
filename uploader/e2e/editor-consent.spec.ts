@@ -191,6 +191,9 @@ test('a profile conflict cannot dismiss an unseen About draft while the manuscri
   await expect(review.locator('#saveBtn')).toBeEnabled();
   await expect(reload).toBeVisible();
   await review.keyboard.press('Escape');
+  // Escape hides the dialog before its queued close event releases the
+  // equipment transaction. Only the settled editor can take a new answer.
+  await expect(gear).toBeEnabled();
   const retry = review.getByRole('button', { name: 'Review local draft' });
   await expect(retry).toBeVisible();
   expect(await records(review, 'page:about')).toEqual(original);
@@ -313,4 +316,57 @@ test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo',
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => manuscript(page)).toBe('New selection');
   check();
+});
+
+test('a German-only save leaves an English draft recoverable after English is re-enabled', async ({ page, context }) => {
+  const check = await openEditor(page, '/admin/pages.html');
+  const path = studio.base + '/admin/about.html?key=contact';
+  const switchLanguages = async (locales: string[]) => {
+    const response = await context.request.put(studio.base + '/language', {
+      headers: { Origin: studio.base }, data: { primary: 'de', locales }, timeout: 60_000,
+    });
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toMatchObject({ locales, build: { ok: true } });
+  };
+  const localCopies = () => page.evaluate(() => Object.keys(localStorage)
+    .filter(key => key.startsWith('swl:draft:u:') && key.includes(':page:contact:') && key.includes(':record:'))
+    .map(key => localStorage.getItem(key)));
+  const bilingual = await context.newPage();
+  await switchLanguages(['de', 'en']);
+  try {
+    await bilingual.goto(path);
+    await bilingual.locator('#tabbtn-en').click();
+    await bilingual.locator('#enTitle').fill('Local English heading');
+    await expect.poll(localCopies).toHaveLength(1);
+    await bilingual.close();
+    // The original writer may refresh its own record on pagehide.
+    const copies = await localCopies();
+    expect(copies[0]).toContain('Local English heading');
+
+    await switchLanguages(['de']);
+    const german = await context.newPage();
+    await german.goto(path);
+    await expect(german.locator('#saveBtn')).toBeEnabled();
+    await expect(german.locator('#tabbtn-en')).toBeHidden();
+    await expect(german.getByRole('dialog')).toHaveCount(0);
+    await title(german).fill('Neue deutsche Überschrift');
+    await savePage(german);
+    expect(await localCopies()).toEqual(copies);
+    await german.close();
+
+    await switchLanguages(['de', 'en']);
+    const restored = await context.newPage();
+    await restored.goto(path);
+    await restored.getByRole('button', { name: 'Restore', exact: true }).press('Enter');
+    await expect(restored.getByText('Compare your draft with the stored version', { exact: true })).toBeVisible();
+    await restored.locator('#tabbtn-en').click();
+    await expect(restored.locator('#enTitle')).toHaveValue('Local English heading');
+    const pair = await pgPageStore(studio.pool).get('contact');
+    expect(pair.de.title).toBe('Neue deutsche Überschrift');
+    expect(pair.en.title).not.toBe('Local English heading');
+    check('PUT /pages/contact');
+  } finally {
+    const mode = await context.request.get(studio.base + '/language');
+    if ((await mode.json()).locales.includes('en')) await switchLanguages(['de']);
+  }
 });
