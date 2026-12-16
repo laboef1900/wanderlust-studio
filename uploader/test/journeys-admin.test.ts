@@ -115,6 +115,29 @@ describe('journey admin boundary and ownership', () => {
     expect(unpublish.json().saved.status).toBe('draft');
     expect(unpublish.json().saved.updatedAt).toBe((await f.journeys.get(row.id))?.updatedAt.toISOString());
   });
+  it('requires a replacement hero even after unpublishing retains the journey snapshot', async () => {
+    const f = await fixture();
+    const draft = structuredClone(f.draft);
+    await f.media.upsert({ key: 'original', width: 640, height: 400, origBytes: 1, status: 'ready',
+      exif: emptyMediaExif(), uploadedBy: null });
+    draft.de.heroImage!.src = imageBase + '/original';
+    let row = await f.journeys.create(draft);
+    row = await f.journeys.publish(row.id, row.updatedAt);
+    row = await f.journeys.save(row.id, f.draft, row.updatedAt);
+    for (const published of [true, false]) {
+      if (!published) await f.journeys.unpublish(row.id);
+      const refusal = await f.app.inject({ method: 'DELETE', url: '/media/items/original', cookies: f.cookies.admin });
+      expect(refusal.statusCode).toBe(409);
+      expect(refusal.json().usedIn).toEqual([{ kind: 'journey', key: row.id, title: 'Journey', working: false, published }]);
+      expect(refusal.json().error).toContain(published ? 'published journey snapshot' : 'retained journey snapshot');
+      expect(refusal.json().error).toMatch(/republish the journey with a different hero photo/);
+      expect(refusal.json().error).not.toMatch(/or unpublish/);
+    }
+    await f.journeys.publish(row.id, (await f.journeys.get(row.id))!.updatedAt);
+    const usage = await f.app.inject({ method: 'GET', url: '/media/items/original', cookies: f.cookies.admin });
+    expect(usage.json().usedIn).toEqual([]);
+  });
+
   it('protects working and retained heroes and deletes a published journey without changing any story', async () => {
     const f = await fixture(); let row = await f.journeys.create(f.draft); row = await f.journeys.publish(row.id, row.updatedAt);
     const before = await Promise.all(f.draft.members.map(key => f.posts.get(key)));

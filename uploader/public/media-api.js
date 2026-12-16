@@ -702,6 +702,7 @@ window.MediaApi = (function () {
     var versions = [];
     if (use.working) versions.push(copy.mediaWorking);
     if (use.published) versions.push(copy.mediaPublished);
+    if (use.kind === 'journey' && !use.working && !use.published) versions.push(copy.mediaRetained);
     return (use.kind === 'journey' ? copy.mediaJourney : copy.mediaStory) + ': ' + use.title
       + (versions.length ? ' (' + versions.join(', ') + ')' : '');
   }
@@ -712,6 +713,8 @@ window.MediaApi = (function () {
     else if (item.usageUnavailable) parts.push(copy.mediaIncomplete);
     if (item.usedIn?.length) parts.push(copy.mediaUsedIn + ': '
       + item.usedIn.map(function (use) { return usageLabel(use, copy); }).join('; '));
+    if (!item.usageStale && item.usedIn?.some(use => use.kind === 'journey' && !use.working))
+      parts.push(copy.mediaJourneySnapshotHelp);
     return parts.join(' · ');
   }
 

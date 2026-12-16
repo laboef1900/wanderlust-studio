@@ -2178,6 +2178,50 @@ describe('Media publication impact and bounded refresh', () => {
     await page.flush(); page.el('grid').querySelectorAll('.media-cell')[0]!.click(); await page.flush();
   }
 
+  it.each(['inspector', 'list'])('keeps the newer usage when an older %s request settles last', async older => {
+    const pending = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url === '/media/items/a?versions=1' ? pending.promise : undefined });
+    await showLibrary(page, [item('a')]);
+    const startList = async () => { page.el('fStatus').dispatch('change'); await page.flush(); };
+    if (older === 'list') await startList();
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el('dTitle').value = 'Unsaved';
+    page.el('detail').dispatch('input');
+    page.el('dTitle').focus();
+    if (older === 'inspector') await startList();
+    const portrait = { ...item('a'), usedIn: [{ kind: 'portrait', key: 'de' }] };
+    const finishList = async () => {
+      page.listRequests.shift()!.resolve({ items: [older === 'list' ? item('a') : portrait], total: 1 });
+      await page.flush();
+    };
+    const finishInspector = async () => {
+      pending.resolve({ ok: true, status: 200, json: async () => ({
+        ...(older === 'inspector' ? item('a') : portrait), impact,
+        versions: { availability: 'available', items: [version('a', 'webp', 640, 480, 120)] },
+      }) });
+      await page.flush();
+    };
+    if (older === 'inspector') { await finishList(); await finishInspector(); }
+    else { await finishInspector(); await finishList(); }
+    expect(tiles(page)[0]!.textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dUsage').textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dVersions').textContent).toContain('640');
+    expect(page.el('dImpact').textContent).toContain('Published stories');
+    expect(page.el('dTitle').value).toBe('Unsaved');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
+  it.each(['de', 'en'] as const)('explains a retained journey snapshot in %s', async locale => {
+    const page = loadPage({ locale });
+    await open(page, { ...item('a'), usedIn: [{ kind: 'journey', title: 'Alps', working: false, published: false }] });
+    expect(page.el('dUsage').textContent).toMatch(locale === 'de'
+      ? /Alps \(aufbewahrte Fassung\).*anderen Titelbild erneut/
+      : /Alps \(retained snapshot\).*Republish the journey with a different hero photo/);
+    expect(page.el('dDelete').disabled).toBe(true);
+  });
+
   it('keeps usage on its own tile while switching and follows a relist behind a dirty inspector', async () => {
     const page = loadPage();
     await open(page, { ...item('a'), usedIn: [{ kind: 'release' }] });

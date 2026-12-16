@@ -19,7 +19,12 @@ function protectionReason(usedIn: UsageRef[]): string {
   if (usedIn.some(ref => ref.kind === 'portrait')) {
     return 'image is a saved About portrait — replace or remove it in the About editor, then select “Save portrait”';
   }
-  if (usedIn.some(ref => ref.published && !ref.working)) {
+  const journey = usedIn.find(ref => ref.kind === 'journey' && !ref.working);
+  if (journey) {
+    const snapshot = journey.published ? 'published' : 'retained';
+    return `image is in a ${snapshot} journey snapshot — republish the journey with a different hero photo`;
+  }
+  if (usedIn.some(ref => ref.kind === 'post' && ref.published && !ref.working)) {
     return 'image is still part of a published version — republish or unpublish that content first';
   }
   if (usedIn.some(ref => ref.kind !== 'release')) {

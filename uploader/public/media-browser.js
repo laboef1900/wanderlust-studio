@@ -95,19 +95,26 @@
     catch (error) { if (error.status === 401) uploads.pause(); }
   });
 
+  // List and item requests have separate lifecycles. Order their shared usage
+  // projection by request start, without discarding item-only versions or impact.
+  var usageSequence = 0;
+  var appliedUsage = 0;
+  var inspectorRead = 0; // PublicationRefresh allows only one background read at a time.
   var detailRefresh = window.PublicationRefresh.create({
     resource: function () { return state.detailKey; },
-    read: function (signal) {
+    read: async function (signal) {
       // The one read that asks for the variant listing; every other item read keeps its cost.
-      return window.PublicationRefresh.json('/media/items/' + state.detailKey + '?versions=1', signal);
+      inspectorRead = ++usageSequence;
+      return { order: inspectorRead,
+        item: await window.PublicationRefresh.json('/media/items/' + state.detailKey + '?versions=1', signal) };
     },
-    apply: function (item) {
+    apply: function ({ item, order }) {
       // Deliberately do not replace detailItem, form values, or conditional-write expectations.
       // PATCH responses, a 409's `current` and poll reads carry no `versions`: the last listing stays.
       state.detailObservation = { impact: item.impact, livePending: item.livePending,
         usedIn: item.usedIn || state.detailObservation?.usedIn || state.detailItem?.usedIn || [],
         versions: api.versionsOf(item.versions) || state.detailObservation?.versions || null };
-      observeUsage(item);
+      observeUsage(item, order);
       renderImpact();
       renderVersions();
     },
@@ -115,7 +122,7 @@
       // A failed read says nothing about the files: the last listing stays, if there was one.
       state.detailObservation = { impact: { availability: 'unavailable' }, livePending: null,
         versions: state.detailObservation?.versions || { availability: 'unavailable' } };
-      observeUsage(null);
+      observeUsage(null, inspectorRead);
       renderImpact();
       renderVersions();
     },
@@ -127,11 +134,12 @@
     var request = client[method];
     client[method] = async function (key) {
       var version = detailRefresh.beginAction(key === state.detailKey);
+      var order = ++usageSequence;
       function observe(item) {
         if (key !== state.detailKey) return;
         try { api.assertItem(item, key); }
         catch (_) { item = { impact: { availability: 'unavailable' }, livePending: null }; }
-        detailRefresh.accept(item, version);
+        detailRefresh.accept({ item: item, order: order }, version);
       }
       try {
         var item = await request.apply(client, arguments);
@@ -268,7 +276,6 @@
 
   async function reload(msg, background) {
     var ticket = loads.next();
-    var usageAtStart = state.detailUsage;
     // A newer completion request may win the response race, but must still
     // finish an explicit Save/filter/folder action's pending render.
     if (!background) {
@@ -282,8 +289,9 @@
         status: state.status, alt: state.alt, sort: state.sort, order: state.order,
         page: state.page, pageSize: state.pageSize,
       };
-      var res;
+      var res, order;
       while (true) {
+        order = ++usageSequence;
         res = await client.list(query);
         if (!loads.isCurrent(ticket)) return;
         var lastPage = Math.max(1, Math.ceil(res.total / query.pageSize));
@@ -298,13 +306,11 @@
       if (!loads.isCurrent(ticket)) return;
       state.page = query.page;
       state.items = res.items;
-      // The list can refresh behind a dirty inspector. Keep a newer item observation
-      // if it arrived while this request was in flight; never adopt its edit fields.
+      // Reconcile usage only; a relist must not replace a dirty inspector's fields.
       if (state.detailKey) {
         var selected = state.items.find(function (row) { return row.key === state.detailKey; });
-        if (selected && state.detailUsage && state.detailUsage !== usageAtStart)
-          Object.assign(selected, state.detailUsage);
-        else if (selected) observeUsage(selected);
+        if (selected && order < appliedUsage) Object.assign(selected, state.detailUsage);
+        else if (selected) observeUsage(selected, order);
       }
       state.total = res.total;
       state.altMissing = Number(res.altMissing) || 0;
@@ -621,6 +627,7 @@
       state.observedKey = state.detailKey;
       state.detailObservation = null;
       state.detailUsage = null;
+      appliedUsage = 0;
       state.detailChanged = null;
     }
     var panel = $('detail');
@@ -809,7 +816,9 @@
   }
 
   // Refresh usage independently of the form's conditional-write base and story impact.
-  function observeUsage(item) {
+  function observeUsage(item, order) {
+    if (order < appliedUsage) return;
+    appliedUsage = order;
     var previous = state.detailUsage || state.detailItem;
     var usage = state.detailUsage = {
       usedIn: item?.usedIn || previous?.usedIn || [],
@@ -836,8 +845,9 @@
     else if (item.usageUnavailable) tips.push(copy.mediaIncompleteHelp);
     if (state.me?.isAdmin && !item.usageStale) {
       if (refs.some(u => u.kind === 'portrait')) tips.push(copy.mediaPortraitHelp);
-      if (refs.some(u => (u.kind === 'post' || u.kind === 'journey') && u.published && !u.working))
+      if (refs.some(u => u.kind === 'post' && u.published && !u.working))
         tips.push(copy.mediaPublishedHelp);
+      if (refs.some(u => u.kind === 'journey' && !u.working)) tips.push(copy.mediaJourneySnapshotHelp);
       if (refs.some(u => u.kind === 'release')) tips.push(copy.mediaLiveHelp);
     }
     var labels = refs.map(function (use) { return api.usageLabel(use, copy); });
@@ -1656,9 +1666,10 @@
     } catch (e) {
       if (e.status === 409 && (e.usedIn || e.usageUnavailable)) {
         if (item.key === state.detailKey) {
-          detailRefresh.accept(Object.assign({}, state.detailObservation, {
+          var refusal = Object.assign({}, state.detailObservation, {
             usedIn: e.usedIn || [], usageUnavailable: e.usageUnavailable,
-          }), version);
+          });
+          detailRefresh.accept({ item: refusal, order: ++usageSequence }, version);
         }
         say(copy.mediaDeleteRefused);
       } else fail(e);
