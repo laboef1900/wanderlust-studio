@@ -38,16 +38,20 @@ function visitImageAttributes(properties: Properties, accept: (url: string) => v
 
 const closingQuote: Record<string, string> = { '(': ')', '“': '”', '‘': '’', '«': '»', '„': '“', '»': '«' };
 
+// Only an unfinished URI separator (possibly followed by an opening wrapper)
+// claims the next inline run. Check the raw tail before punctuation trimming:
+// `?to=` needs a target, `?download=1` and `#view` do not.
+const awaitingTarget = /(?:^|[\\/?#=&])[("'“‘«„»*_~]*$/;
+
 /** A paste must start its own URI, not a suffix of another scheme, path,
  * query or fragment. Claim the entire network token even for a non-match:
  * a redirect target is not a second paste. Wrappers only disambiguate
  * adjacent URLs and key underscores; punctuation needn't be a known pair. */
 export function visitPastedUrls(text: string, accept: (url: string) => void, continuing = false): boolean {
-  // An inline element ends the preceding destination. Carry only whether
-  // that token still owns the next fragment, never its text: a superscript
-  // after an autolink can't extend the filename or manufacture another key.
+  // Never concatenate runs into a filename. A claimed run can itself end
+  // with a separator, but a complete target or a neutral note ends the claim.
   let from = continuing ? text.search(/[\s<>]/) : 0;
-  if (from === -1) return true;
+  if (from === -1) return awaitingTarget.test(text);
   const urls = /([("'“‘«„»]|\*{1,3}|_{1,3}|~~?)?(?:(https?:\/\/)|[\\/?#])/gi;
   const nextWrap = /[,;:]?(?:[("'“‘«„»]|\*{1,3}|_{1,3}|~~?)(?:https?:)?\/\//iy;
   urls.lastIndex = from;
@@ -83,17 +87,24 @@ export function visitPastedUrls(text: string, accept: (url: string) => void, con
     if (close && url.endsWith(close, last)) last -= close.length;
     if (last !== url.length) url = url.slice(0, last);
     accept(url);
-    // A complete path can be followed by a separate inline autolink.
-    // A path separator, query or fragment still owns a nested target.
-    if (end === text.length) return /[?#]/.test(token) || /[/\\]$/.test(url);
   }
-  return from > 0 && from === text.length;
+  return from > 0 && from === text.length && awaitingTarget.test(text);
 }
 
 export interface SavedBodySources {
   images: string[];
   links: string[];
 }
+
+// Blocks, breaks and replaced content separate text. All retained inline
+// formatting is transparent, including markup nested inside other formatting.
+const textBoundaries: Record<string, true> = {
+  blockquote: true, br: true, dd: true, details: true, div: true, dl: true, dt: true,
+  h1: true, h2: true, h3: true, h4: true, h5: true, h6: true, hr: true,
+  img: true, input: true, li: true, ol: true, p: true, picture: true, pre: true,
+  section: true, source: true, summary: true, table: true, tbody: true, td: true,
+  tfoot: true, th: true, thead: true, tr: true, ul: true,
+};
 
 /** Saved content protects actual sanitized elements, even inside a gallery
  * that cannot resolve and therefore keeps its original pre/code subtree.
@@ -114,12 +125,13 @@ export function savedBodySources(html: string): SavedBodySources {
     }
     if (node.type !== 'element') return;
     const { tagName, properties } = node;
-    const formatting = /^(?:em|strong|del|b|i|s|span|sub|sup)$/.test(tagName);
-    if (!formatting) continuing = false;
+    const href = tagName === 'a' ? properties.href : undefined;
+    const boundary = typeof href === 'string' || textBoundaries[tagName];
+    if (boundary) continuing = false;
     if (tagName === 'img' || tagName === 'source') visitImageAttributes(properties, image);
-    if (tagName === 'a' && typeof properties.href === 'string') link(properties.href);
+    if (typeof href === 'string') link(href);
     for (const child of node.children) collect(child);
-    if (!formatting) continuing = false;
+    if (boundary) continuing = false;
   }
   for (const node of sanitizedBodyTree(html).children) collect(node);
   return { images, links };

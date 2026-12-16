@@ -1,4 +1,4 @@
-import { formatsFor, variantWidths } from '../src/variants.js';
+import { formatsFor, variantWidths, type ImageOutputFormat } from '../src/variants.js';
 import { injectAuthoring } from './authoring-request.js';
 import { createUploadService } from '../src/upload-service.js';
 import { memoryUploadReceiptStore } from '../src/upload-receipts.js';
@@ -1542,10 +1542,13 @@ describe('media library', () => {
       });
     }
 
-    async function seed(media: MediaStore, key: string) {
+    const photoSuffixes = (format?: ImageOutputFormat) => ['orig.jpg', ...formatsFor(format).map(ext => `640.${ext}`)];
+
+    async function seed(media: MediaStore, key: string, format?: ImageOutputFormat) {
       await mkdir(dirname(join(dir, key)), { recursive: true });
-      for (const suffix of ['orig.jpg', '640.webp', '640.avif']) await writeFile(join(dir, `${key}-${suffix}`), suffix);
+      for (const suffix of photoSuffixes(format)) await writeFile(join(dir, `${key}-${suffix}`), suffix);
       return media.upsert({ key, ...dims, origBytes: 8, status: 'ready', uploadedBy: 'private-uploader',
+        ...(format === 'jpeg' ? { format, encoding: { convertJpeg: false } } : {}),
         exif: { ...emptyMediaExif(), lat: 12.34, lng: 56.78 } });
     }
 
@@ -1567,7 +1570,7 @@ describe('media library', () => {
     async function refuse(b: Built, cookies: { sid: string }, key: string, refs: UsageRef[], unavailable = false) {
       await observe(b, cookies, key, refs, unavailable);
       const before = await b.media.get(key);
-      const files = ['orig.jpg', '640.webp', '640.avif'].map(suffix => join(dir, `${key}-${suffix}`));
+      const files = photoSuffixes(before?.format).map(suffix => join(dir, `${key}-${suffix}`));
       const bytes = files.map(file => readFileSync(file));
       const res = await b.app.inject({ method: 'DELETE', url: `/media/items/${key}`, cookies });
       expect(res.statusCode, key).toBe(409);
@@ -1581,11 +1584,11 @@ describe('media library', () => {
     }
 
     async function removeUnused(b: Built, cookies: { sid: string }, key: string) {
-      await observe(b, cookies, key, []);
+      const [item] = await observe(b, cookies, key, []);
       const res = await b.app.inject({ method: 'DELETE', url: `/media/items/${key}`, cookies });
       expect(res.statusCode, key).toBe(200);
       expect(await b.media.get(key)).toBeNull();
-      for (const suffix of ['orig.jpg', '640.webp', '640.avif']) expect(existsSync(join(dir, `${key}-${suffix}`))).toBe(false);
+      for (const suffix of photoSuffixes(item.format)) expect(existsSync(join(dir, `${key}-${suffix}`))).toBe(false);
     }
 
     it('keeps X through a pending and failed swap to Y, then Y through story deletion and failed rebuild', async () => {
@@ -1911,6 +1914,31 @@ describe('media library', () => {
         saved.de.bodyMarkdown = `//outside.example/?to=**${variant.replace(':', '&colon;')}**`;
         await b.posts.upsertDraft(saved);
         await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects both pastes around a footnote but not a formatted target inside a foreign URL', async () => {
+      const current = 'https://img.example';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        const beach = await seed(media, 'beach');
+        const bay = await seed(media, 'bay', 'jpeg');
+        const lake = await seed(media, 'lake');
+        const input = draftUsing(`${current}/other`);
+        input.de.bodyMarkdown = [
+          `${beach.src}-640.avif?download=1<sup>1</sup>${bay.src}-640.jpeg`,
+          `<p>https://outside.example/?to=<ins>${lake.src}-640.webp</ins></p>`,
+        ].join('\n\n');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, bay.key, [story]);
+        await refuse(b, cookie, beach.key, [story]);
+        await removeUnused(b, cookie, lake.key);
+        saved.de.bodyMarkdown = `<p>https://outside.example/?to=<ins>${bay.src}-640.jpeg</ins></p>`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, bay.key);
       } finally { await b.app.close(); }
     });
 

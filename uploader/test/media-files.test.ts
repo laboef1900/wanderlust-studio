@@ -376,6 +376,41 @@ describe('saved body image aliases before promotion', () => {
     ]));
   });
 
+  it('ends completed queries and fragments at inline annotations, even without whitespace', async () => {
+    const beach = `${imageBase}/beach-640.avif`;
+    const bay = `${imageBase}/bay-640.jpeg`;
+    const rows = [
+      row(`${beach}?download=1<sup>1</sup>${bay}`),
+      row(`${beach}#view<span>caption</span>${bay}`),
+      row(`<p>${beach}?download=1&amp;size=2#full<ins>${bay}</ins></p>`),
+      row(`<strong>${beach}?download=1</strong><em>${bay}</em>`),
+    ];
+    const keys = await prepareBodyUsage(rows, [], imageBase, language);
+    for (const saved of rows) expect(keys.get(saved), saved.bodyMarkdown).toEqual(new Set(['beach', 'bay']));
+  });
+
+  it('keeps a pending redirect target across inline formatting, not across an entire paragraph', async () => {
+    const lake = `${imageBase}/lake-640.webp`;
+    const bay = `${imageBase}/bay-640.jpeg`;
+    const nested = [
+      row(`<p>https://outside.example/?to=<ins>${lake}</ins></p>`),
+      row(`<p>//outside.example/go/<code><kbd>${lake}</kbd></code></p>`),
+      row(`<p>https://outside.example/#(<q>${lake}</q>)</p>`),
+      row(`<p>//outside.example/?a=1&amp;to=<span><strike>${lake}</strike></span></p>`),
+    ];
+    const separate = [
+      row(`<p>//outside.example/?to=<ins>${lake}</ins>${bay}</p>`),
+      row(`<p>https://outside.example/?to=<sup>1</sup>${bay}</p>`),
+      row(`<p>//outside.example/#<span>caption</span><em>${bay}</em></p>`),
+      row(`<p>//outside.example/?to=<br>${bay}</p>`),
+      row(`<p>//outside.example/?to=</p><p>${bay}</p>`),
+      row(`<p>//outside.example/?to=<ins><a href="${bay}">Download</a></ins></p>`),
+    ];
+    const keys = await prepareBodyUsage([...nested, ...separate], [], imageBase, language);
+    for (const saved of nested) expect(keys.has(saved), saved.bodyMarkdown).toBe(false);
+    for (const saved of separate) expect(keys.get(saved), saved.bodyMarkdown).toEqual(new Set(['bay']));
+  });
+
   it('recognizes a new URI after prose punctuation without losing path or scheme boundaries', async () => {
     const src = `${imageBase}/lake`;
     const variant = `${src}-640.webp`;
