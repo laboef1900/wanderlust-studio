@@ -1670,6 +1670,7 @@ describe('folder and move ambiguous outcomes', () => {
       if (action === 'page') page.el('nextPage').click();
       const navigation = page.listRequests.shift()!;
       expect(navigation.url).not.toBe(reconciliation.url);
+      expect(page.el('out').textContent).not.toContain('moved');
       const winner = await uploadRefresh(page, 'new');
       expect(winner.url).toBe(navigation.url);
       const total = action === 'page' ? 62 : 2;
@@ -1682,6 +1683,46 @@ describe('folder and move ambiguous outcomes', () => {
       expect(page.el('out').textContent).toBe(`${total} photos`);
       expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b', 'new']);
     });
+
+  it.each(['Move', 'Move again'])('retires the prior count before %s and its lookup fail during slow navigation', async action => {
+    const retry = action === 'Move again';
+    let moves = 0, lookups = 0;
+    const page = loadPage({ folders: ['Trips'], request: url => {
+      if (url === '/media/move') return ++moves === (retry ? 2 : 1) ? reply({ ok: true, moved: 1 }) : reply({}, 503);
+      if (url === '/media/lookup') return ++lookups === 1 && retry
+        ? reply({ items: [{ key: 'a', folder: 'Observed' }] }) : reply({}, 503);
+    } });
+    const rows = [item('a'), item('b')];
+    await showLibrary(page, rows);
+    tiles(page)[0]!.click();
+    const out = page.el('out');
+    let submit = page.el('moveSelected');
+    if (retry) {
+      submit.click();
+      await showLibrary(page, rows);
+      submit = out.adjacent[0]!.querySelectorAll('button').find(b => b.textContent === ui.en['editor.chrome.moveAgain'])!;
+    }
+    page.el('moveSelected').click();
+    await showLibrary(page, rows);
+    expect(out.textContent).toBe('1 photo moved.');
+    page.el('folderTree').querySelectorAll('button')[1]!.click();
+    const folder = page.listRequests.shift()!;
+    expect(out.textContent).not.toContain('moved');
+    expect(page.el('selCount').textContent).toBe('1 selected');
+    submit.click();
+    await page.flush();
+    expect(out.textContent).not.toContain('moved');
+    const unknown = out.adjacent[0]!;
+    expect(unknown.textContent).toContain(ui.en['editor.chrome.writeUnknown']);
+    expect(unknown.querySelectorAll('button').map(button => button.hidden)).toEqual([false, true]);
+    expect(page.listRequests).toEqual([]);
+    folder.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(out.textContent).toBe('0 photos');
+    expect(out.adjacent).toEqual([unknown]);
+    expect(unknown.textContent).toContain(ui.en['editor.chrome.writeUnknown']);
+    expect([moves, lookups]).toEqual(retry ? [3, 2] : [2, 1]);
+  });
 
   it.each(['pending', 'settled'])('keeps a late move count alongside the total of the %s destination query', async order => {
     const held = Promise.withResolvers<unknown>();
@@ -2484,6 +2525,26 @@ describe('media conditional save recovery in real consumers', () => {
     } }]);
   });
 
+  it('retires a move and detached save together without erasing an independent encoding notice', async () => {
+    const page = loadPage({ request: url => url === '/media/move' ? response(200, { ok: true, moved: 1 }) : undefined });
+    await open(page);
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    await page.flush();
+    await showLibrary(page, [page.rows.get('a')!]);
+    page.el('moveSelected').click();
+    await showLibrary(page, [processing('b')]);
+    expect(page.el('detail').hidden).toBe(true);
+    page.rows.set('b', item('b'));
+    await runPoll(page);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved'] + ' 1 photo moved. 1 photo ready.');
+    page.el('fStatus').value = 'ready';
+    page.el('fStatus').dispatch('change');
+    expect(page.el('out').textContent).toBe('1 photo ready.');
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+  });
+
   it('retires a reconciled receipt on search without clearing newer edits or another move’s evidence', async () => {
     let moves = 0;
     const held = Promise.withResolvers<unknown>();
@@ -2509,6 +2570,7 @@ describe('media conditional save recovery in real consumers', () => {
     page.el('fSearch').value = 'dawn';
     page.el('fSearch').dispatch('input');
     runTimers(page.timers);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
     await showLibrary(page, []);
     const status = page.el('out').textContent;
     expect(status).toContain('0 photos');
@@ -2520,6 +2582,11 @@ describe('media conditional save recovery in real consumers', () => {
     expect(evidence.querySelectorAll('button').filter(button => !button.hidden && !button.disabled)
       .map(button => button.textContent)).toEqual([ui.en['editor.chrome.writeCheckAgain'], ui.en['editor.chrome.moveAgain']]);
     expect(moves).toBe(2);
+    page.el('fAlt').value = 'missing';
+    page.el('fAlt').dispatch('change');
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer'] + ' · 1 photo');
   });
 
   it('keeps newer edits and session recovery visible when a pending move succeeds, without replaying writes', async () => {

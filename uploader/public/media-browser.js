@@ -315,8 +315,13 @@
 
   function navigate(msg) {
     state.viewId++;
-    state.moveResult = null;
-    if (state.detailPanel.key === null && state.detailPanel.result) detailResult('');
+    // A new write can fail before this list settles. Retire receipts on
+    // screen now, without clearing an unrelated notice or open form result.
+    if (state.moveResult || state.detailPanel.result) {
+      state.moveResult = null;
+      if (state.detailPanel.key === null) state.detailPanel.result = null;
+      renderStatus();
+    }
     return reload(msg);
   }
 
