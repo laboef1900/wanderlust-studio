@@ -9,6 +9,7 @@ interface Recovery {
   initialize(owner: string): boolean; observeOwner(owner: string | null): void; resumeOwner(owner: string): boolean;
   save(payload: object, generation: number): Promise<boolean>; probe(): Promise<boolean>;
   exportState(): { attempts: Attempt[]; createKey: string }; restore(state: unknown): boolean; unresolved(): boolean;
+  settled(): boolean; pageDecisionReady(): boolean;
 }
 interface Guard { initialize(owner: string): boolean; markDirty(): void; markClean(generation?: number): void;
   snapshot(): number; isDirty(): boolean; stashNow(): boolean; tryRestore(): { recovery: unknown; key: string; raw: string } | null;
@@ -242,6 +243,47 @@ describe('write outcome reconciliation', () => {
     f.setPayload({ de: { title: 'Another writer', body: localBody }, en: { title: 'English' } });
     f.dom.document.querySelector('main')!.fire('input');
     expect(table.querySelector('tbody')!.querySelectorAll('tr').map(row => row.children[0]!.textContent)).toEqual(['Body (DE)']);
+  });
+  it.each(['pages', 'posts'] as const)('retains earlier %s evidence after an acknowledged later save and recheck', async kind => {
+    const f = fixture({ kind, resource: 'example' });
+    const next = '2026-10-02T00:00:00.000Z';
+    const same = '2026-10-01T00:00:00.000Z';
+    const page = { key: 'example', translationKey: 'example', ownerUserId: f.owner, de: {}, en: {} };
+    let writes = 0;
+    f.handle(async (_url, init) => {
+      if (init?.method !== 'PUT') return response({ ...page, updatedAt: writes === 1 ? same : next, lastSaveId: null });
+      if (++writes === 1) return response({}, 500);
+      return response({ ...page, saveId: JSON.parse(String(init.body)).saveId, updatedAt: next });
+    });
+    f.edit('First');
+    expect(await f.save()).toBe(false);
+    const retained = f.recovery.exportState().attempts;
+    expect(retained).toHaveLength(1);
+    if (kind === 'pages') expect(f.recovery.pageDecisionReady()).toBe(false);
+    f.edit('Second');
+    expect(await f.save()).toBe(true);
+    await f.recovery.probe();
+    expect(f.recovery.exportState().attempts).toEqual(retained);
+    expect(f.recovery.settled()).toBe(false);
+    if (kind === 'pages') expect(f.recovery.pageDecisionReady()).toBe(true);
+    expect(f.calls.map(call => call.init?.method ?? 'GET')).toEqual(['PUT', 'GET', 'PUT', 'GET']);
+  });
+  it('retains the last durable page evidence if storage fills during a superseding save', async () => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    const page = { key: 'contact', ownerUserId: f.owner, de: {}, en: {} };
+    let writes = 0;
+    f.handle(async (_url, init) => {
+      if (init?.method !== 'PUT') return response({ ...page, updatedAt: '2026-10-01T00:00:00.000Z', lastSaveId: null });
+      if (++writes === 1) return response({}, 500);
+      f.local.setItem = () => { throw new Error('quota'); };
+      return response({ ...page, saveId: JSON.parse(String(init.body)).saveId, updatedAt: '2026-10-02T00:00:00.000Z' });
+    });
+    f.edit('First'); await f.save();
+    const first = f.recovery.exportState().attempts[0]!;
+    f.edit('Second');
+    expect(await f.save()).toBe(true);
+    expect(f.guard.tryRestore()?.recovery).toMatchObject({ attempts: expect.arrayContaining([first]) });
+    expect(f.recovery.pageDecisionReady()).toBe(true);
   });
   it('sends explicit null for initial generic-page preparation and never borrows a loaded base on restore', async () => {
     const f = fixture({ kind: 'pages', resource: 'about' }); f.setBase(null); f.edit('First page');

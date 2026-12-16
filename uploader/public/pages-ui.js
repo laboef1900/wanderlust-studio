@@ -16,11 +16,11 @@
   async function remove(key, current) {
     const path = '/' + encodeURIComponent(key);
     const info = await request(path + '/deletion', { cache: 'no-store' });
-    if (info?.key !== key || !timestamp(info.updatedAt) || !timestamp(info.navigationUpdatedAt)) {
+    if (info?.key !== key || !timestamp(info.updatedAt) || !timestamp(info.navigationUpdatedAt) || !timestamp(info.languageUpdatedAt)) {
       throw new Error(text('DeleteUnavailable'));
     }
     if (!current()) throw new Error(text('Changed'));
-    const { updatedAt, navigationUpdatedAt } = info;
+    const { updatedAt, navigationUpdatedAt, languageUpdatedAt } = info;
     const scope = text('DeleteScope', { kind: kind(key), de: info.titles.de, en: info.titles.en,
       paths: info.paths.join(' · ') || text('None'), revisions: info.revisions,
       navigation: info.navigation.map((item) => item.slot + ': ' + (item.label?.en || item.label?.de || kind(key))).join(', ') || text('None'), references: info.bodyReferences });
@@ -28,7 +28,7 @@
     if (!current()) throw new Error(text('Changed'));
     try {
       return await request(path, { method: 'DELETE', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ updatedAt, navigationUpdatedAt }) });
+        body: JSON.stringify({ updatedAt, navigationUpdatedAt, languageUpdatedAt }) });
     } catch (error) {
       if (error.status === 409 && error.body.code === 'conflict') throw new Error(text('DeleteChanged'));
       throw error;

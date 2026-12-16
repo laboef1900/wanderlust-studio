@@ -184,7 +184,6 @@ async function about(primary: Locale, prepareLocale?: Locale, route?: (url: stri
   };
   const requests: { url: string; init: RequestInit }[] = [];
   const owner = '11111111-1111-4111-8111-111111111111';
-  const cleaned: unknown[] = [];
   const context: Record<string, unknown> = {
     document: dom.document, URLSearchParams, EasyMDE: markdownEditorDouble({ document: dom.document }), crypto: webcrypto, structuredClone, AbortController,
     navigator: { platform: 'MacIntel' }, matchMedia: () => ({ matches: false, addEventListener() {} }),
@@ -194,10 +193,6 @@ async function about(primary: Locale, prepareLocale?: Locale, route?: (url: stri
     location: { origin: 'https://journal.test', pathname: '/admin/about.html', search: prepareLocale ? '?prepareLocale=' + prepareLocale : '' },
     Auth: { ensureAuthed: async () => ({ userId: owner, isAdmin: true }), renderHeader() {}, setPageTitle() {} },
     AdminConfirm: { ask: async () => true },
-    DraftGuard: { createDraftGuard: () => ({
-      initialize: () => true, stashNow() {}, isDirty: () => false, freshContext() {},
-      markDirty() {}, snapshot: () => ({ title: el(primary + 'Title').value }), markClean: (snap: unknown) => cleaned.push(snap), tryRestore: () => null,
-    }) },
     fetch: async (url: string, init: RequestInit = {}) => {
       requests.push({ url, init });
       let result;
@@ -221,12 +216,12 @@ async function about(primary: Locale, prepareLocale?: Locale, route?: (url: stri
   context.BuildCopy = buildCopy;
   vm.createContext(context);
   Object.assign(context, galleryCodecBindings);
-  for (const file of ['admin-ui.js', 'build-reporting.js', 'language.js', 'tabs.js', 'link-dialog.js', 'editor-rich-bridge.js', 'manuscript-bar.js', 'media-api.js', 'gallery-library.js', 'posts-filter.js', 'pages-ui.js', 'about-equipment.js', 'write-recovery.js', 'gallery-fence.js', 'gallery-metadata-warnings.js']) vm.runInContext(browserScript(file), context);
+  for (const file of ['admin-ui.js', 'build-reporting.js', 'language.js', 'tabs.js', 'link-dialog.js', 'editor-rich-bridge.js', 'manuscript-bar.js', 'media-api.js', 'gallery-library.js', 'posts-filter.js', 'pages-ui.js', 'about-equipment.js', 'draft-guard.js', 'write-recovery.js', 'gallery-fence.js', 'gallery-metadata-warnings.js']) vm.runInContext(browserScript(file), context);
   // The page script is a module (it imports the gallery fence); run its body.
   const start = html.lastIndexOf('<script type="module">');
   vm.runInContext(html.slice(html.indexOf("'use strict'", start), html.lastIndexOf('</script>')), context);
   await settle();
-  return { el, requests, page, context, cleaned };
+  return { el, requests, page, context, beforeUnload: () => el('enTitle').fire('beforeunload') };
 }
 
 describe('About inactive translation preparation', () => {
@@ -299,13 +294,16 @@ describe('About acknowledged save and failed rebuild', () => {
       return response({ key: 'about', status: 'published', updatedAt: token, en: { locale: 'en', title: 'Initial', bodyMarkdown: 'English', images: {}, slug: '' }, de: { locale: 'de', title: '', bodyMarkdown: '', images: {}, slug: '' } });
     });
     h.el('enTitle').value = 'Submitted';
+    h.el('enTitle').fire('input');
     h.el('saveBtn').click();
     await settle();
     h.el('enTitle').value = 'Newer local edit';
+    h.el('enTitle').fire('input');
     token = '2026-10-28T00:00:00.000Z';
     pending.resolve(response({ saved: stored(token), build: { ok: false, code: 'no_space', error: 'SECRET', liveRelease: null }, galleryWarnings: [] }));
     await settle();
-    expect(h.cleaned.at(-1)).toEqual({ title: 'Submitted' });
+    expect(JSON.parse(String(h.requests.find(({ init }) => init.method === 'PUT')!.init.body)).en.title).toBe('Submitted');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
     expect(h.el('enTitle').value).toBe('Newer local edit');
     expect(h.el('actionStatus').textContent).toContain(ui.en['admin.build.page']);
     expect(h.el('actionStatus').textContent).toContain(ui.en['admin.build.noLive']);
@@ -313,8 +311,9 @@ describe('About acknowledged save and failed rebuild', () => {
     h.el('saveBtn').click();
     await settle();
     expect(saves).toBe(2);
-    expect(h.cleaned.at(-1)).toEqual({ title: 'Newer local edit' });
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
     const puts = h.requests.filter(({ init }) => init.method === 'PUT');
+    expect(JSON.parse(String(puts[1]!.init.body)).en.title).toBe('Newer local edit');
     expect(JSON.parse(String(puts[1]!.init.body)).updatedAt).toBe(token);
   });
 });

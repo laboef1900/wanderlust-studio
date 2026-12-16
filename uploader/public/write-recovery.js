@@ -57,6 +57,8 @@ window.WriteRecovery = (function () {
   function create(options) {
     let owner = null;
     let paused = false;
+    let ownerEpoch = 0;
+    let resumingEpoch = null;
     let busy = false;
     let needsProbe = false;
     let unsafeRestore = false;
@@ -207,7 +209,7 @@ window.WriteRecovery = (function () {
       box.hidden = !status && !paused && !comparison;
       message.textContent = paused ? copy.writeOwnerChanged : status;
       check.hidden = !owner || !resource(); check.disabled = busy || paused;
-      login.hidden = !paused; resume.hidden = !paused; resume.disabled = busy;
+      login.hidden = !paused; resume.hidden = !paused; resume.disabled = busy || resumingEpoch === ownerEpoch;
       compare.hidden = !comparison;
       if (comparison) renderComparison();
       options.onAvailabilityChange?.();
@@ -220,6 +222,9 @@ window.WriteRecovery = (function () {
     }
     function observeOwner(userId) {
       if (!owner || userId === owner) return;
+      // Repeated losses matter: another logout while already paused invalidates
+      // an in-flight Continue, even if its old /auth/me reply names the owner.
+      ownerEpoch++;
       paused = true;
       // A pristine page may still be bootstrapping or offering another tab's
       // draft. A forced blank/server copy would become the newest candidate.
@@ -240,6 +245,15 @@ window.WriteRecovery = (function () {
     }
     function settled() {
       return !!owner && !busy && !unsafeRestore && !unresolved() && attempts.length === 0;
+    }
+    function pendingAttempt(attempt) {
+      return attempt.resource === resource() && (options.kind !== 'pages' || attempt.baseUpdatedAt === options.base());
+    }
+    // A different acknowledged page Save supersedes the old base, not the
+    // evidence. An explicit Save may race an earlier attempt via the same CAS;
+    // replacement and lifecycle decisions must wait for a safe version.
+    function pageDecisionReady(saving) {
+      return !!owner && !busy && !unsafeRestore && !unresolved() && (saving || !attempts.some(pendingAttempt));
     }
     function settledCopy(payload, state) {
       return settled() && options.kind === 'posts' && !!options.resourceId()
@@ -301,7 +315,9 @@ window.WriteRecovery = (function () {
       // A receipt covers only wire fields and only this attempt. Incomplete
       // form input stays dirty even when its generation equals the receipt's.
       if (!options.hasUnsavedFields?.()) {
-        options.guard.markClean(attempt.generation, options.kind === 'posts' && attempts.length > 0);
+        // Keep the previous record until stashNow has made remaining evidence
+        // durable. Storage can fail even on an acknowledged save.
+        options.guard.markClean(attempt.generation, attempts.length > 0);
       }
       comparison = null;
       needsProbe = false;
@@ -322,9 +338,9 @@ window.WriteRecovery = (function () {
       try {
         const response = await fetch('/' + options.kind + '/' + encodeURIComponent(resource()), { cache: 'no-store', signal: controller.signal });
         if (response.status === 401) { observeOwner(null); return false; }
-        // "May still be running" is only true while an attempt for this resource is unresolved;
-        // a restored draft with none has nothing pending to report.
-        const pending = attempts.some(attempt => attempt.resource === resource());
+        // A superseded page attempt is still evidence, but it can no longer
+        // commit against the page's current base.
+        const pending = attempts.some(pendingAttempt);
         if (response.status === 404) { needsProbe = false; status = pending ? copy.writeNotVisible : ''; render(); return false; }
         if (!response.ok) throw new Error('unavailable');
         const body = await response.json();
@@ -371,7 +387,7 @@ window.WriteRecovery = (function () {
           });
           if (response.status !== 401) body = await response.json();
         } catch (_) { return await probe(false, attempt.saveId); }
-        if (response.status === 401) { paused = true; options.guard.redirectToLogin(); return false; }
+        if (response.status === 401) { ownerEpoch++; paused = true; options.guard.redirectToLogin(); return false; }
         if (response.status === 403 && body?.code === 'owner_changed') { observeOwner(null); return false; }
         if (response.ok) {
           if (body?.saveId === attempt.saveId && await adopt(body, attempt, true)) return true;
@@ -387,17 +403,29 @@ window.WriteRecovery = (function () {
     // lock. An initial restore must not race a second probe from the panel.
     async function checkStored(checked = false) {
       if (busy || paused) return false;
+      // A pristine page without an installed base needs its initial GET and
+      // restore offer, not a conflict comparison against an empty manuscript.
+      if (options.resumeInitial?.()) return false;
       busy = true;
       try { return await probe(checked); } finally { busy = false; render(); }
     }
     check.addEventListener('click', () => checkStored(true));
     resume.addEventListener('click', async () => {
+      const epoch = ownerEpoch;
+      if (!paused || busy || resumingEpoch === epoch) return;
+      resumingEpoch = epoch;
+      render();
       try {
         const response = await fetch('/auth/me', { cache: 'no-store' });
+        if (epoch !== ownerEpoch || !paused) return;
+        if (response.status === 401) { observeOwner(null); return; }
         if (!response.ok) return;
         const auth = await response.json();
-        if (resumeOwner(auth.userId)) await checkStored(true);
+        if (paused && epoch === ownerEpoch && resumeOwner(auth.userId)) await checkStored(true);
       } catch (_) { /* stays paused, never a replay */ }
+      finally {
+        if (resumingEpoch === epoch) { resumingEpoch = null; render(); }
+      }
     });
     keepEditing.addEventListener('click', () => {
       compare.open = false;
@@ -457,7 +485,8 @@ window.WriteRecovery = (function () {
      * checked or unknown, a changed stored version awaits comparison, or the session
      * belongs to another account. Writes that carry the version token must wait. */
     function unresolved() { return paused || needsProbe || !!comparison; }
-    return { initialize, ownerId: () => owner, canAdopt, observeOwner, resumeOwner, exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, createKey: () => createKey };
+    return { initialize, ownerId: () => owner, ownerEpoch: () => ownerEpoch, canAdopt, observeOwner, resumeOwner,
+      exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, createKey: () => createKey };
   }
   return { create, storedPost, completePost, sameJSON };
 })();

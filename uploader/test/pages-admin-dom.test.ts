@@ -9,11 +9,13 @@ import { ui } from '../../site/src/i18n/ui.js';
 const stamp = '2026-10-29T00:00:00.000Z';
 const navigationUpdatedAt = '2026-10-29T00:01:00.000Z';
 const nextNavigation = '2026-10-29T00:02:00.000Z';
+const languageUpdatedAt = '2026-10-29T00:03:00.000Z';
+const reviewed = { updatedAt: stamp, navigationUpdatedAt, languageUpdatedAt };
 const revision = { id: 'rev-1', savedAt: '2026-10-29T10:05:00.000Z', title: 'Earlier German heading' };
 const impact = (key: string, version = navigationUpdatedAt) => ({
   key, titles: { de: 'Kontakt', en: 'Contact' }, paths: ['/de-contact/', '/en/en-contact/'], revisions: 3,
   navigation: [{ slot: 'footer', index: 0, label: { en: version === navigationUpdatedAt ? 'Write to Simon' : 'New footer link' } }],
-  bodyReferences: 2, updatedAt: stamp, navigationUpdatedAt: version,
+  bodyReferences: 2, updatedAt: stamp, navigationUpdatedAt: version, languageUpdatedAt,
 });
 const response = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 type Reply = { ok: boolean; status: number; json(): Promise<unknown> } | undefined;
@@ -61,7 +63,7 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   const context: Record<string, unknown> = {
     document: dom.document, URLSearchParams, EasyMDE: markdownEditorDouble({ document: dom.document, editors }), EditorCopy: copy, BuildCopy: buildCopy,
     EditorGalleryCopy: galleryCopy, EditorGalleryImageOrigin: 'https://journal.test',
-    crypto: webcrypto, structuredClone, AbortController, navigator: { platform: 'MacIntel' },
+    crypto: webcrypto, structuredClone, AbortController, URL, navigator: { platform: 'MacIntel' },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     location: { search: '?key=' + key + (prepare ? '&prepareLocale=en' : ''), pathname: '/admin/about.html', origin: 'https://journal.test', href: '' },
     localStorage: {
@@ -76,7 +78,7 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
     clearTimeout: (id: number) => timers.delete(id),
     addEventListener: (type: string, callback: (event: UnloadEvent) => void) => listeners.set(type, [...listeners.get(type) ?? [], callback]),
     Auth: { ensureAuthed: async () => ({ userId, isAdmin: true }), renderHeader() {}, setPageTitle() {} },
-    AdminConfirm: { ask: async (question: { title: string; body: string }) => { questions.push(question); return confirmed; } },
+    AdminConfirm: { busy: () => false, ask: async (question: { title: string; body: string }) => { questions.push(question); return confirmed; } },
     fetch: async (url: string, init: RequestInit = {}) => {
       requests.push({ url, init });
       if (options.intercept) {
@@ -84,6 +86,9 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
         if (override) return override;
       }
       if (url === '/auth/me') return response({ userId });
+      if (url === '/settings/identity') return response({ revision: 1, locales: ['de', 'en'], identity: {
+        aboutGear: { de: 'Camera' }, aboutPortrait: { de: { src: 'https://journal.test/photo', width: 300, height: 300, alt: 'Portrait' } },
+      } });
       if (init.method === 'POST' && lifecycleWait) await lifecycleWait;
       if (init.method && failure) return response(failure.body, failure.status);
       if (url === '/language') return response({ primary: 'de', locales: prepare || options.singleLocale ? ['de'] : ['de', 'en'], updatedAt: stamp, lockedAt: null });
@@ -110,6 +115,7 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   // admin-ui.js first: build-reporting.js formats through AdminFormat. No RichTextEditor is
   // installed, so the production bridge falls back to the Markdown view, as in the story editor's tests.
   for (const file of ['admin-ui.js', 'build-reporting.js', 'draft-guard.js', 'language.js', 'tabs.js', 'link-dialog.js', 'editor-rich-bridge.js', 'manuscript-bar.js', 'media-api.js', 'gallery-library.js', 'posts-filter.js', 'pages-ui.js', 'about-equipment.js', 'gallery-fence.js', 'gallery-metadata-warnings.js', 'write-recovery.js']) vm.runInContext(browserScript(file), context);
+  vm.runInContext(browserScript('about-portrait.js'), context);
   if (options.nativeConfirm) vm.runInContext(browserScript('admin-confirm.js'), context);
   // The page script is a module (it imports the gallery fence); run its body.
   const start = html.lastIndexOf('<script type="module">');
@@ -118,6 +124,9 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   return {
     dom, el, requests, questions, page, context, storage, session, editors, dispatch,
     restore: (index = 0) => el('revisionsList').querySelectorAll('button')[index]!,
+    resume: () => dom.document.querySelector('.write-recovery')!.querySelectorAll('button').find(b => b.textContent === copy.en.writeResume)!,
+    check: () => dom.document.querySelector('.write-recovery')!.querySelectorAll('button').find(b => b.textContent === copy.en.writeCheckAgain)!,
+    reads: () => requests.filter(({ url, init }) => url === '/pages/' + key && !init.method).length,
     confirm(value: boolean) { confirmed = value; },
     fail(status: number, body: object) { failure = { status, body }; },
     pauseLifecycle() { const gate = Promise.withResolvers<void>(); lifecycleWait = gate.promise; return gate.resolve; },
@@ -132,13 +141,287 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   };
 }
 
-async function localDraft() {
-  const h = await editor();
+async function localDraft(key = 'contact') {
+  const h = await editor(key);
   h.el('deTitle').value = 'Local heading'; h.el('deTitle').fire('input');
   h.editors[0]!.codemirror.replaceSelection('Local ');
   h.flushStash();
   return h.storage;
 }
+
+describe('interrupted page load and owner epochs', () => {
+  it.each(['before Continue', 'after Continue'])('restarts an interrupted GET in the same tab and ignores the old reply %s', async timing => {
+    const storage = await localDraft();
+    const original = [...storage];
+    const old = Promise.withResolvers<Reply>();
+    const fresh = Promise.withResolvers<Reply>();
+    let reads = 0, auth = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      if (url === '/pages/contact') {
+        if (++reads === 1) return old.promise;
+        if (reads === 2) return fresh.promise;
+      }
+    } });
+    h.dispatch('focus'); await settle();
+    const release = () => old.resolve(response({ ...h.page, ownerUserId: owner, de: { ...h.page.de, title: 'Old GET' } }));
+    if (timing === 'before Continue') { release(); await settle(); }
+    expect(h.el('deTitle').value).toBe('');
+    expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
+    h.resume().click(); h.resume().click(); await settle();
+    h.check().click(); await settle();
+    expect(auth).toBe(2);
+    expect(h.reads()).toBe(2);
+    fresh.resolve(undefined); await settle();
+    if (timing === 'after Continue') { release(); await settle(); }
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    expect(h.dom.document.querySelector('.write-recovery')!.hidden).toBe(true);
+    h.hide(); h.flushStash();
+    expect([...storage]).toEqual(original);
+    expect(h.requests.filter(({ url }) => url.endsWith('/revisions'))).toHaveLength(1);
+    await answer(h.dom, 'ok');
+    expect(h.reads()).toBe(3); // Only now is a reconciliation probe warranted.
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['401', 'another account'])('rejects a delayed Continue after a newer loss (%s), even while already paused', async loss => {
+    const storage = await localDraft();
+    const before = [...storage];
+    const stale = Promise.withResolvers<Reply>();
+    let auth = 0, reads = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url === '/pages/contact' && ++reads === 1) return response({}, 401);
+      if (url === '/auth/me') {
+        if (++auth === 1) return stale.promise;
+        if (auth === 2) return loss === '401' ? response({}, 401) : response({ userId: '22222222-2222-4222-8222-222222222222' });
+      }
+    } });
+    h.resume().click(); await settle();
+    h.dispatch('focus'); await settle();
+    stale.resolve(response({ userId: owner })); await settle();
+    expect(h.resume().hidden).toBe(false);
+    expect(h.resume().disabled).toBe(false);
+    expect(h.reads()).toBe(1);
+    expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
+    expect([...storage]).toEqual(before);
+    h.resume().click(); await settle();
+    expect(h.reads()).toBe(2);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+  });
+
+  it.each(['while paused', 'after resuming'])('never revives held restore consent answered %s, but offers a fresh choice in the same tab', async phase => {
+    const storage = await localDraft();
+    const before = [...storage];
+    let auth = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true,
+      intercept: url => url === '/auth/me' && ++auth === 1 ? response({}, 401) : undefined });
+    h.dispatch('focus'); await settle();
+    if (phase === 'while paused') await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('de title');
+    h.resume().click(); await settle();
+    if (phase === 'after resuming') {
+      await answer(h.dom, 'ok');
+      expect(h.el('adminConfirm').open).toBe(false);
+      expect(h.el('reviewDraftBtn').hidden).toBe(false);
+      h.el('reviewDraftBtn').click(); await settle();
+    }
+    expect(h.reads()).toBe(2);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect([...storage]).toEqual(before);
+    expect(h.session.size).toBe(0);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(h.reads()).toBe(3);
+  });
+
+  it('reconciles rather than reinstalling a page when real input interrupted the prompt', async () => {
+    const storage = await localDraft();
+    const [key, raw] = [...storage][0]!;
+    let auth = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true,
+      intercept: url => url === '/auth/me' && ++auth === 1 ? response({}, 401) : undefined });
+    h.editors[0]!.codemirror.replaceSelection('My ');
+    h.dispatch('focus'); await settle(); await answer(h.dom, 'ok');
+    h.resume().click(); await settle();
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.editors[0]!.value()).toBe('My de body');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(storage.get(key)).toBe(raw);
+    expect(h.requests.filter(({ url }) => url.endsWith('/revisions'))).toHaveLength(1);
+  });
+});
+
+describe('independent About controls and local-copy review', () => {
+  it.each(['failure', 'owner resume'])('keeps editable equipment and portrait fields outside pending page content on %s', async outcome => {
+    const gate = Promise.withResolvers<Reply>();
+    let reads = 0, auth = 0;
+    const h = await editor('about', 'published', false, { intercept(url) {
+      if (url === '/pages/about' && ++reads === 1) return gate.promise;
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+    } });
+    for (const id of ['deTitle', 'deSlug', 'deBody', 'enTitle', 'enBody']) expect(h.el(id).closest('[inert]')).not.toBeNull();
+    for (const id of ['deGear', 'dePortraitAlt', 'dePortraitChoose', 'deGearSave']) {
+      expect(h.el(id).closest('[inert]')).toBeNull();
+      expect(h.el(id).disabled).toBe(false);
+    }
+    h.el('deGear').value = 'New camera'; h.el('deGear').fire('input');
+    h.el('dePortraitAlt').value = 'New alt'; h.el('dePortraitAlt').fire('input');
+    if (outcome === 'owner resume') {
+      h.dispatch('focus'); await settle();
+      h.resume().click(); await settle();
+    }
+    gate.resolve(response({}, 503)); await settle();
+    expect(h.el('deGear').value).toBe('New camera');
+    expect(h.el('dePortraitAlt').value).toBe('New alt');
+    expect(h.el('deGearSave').disabled).toBe(false);
+    expect(h.el('dePortraitSave').disabled).toBe(false);
+    expect(h.el('saveBtn').disabled).toBe(outcome === 'failure');
+    expect(h.el('deTitle').value).toBe(outcome === 'failure' ? '' : 'de title');
+    expect(h.requests.filter(({ url }) => url === '/settings/identity')).toHaveLength(1);
+    h.flushStash(); h.hide();
+    expect(h.storage.size).toBe(0);
+    expect(h.beforeUnload().defaultPrevented).toBe(true); // Identity's own protection.
+  });
+
+  it.each(['restore', 'typing', 'changed record', 'new save'])('defers to the actual equipment confirmation without queueing or dismissing the draft: %s', async action => {
+    const storage = await localDraft('about');
+    const original = [...storage];
+    const gate = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('about', 'published', false, { storage, nativeConfirm: true, intercept(url, init) {
+      if (url === '/pages/about' && !init.method && ++reads === 1) return gate.promise;
+      if (url === '/settings/identity' && init.method === 'PUT') return response({ code: 'identity_conflict' }, 409);
+    } });
+    h.el('deGear').value = 'Equipment edit'; h.el('deGear').fire('input');
+    h.el('deGearSave').click(); await settle();
+    h.el('deGearReload').click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.aboutGearReload);
+    gate.resolve(undefined); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.aboutGearReload);
+    await answer(h.dom, 'Escape');
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.session.size).toBe(0);
+    h.flushStash(); h.hide();
+    expect([...storage]).toEqual(original);
+    const retry = h.el('reviewDraftBtn');
+    expect(retry.hidden).toBe(false);
+    expect(retry.textContent).toBe(copy.en.pagesReviewDraft);
+    if (action === 'typing') h.editors[1]!.codemirror.replaceSelection('New ');
+    if (action === 'changed record') {
+      const [key, raw] = original[0]!;
+      storage.set(key, raw + ' ');
+    }
+    if (action === 'new save') {
+      h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
+    }
+    retry.focus(); expect(h.dom.document.activeElement).toBe(retry);
+    retry.click(); await settle();
+    if (action === 'restore') {
+      expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+      await answer(h.dom, 'ok');
+      expect(h.el('deTitle').value).toBe('Local heading');
+      expect(h.dom.document.activeElement).toBe(h.el('saveBtn'));
+    } else {
+      expect(h.el('adminConfirm').open).toBe(false);
+      expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+      expect(h.el('deTitle').value).toBe('de title');
+      if (action === 'typing') expect(h.editors[1]!.value()).toBe('New en body');
+    }
+    expect(h.el('deGear').value).toBe('Equipment edit');
+    expect(h.session.size).toBe(0);
+    expect(pageWrites(h.requests)).toHaveLength(action === 'new save' ? 1 : 0);
+  });
+});
+
+describe('page consent across other operations', () => {
+  it.each([false, true])('does not send a live Save for a revision that landed during confirmation (preparation: %s)', async prepare => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'published', prepare, { revisions: [revision], nativeConfirm: true,
+      intercept: url => url.endsWith('/rev-1') ? gate.promise : undefined });
+    h.restore().click(); await settle();
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('adminConfirm').open).toBe(true);
+    gate.resolve(undefined); await settle();
+    expect(h.editors[1]!.value()).toBe('Earlier English body');
+    await answer(h.dom, 'ok');
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
+    expect(pageWrites(h.requests)).toHaveLength(1);
+    expect(JSON.parse(String(pageWrites(h.requests)[0]!.init.body)).en.bodyMarkdown).toBe('Earlier English body');
+  });
+
+  it.each(['publish', 'unpublish', 'save'])('rejects edits during %s consent without sending or replaying', async action => {
+    const h = await editor('contact', action === 'publish' ? 'draft' : 'published', false, { nativeConfirm: true });
+    h.el(action + 'Btn').click(); await settle();
+    h.el('deTitle').value = 'New heading'; h.el('deTitle').fire('input');
+    await answer(h.dom, 'ok');
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.el('deTitle').value).toBe('New heading');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+  });
+
+  it.each(['read', 'revision', 'save', 'publish', 'unpublish', 'delete'])('invalidates %s across A → paused → A even on the same page and generation', async action => {
+    let auth = 0;
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', action === 'publish' ? 'draft' : 'published', false, { revisions: [revision], nativeConfirm: true,
+      intercept(url) {
+        if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+        if (action === 'read' && url.endsWith('/rev-1')) return gate.promise;
+      } });
+    if (action === 'revision') h.editors[1]!.codemirror.replaceSelection('Local ');
+    if (action === 'read' || action === 'revision') h.restore().click();
+    else h.el(action + 'Btn').click();
+    await settle();
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(h.resume().hidden).toBe(true);
+    expect(h.reads()).toBe(2);
+    if (action === 'read') { gate.resolve(undefined); await settle(); }
+    else await answer(h.dom, 'ok');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesChanged);
+    expect(h.editors[0]!.value()).toBe('de body');
+    expect(h.editors[1]!.value()).toBe(action === 'revision' ? 'Local en body' : 'en body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it('keeps the superseded attempt after Check again without blocking Restore or Delete on the acknowledged version', async () => {
+    let puts = 0;
+    const newBase = '2026-10-29T00:01:00.000Z';
+    const h = await editor('contact', 'draft', false, { revisions: [revision], nativeConfirm: true, intercept(url, init) {
+      if (init.method === 'PUT' && ++puts === 1) return response({}, 500);
+      if (url.endsWith('/deletion')) return response({ ...impact('contact'), updatedAt: newBase });
+    } });
+    h.el('saveBtn').click(); await settle();
+    const first = JSON.parse(String(pageWrites(h.requests)[0]!.init.body));
+    expect(h.reads()).toBe(2);
+    h.restore().click(); h.el('deleteBtn').click(); await settle();
+    expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
+    expect(h.requests.filter(({ url }) => url.endsWith('/deletion') || url.endsWith('/rev-1'))).toEqual([]);
+    h.el('deTitle').value = 'Different'; h.el('deTitle').fire('input');
+    h.el('saveBtn').click(); await settle();
+    h.page.updatedAt = newBase;
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.dom.document.querySelector('.write-recovery')!.textContent).not.toContain(copy.en.writeNotVisible);
+    expect(pageWrites(h.requests)).toHaveLength(2);
+    expect(JSON.parse(String(pageWrites(h.requests)[1]!.init.body)).saveId).not.toBe(first.saveId);
+    h.el('deleteBtn').click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesDelete);
+    await answer(h.dom, 'cancel');
+    h.restore().click(); await settle();
+    expect(h.editors[0]!.value()).toBe('Earlier German body');
+    h.flushStash();
+    const record = JSON.parse([...h.storage.values()][0]!);
+    expect(record.recovery).toMatchObject({ baseUpdatedAt: newBase, attempts: [{ saveId: first.saveId, baseUpdatedAt: stamp }] });
+    expect(pageWrites(h.requests)).toHaveLength(2);
+  });
+});
 
 describe('page bootstrap and local recovery', () => {
   it('only retires the approved original after save, preserving independent work from a different tab', async () => {
@@ -186,7 +469,7 @@ describe('page bootstrap and local recovery', () => {
   it('does not install a delayed server body over input or allow an unbased save', async () => {
     const gate = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'draft', false, { intercept: url => url === '/pages/contact' ? gate.promise : undefined });
-    expect(h.el('tab-de').hasAttribute('inert')).toBe(true);
+    expect(h.el('deTitle').closest('[inert]')).not.toBeNull();
     h.el('deTitle').value = 'Before load'; h.el('deTitle').fire('input');
     h.editors[0]!.codemirror.replaceSelection('Before load body');
     gate.resolve(undefined); await settle();
@@ -543,7 +826,7 @@ describe('generalized page editor', () => {
     expect(h.context.location).toMatchObject({ href: '' });
     h.confirm(true); h.el('deleteBtn').click(); await settle();
     const request = h.requests.find(({ init }) => init.method === 'DELETE')!;
-    expect(JSON.parse(String(request.init.body))).toEqual({ updatedAt: stamp, navigationUpdatedAt });
+    expect(JSON.parse(String(request.init.body))).toEqual(reviewed);
     expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(2);
   });
   it.each(['impact', 'consent', 'delete'])('keeps edits made during %s and never sends a stale delete', async phase => {
@@ -559,7 +842,7 @@ describe('generalized page editor', () => {
     if (phase === 'consent') await answer(h.dom, 'ok');
     else { gate.resolve(undefined); await settle(); }
     if (phase === 'impact') expect(h.dom.document.getElementById('adminConfirm')).toBeNull();
-    expect(deletions(h.requests)).toEqual(phase === 'delete' ? [{ updatedAt: stamp, navigationUpdatedAt }] : []);
+    expect(deletions(h.requests)).toEqual(phase === 'delete' ? [reviewed] : []);
     expect(h.context.location).toMatchObject({ href: '' });
     expect(h.el('actionError').textContent).toBe(phase === 'delete' ? copy.en.pagesDeletedWithEdits : copy.en.pagesChanged);
     if (phase === 'delete') {
@@ -584,15 +867,16 @@ describe('generalized page editor', () => {
     expect(h.el('actionError').textContent).toBe(copy.en.pagesDeleteChanged);
     expect(h.context.location).toMatchObject({ href: '' });
     expect(h.dom.document.activeElement).toBe(h.el('deleteBtn'));
-    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }]);
+    expect(deletions(h.requests)).toEqual([reviewed]);
     expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(1);
     h.el('deleteBtn').click(); await settle();
     expect(h.el('adminConfirmBody').textContent).toContain('New footer link');
     await answer(h.dom, 'ok');
-    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }, { updatedAt: stamp, navigationUpdatedAt: nextNavigation }]);
+    expect(deletions(h.requests)).toEqual([reviewed, { ...reviewed, navigationUpdatedAt: nextNavigation }]);
     expect(h.context.location).toMatchObject({ href: '/admin/pages.html' });
   });
   it.each([{ key: 'legal' }, { updatedAt: null }, { updatedAt: '2026-10-29' }, { navigationUpdatedAt: undefined },
+    { languageUpdatedAt: undefined }, { languageUpdatedAt: '2026-10-29T00:03:00Z' }, { languageUpdatedAt: null },
     { navigationUpdatedAt: 'invalid' }, { navigationUpdatedAt: '2026-10-29T00:01:00Z' }])('refuses mismatched or incomplete impact %j before confirmation', async invalid => {
     const h = await editor('contact', 'draft', false, { intercept: url => url.endsWith('/deletion') ? response({ ...impact('contact'), ...invalid }) : undefined });
     h.el('deleteBtn').click(); await settle();
@@ -915,6 +1199,37 @@ describe('page catalogue DOM', () => {
     expect(h.requests.filter(({ init }) => init.method === 'DELETE').map(({ url }) => url)).toEqual(['/pages/legal']);
   });
 
+  it('requires fresh public paths when EN is re-enabled without changing the page or navigation', async () => {
+    const enabledAt = '2026-10-29T00:04:00.000Z';
+    let bilingual = false;
+    const h = await catalogue({ pages: [page('contact', { status: 'published' })], deletion: pages => pages.map(item => ({ ...item, exists: false })),
+      intercept(url, init) {
+        if (url.endsWith('/deletion')) {
+          const info = impact('contact');
+          if (bilingual) info.languageUpdatedAt = enabledAt;
+          else info.paths = ['/de-contact/'];
+          return response(info);
+        }
+        if (init.method === 'DELETE' && JSON.parse(String(init.body)).languageUpdatedAt !== enabledAt) return response({ code: 'conflict' }, 409);
+      } });
+    const remove = h.list.querySelector('button')!;
+    remove.click(); await settle();
+    const body = h.dom.document.getElementById('adminConfirmBody')!;
+    expect(body.textContent).toContain('/de-contact/');
+    expect(body.textContent).not.toContain('/en/en-contact/');
+    bilingual = true;
+    await answer(h.dom, 'ok');
+    expect(deletions(h.requests)).toEqual([reviewed]);
+    expect(h.dom.document.getElementById('pagesError')!.textContent).toBe(copy.en.pagesDeleteChanged);
+    expect(h.list.querySelector('button')).toBe(remove);
+    remove.click(); await settle();
+    expect(body.textContent).toContain('/de-contact/');
+    expect(body.textContent).toContain('/en/en-contact/');
+    await answer(h.dom, 'ok');
+    expect(deletions(h.requests)).toEqual([reviewed, { ...reviewed, languageUpdatedAt: enabledAt }]);
+    expect(h.list.textContent).toContain(copy.en.pagesMissing);
+  });
+
   it('requires fresh catalogue impact and another decision after conflict, without automatically retrying', async () => {
     let version = navigationUpdatedAt;
     const h = await catalogue({ pages: [page('contact')], deletion: pages => pages.map(item => ({ ...item, exists: false })),
@@ -926,12 +1241,12 @@ describe('page catalogue DOM', () => {
     remove.click(); await settle(); await answer(h.dom, 'ok');
     expect(h.dom.document.getElementById('pagesError')!.textContent).toBe(copy.en.pagesDeleteChanged);
     expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(1);
-    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }]);
+    expect(deletions(h.requests)).toEqual([reviewed]);
     version = nextNavigation;
     remove.click(); await settle();
     expect(h.dom.document.getElementById('adminConfirmBody')!.textContent).toContain('New footer link');
     await answer(h.dom, 'ok');
-    expect(deletions(h.requests)).toEqual([{ updatedAt: stamp, navigationUpdatedAt }, { updatedAt: stamp, navigationUpdatedAt: nextNavigation }]);
+    expect(deletions(h.requests)).toEqual([reviewed, { ...reviewed, navigationUpdatedAt: nextNavigation }]);
     expect(h.list.textContent).toContain(copy.en.pagesMissing);
   });
 
