@@ -73,6 +73,23 @@ describe.skipIf(!url)('site identity Postgres singleton', () => {
     await expect(store.update(2, { ...edit, tagline: { en: 42 } })).rejects.toMatchObject({ code: 'invalid_identity' });
     expect((await pool.query('SELECT revision FROM site_identity')).rows[0].revision).toBe(2);
   });
+  it('protects committed portraits despite a stale settings cache, and rejects corrupt or missing evidence', async () => {
+    await seedSiteIdentity(pool);
+    const reader = await pgSiteIdentityStore(pool);
+    const writer = await pgSiteIdentityStore(pool);
+    const portrait = { src: 'https://img.example/trips/portrait', alt: 'Portrait', width: 800, height: 600 };
+    const saved = await writer.update(1, { ...neutralIdentity(), aboutPortrait: { en: portrait } }, 'https://img.example');
+    expect(await reader.readPortraits()).toEqual({ en: portrait });
+    expect(reader.get().identity.aboutPortrait).toEqual({});
+    await pool.query(`UPDATE site_identity SET localized = localized || '{"tagline":{"de":42}}'::jsonb`);
+    await expect(reader.readPortraits()).rejects.toMatchObject({ code: 'invalid_identity' });
+    await pool.query(`UPDATE site_identity SET localized = localized - 'tagline'`);
+    expect(await reader.readPortraits()).toEqual(saved.identity.aboutPortrait);
+    await writer.update(saved.revision, neutralIdentity());
+    expect(await reader.readPortraits()).toEqual({});
+    await pool.query('DELETE FROM site_identity');
+    await expect(reader.readPortraits()).rejects.toMatchObject({ code: 'invalid_identity' });
+  });
   it('persists normalized canonical updates and clearing without changing language', async () => {
     await seedSiteIdentity(pool);
     const store = await pgSiteIdentityStore(pool);

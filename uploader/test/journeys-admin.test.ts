@@ -11,6 +11,8 @@ import { memoryMediaStore } from '../src/media-store.js';
 import { memoryUserStore } from '../src/users.js';
 import { memorySessionStore } from '../src/sessions.js';
 import { memorySecretsStore } from '../src/secrets.js';
+import { memorySiteIdentityStore } from '../src/site-identity.js';
+import { createWorkLock } from '../src/work-lock.js';
 import { defaultSettings, validate } from '../src/settings.js';
 import { TEST_TRUST } from './trusted-proxy-fixture.js';
 import type { BuildOutcome } from '../src/build.js';
@@ -40,6 +42,7 @@ async function fixture() {
   const config: ServerConfig = {
     trustProxy: TEST_TRUST, storageDir: root, siteDir: join(root, 'site'), backupDir: join(root, 'backup'), baseUrl: imageBase, imgHost: 'images.example',
     users, sessions, posts, pages: memoryPageStore(posts.language), media, journeys, secrets: memorySecretsStore(), isWritable: () => writable,
+    identityStore: memorySiteIdentityStore(), workLock: createWorkLock(),
     settings: { get: () => settings, update: patch => { settings = validate({ ...settings, ...patch }); return settings; } },
     builder: { ...idleBuildState, build, hasRelease: () => true, quiesce: async () => {} }, dbCheck: async () => {},
     dbBackup: { dir: root, runNow: async () => ({}), running: () => false, state: () => ({}), sweepTempFiles: () => [], list: () => [], listImageArchives: () => [], listRouteArchives: () => [], quiesce: async () => {} },

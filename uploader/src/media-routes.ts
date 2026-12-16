@@ -1,7 +1,7 @@
 import type { FastifyReply } from 'fastify';
 import { diskSpace, insufficientSpace } from './disk.js';
 import { BacklogFullError } from './encode-queue.js';
-import { deleteMedia, imageUsage, imageUsageBatch, listVariantFiles, type MediaVersions, type UsageRef } from './media-files.js';
+import { deleteMedia, imageUsageBatch, listVariantFiles, type MediaVersions, type UsageRef } from './media-files.js';
 import { mediaImpact, type MediaImpact } from './media-impact.js';
 import {
   MediaChangedError, MediaStoreError, redactForNonAdmin,
@@ -10,9 +10,24 @@ import {
 import { galleryPending, type DescriptionPending } from './publication.js';
 import { assertSafeKey } from './storage.js';
 import { UPLOAD_UUID_RE } from './upload-receipts.js';
+import { assertWorkWritable } from './work-cancellation.js';
 import { canonicalizeConditional } from '../public/media-conditional.js';
 import { isPlainObject } from './request-guards.js';
 import { MAX_BULK_KEYS, type ServerContext } from './server-context.js';
+
+function protectionReason(usedIn: UsageRef[]): string {
+  if (usedIn.some(ref => ref.kind === 'portrait')) {
+    return 'image is a saved About portrait — replace or clear it in Settings first';
+  }
+  if (usedIn.some(ref => ref.published && !ref.working)) {
+    return 'image is still part of a published version — republish or unpublish that content first';
+  }
+  if (usedIn.some(ref => ref.kind !== 'release')) {
+    return 'image is referenced by existing content — remove those references first';
+  }
+  if (usedIn.length) return 'image is still on the live site — rebuild successfully before deleting it';
+  return 'image usage is unavailable — check saved content and storage, rebuild the site and retry';
+}
 
 export function registerMediaRoutes(ctx: ServerContext): void {
   const { app, cfg, storageDir, imageBase, publication, requireAuth, requireAdmin, usageCorpus } = ctx;
@@ -27,14 +42,39 @@ export function registerMediaRoutes(ctx: ServerContext): void {
 
   const serializeMedia = (item: MediaItem, isAdmin: boolean) => (isAdmin ? item : redactForNonAdmin(item));
 
+  async function usageIndex(items: readonly Pick<MediaItem, 'key' | 'src'>[]) {
+    const srcs: string[] = [];
+    for (const item of items) {
+      // A corrupt stored key must not hide protection for the rest of a list.
+      try { assertSafeKey(item.key); } catch { continue; }
+      srcs.push(item.src);
+    }
+    let index: Map<string, UsageRef[]> | undefined;
+    let incomplete = true;
+    if (srcs.length) {
+      try {
+        const { posts, pages, journeys, options, usageUnavailable } = await usageCorpus();
+        index = imageUsageBatch(srcs, posts, pages, journeys, options);
+        incomplete = usageUnavailable;
+      } catch { console.warn('Media usage unavailable'); }
+    }
+    return (src: string) => {
+      const usedIn = index?.get(src);
+      return { usedIn: usedIn ?? [], usageUnavailable: incomplete || !usedIn };
+    };
+  }
+
+  async function itemUsage(item: Pick<MediaItem, 'key' | 'src'>) {
+    return (await usageIndex([item]))(item.src);
+  }
+
+  async function storyImpact(item: MediaItem): Promise<MediaImpact> {
+    try { return await mediaImpact(await cfg.posts.mediaImpactCorpus(), item.key, imageBase); }
+    catch { console.warn('Media impact unavailable'); return { availability: 'unavailable' }; }
+  }
+
   async function mediaDetailProjection(item: MediaItem, isAdmin: boolean) {
-    let impact: MediaImpact = { availability: 'unavailable' };
-    let usedIn: UsageRef[] | undefined;
-    try {
-      const [corpus, impactCorpus] = await Promise.all([usageCorpus(), cfg.posts.mediaImpactCorpus()]);
-      usedIn = imageUsage(item.src, corpus.posts, corpus.pages, corpus.journeys);
-      impact = await mediaImpact(impactCorpus, item.key, imageBase);
-    } catch { console.warn('Media impact unavailable'); }
+    const [usage, impact] = await Promise.all([itemUsage(item), storyImpact(item)]);
     let livePending: DescriptionPending | null = null;
     if (isAdmin) {
       try {
@@ -44,7 +84,7 @@ export function registerMediaRoutes(ctx: ServerContext): void {
           ?? { de: { alt: false, caption: false }, en: { alt: false, caption: false } };
       } catch { console.warn('Media pending projection unavailable'); }
     }
-    return { impact, ...(usedIn ? { usedIn } : {}), ...(isAdmin ? { livePending } : {}) };
+    return { impact, ...usage, ...(isAdmin ? { livePending } : {}) };
   }
 
   async function mediaVersions(item: MediaItem): Promise<MediaVersions> {
@@ -163,17 +203,14 @@ export function registerMediaRoutes(ctx: ServerContext): void {
     } catch (e) {
       return mediaError(e, reply);
     }
-    const corpus = await usageCorpus();
-    const usageBySrc = imageUsageBatch(
-      result.items.map((m) => m.src), corpus.posts, corpus.pages, corpus.journeys,
-    );
+    const usage = await usageIndex(result.items);
     const isAdmin = Boolean(req.authUser?.isAdmin);
     return reply.send({
       total: result.total,
       altMissing,
       items: result.items.map((m) => ({
         ...serializeMedia(m, isAdmin),
-        usedIn: usageBySrc.get(m.src) ?? [],
+        ...usage(m.src),
       })),
     });
   });
@@ -291,7 +328,7 @@ export function registerMediaRoutes(ctx: ServerContext): void {
       if (e instanceof MediaChangedError) {
         return reply.code(409).send({
           error: 'media_changed',
-          current: serializeMedia(e.current, Boolean(req.authUser?.isAdmin)),
+          current: { ...serializeMedia(e.current, Boolean(req.authUser?.isAdmin)), ...await itemUsage(e.current) },
         });
       }
       return mediaError(e, reply);
@@ -305,24 +342,36 @@ export function registerMediaRoutes(ctx: ServerContext): void {
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
-    if (!cfg.uploads) return reply.code(503).send({ error: 'upload receipts are unavailable' });
+    const { uploads, workLock } = cfg;
+    if (!uploads) return reply.code(503).send({ error: 'upload receipts are unavailable' });
+    if (!workLock) return reply.code(503).send({ error: 'photo deletion is unavailable' });
+    const refuseDuringBuild = () => {
+      const { exclusiveRunning, exclusiveWaiting } = workLock.stats();
+      if (!exclusiveRunning && !exclusiveWaiting) return false;
+      reply.code(409).send({ error: 'site build is busy — retry after the build finishes' });
+      return true;
+    };
+    if (refuseDuringBuild()) return reply;
     return cfg.encodeQueue.withAdmission(key, async () => {
-      const corpus = await usageCorpus();
-      const usedIn = imageUsage(`${imageBase}/${key}`, corpus.posts, corpus.pages, corpus.journeys);
-      if (usedIn.length > 0) {
-        const error = usedIn.some((u) => u.published && !u.working)
-          ? 'image is still part of a published version — republish (or unpublish) that post first'
-          : 'image is referenced by existing content — remove those references first';
-        return reply.code(409).send({ error, usedIn });
-      }
-      const item = await cfg.media.get(key);
-      if (item?.status === 'processing' || cfg.encodeQueue.isActive(key)) {
-        return reply.code(409).send({ error: 'photo is still being encoded — wait for it to finish (or fail), then delete it' });
-      }
-      const deleted = await deleteMedia(storageDir, key, { signal: cfg.storageSignal, isWritable: ctx.isWritable });
-      await cfg.uploads!.removeMedia(key, (client) => cfg.media.remove(key, client));
-      if (deleted === 0 && item === null) return reply.code(404).send({ error: 'image not found' });
-      return reply.send({ ok: true, deleted });
+      // Admission can wait. Recheck, then take the builder's shared lock without
+      // yielding: the decision must never queue behind a pending promotion.
+      if (refuseDuringBuild()) return reply;
+      return workLock.runShared(async () => {
+        const usage = await itemUsage({ key, src: `${imageBase}/${key}` });
+        if (usage.usedIn.length || usage.usageUnavailable) {
+          return reply.code(409).send({ error: protectionReason(usage.usedIn), ...usage });
+        }
+        const item = await cfg.media.get(key);
+        if (item?.status === 'processing' || cfg.encodeQueue.isActive(key)) {
+          return reply.code(409).send({ error: 'photo is still being encoded — wait for it to finish (or fail), then delete it' });
+        }
+        const work = { signal: cfg.storageSignal, isWritable: ctx.isWritable };
+        const deleted = await deleteMedia(storageDir, key, work);
+        assertWorkWritable(work);
+        await uploads.removeMedia(key, (client) => cfg.media.remove(key, client));
+        if (deleted === 0 && item === null) return reply.code(404).send({ error: 'image not found' });
+        return reply.send({ ok: true, deleted });
+      });
     });
   });
 }
