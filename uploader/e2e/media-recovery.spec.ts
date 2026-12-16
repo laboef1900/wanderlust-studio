@@ -43,7 +43,18 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
       if (msg.location().url === config && /Failed to load resource.*401/.test(msg.text())) return;
       errors.push(`${msg.type()} at ${msg.location().lineNumber}`);
     });
-    context.on('requestfailed', req => errors.push(`${req.resourceType()}: ${req.failure()?.errorText}`));
+    context.on('requestfailed', req => {
+      // Login navigates on success and caption refusal stops at the status.
+      // Chromium can cancel the unread body, but only after these exact headers arrived.
+      const res = req.existingResponse();
+      if (req.failure()?.errorText === 'net::ERR_ABORTED' && res && (
+        (req.method() === 'POST' && req.url() === studio.base + '/login' && res.ok()) ||
+        (req.method() === 'GET' && req.url() === config && res.status() === 401)
+      )) return;
+      const url = new URL(req.url());
+      const resource = url.origin === studio.base ? url.pathname : req.resourceType();
+      errors.push(`${req.method()} ${resource}: ${req.failure()?.errorText}`);
+    });
     context.on('response', res => {
       if (res.status() >= 400 && !(res.url() === config && res.status() === 401)) {
         errors.push(`HTTP ${res.status()} ${new URL(res.url()).pathname}`);
@@ -117,8 +128,8 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
       const request = await patch.arrived;
       expect(request.method()).toBe('PATCH');
       expect(request.postDataJSON().conditional).toEqual({ version: 1, patch: { title: 'Harbour' }, expect: { title: 'Mountain' } });
-      await title.press('End');
-      await page.keyboard.type(' at dawn');
+      await title.selectText();
+      await page.keyboard.type('Harbour at dawn');
       patch.release();
       await list.arrived;
       await expect(newer).toBeVisible();
