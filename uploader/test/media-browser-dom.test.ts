@@ -288,8 +288,9 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
     if (!n) throw new Error('no element #' + id);
     return n;
   };
-  // Static ancestry needed for focus when a refresh hides the bulk bar
-  // underneath the open dialog. Dynamic controls already have real parents.
+  // Static ancestry for actions whose containing line or bar can disappear.
+  el('altMissingLine').appendChild(el('altMissingAction'));
+  el('mediaEmpty').append(el('emptyChoosePhotos'), el('emptyShowAll'));
   el('bulkTools').appendChild(el('aiSelected'));
   el('aiDialog').appendChild(el('aiCancel'));
   const timers: Timer[] = [];
@@ -5190,6 +5191,69 @@ describe('media-browser focus after actions', () => {
     page.listRequests.shift()!.resolve({ items: remaining, total: remaining.length });
     await page.flush();
   }
+
+  it.each(['retirement', 'relist', 'moved before', 'moved after'])(
+    'hands off only lost focus when the last missing-alt action disappears (%s)', async when => {
+      const removing = Promise.withResolvers<unknown>();
+      const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined });
+      const later = when === 'relist';
+      const a = item('a'), b = item('b', later ? '' : 'Coast'), c = item('c', 'Bay');
+      page.rows.set(a.key, a);
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [a, b, c], total: 3, altMissing: later ? 2 : 1 });
+      await page.flush();
+      tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+      await page.flush();
+      page.confirmAnswer.value = true;
+      page.el('dDelete').click();
+      await page.flush();
+      const action = page.el('altMissingAction'), search = page.el('fSearch');
+      action.focus();
+      expect(page.activeElement()).toBe(action);
+      if (when === 'moved before') search.focus();
+      removing.resolve(await reply({ ok: true }));
+      await page.flush();
+      expect(page.el('altMissingLine').hidden).toBe(!later);
+      expect(page.activeElement()).toBe(later ? action : when === 'moved before' ? search : tiles(page)[0]);
+      if (when === 'moved after') search.focus();
+      page.listRequests.shift()!.resolve({ items: [c, item('b', 'Coast')], total: 2, altMissing: 0 });
+      await page.flush();
+      expect(page.el('altMissingLine').hidden).toBe(true);
+      if (when.startsWith('moved')) expect(page.activeElement()).toBe(search);
+      else {
+        expect(page.activeElement()?.dataset.key).toBe(later ? 'c' : 'b');
+        expect(page.activeElement()?.tabIndex).toBe(0);
+      }
+    });
+
+  it.each(['altMissingAction', 'aiAll', 'filtered'])('keeps a usable action when deletion empties the view (%s)', async focus => {
+    const filtered = focus === 'filtered';
+    const removing = Promise.withResolvers<unknown>();
+    const page = loadPage({ search: filtered ? '?alt=missing' : '',
+      request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined });
+    const a = item('a');
+    page.rows.set(a.key, a);
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [a], total: 1, altMissing: 1 });
+    await page.flush();
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' }); // No bulk selection.
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    const action = page.el(filtered ? 'altMissingAction' : focus);
+    action.focus();
+    expect(page.activeElement()).toBe(action);
+    removing.resolve(await reply({ ok: true }));
+    await page.flush();
+    expect(page.el('altMissingLine').hidden).toBe(!filtered);
+    expect(page.el('aiAll').disabled).toBe(true);
+    expect(page.activeElement()).toBe(filtered ? action : page.el('emptyChoosePhotos'));
+    if (filtered) page.el('emptyShowAll').focus();
+    page.listRequests.shift()!.resolve({ items: [item('new')], total: 1, altMissing: 1 });
+    await page.flush();
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+  });
 
   it('never refreshes a deleted photo while waiting for the replacement list', async () => {
     const page = loadPage();

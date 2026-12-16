@@ -425,10 +425,9 @@
       var focusedKey = active && $('grid').contains(active) ? active.dataset.key : null;
       var losingBulk = !state.selected.length && (active === $('moveSelected') || $('bulkTools').contains(active));
       var losingDetail = $('detail').contains(active) || active === $('detailJump');
-      var losingEmpty = visible.length && active === $('emptyChoosePhotos');
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
-      if (focusedKey || losingBulk || losingEmpty || (losingDetail && $('detail').hidden) || disabledPager(active)) {
+      if (focusedKey || losingBulk || (losingDetail && $('detail').hidden) || lostGridControl(active)) {
         if (visible.length) focusCell(Math.max(0, visible.indexOf(focusedKey)));
         else $('emptyChoosePhotos').focus();
       }
@@ -605,10 +604,18 @@
     select.value = folders.indexOf(selected) !== -1 ? selected : '';
   }
 
-  // Disabling a focused button drops focus to the document. Check the
-  // pre-render control against the new total, not the request's old page.
-  function disabledPager(active) {
-    return active?.disabled && (active === $('prevPage') || active === $('nextPage'));
+  // Check the pre-render control against the resulting UI. In particular,
+  // “Show all” stays usable at zero while the missing-alt filter is active.
+  function lostGridControl(active) {
+    switch (active?.id) {
+      case 'altMissingAction': return $('altMissingLine').hidden;
+      case 'emptyChoosePhotos':
+      case 'emptyShowAll': return $('mediaEmpty').hidden || active.hidden;
+      case 'aiAll':
+      case 'prevPage':
+      case 'nextPage': return active.disabled || active.hidden;
+      default: return false;
+    }
   }
 
   function renderToolbar() {
@@ -1899,7 +1906,7 @@
     render(true);
     if (viewer.currentKey === key) $('mediaViewer').close();
     if (focusedKey && focusedKey !== key) focusCell(visibleKeys().indexOf(focusedKey));
-    else if (returnToGrid || focusedKey === key || disabledPager(active)) {
+    else if (returnToGrid || focusedKey === key || lostGridControl(active)) {
       if (state.items.length) focusCell(Math.min(Math.max(index, 0), state.items.length - 1));
       else if (!state.total) $('emptyChoosePhotos').focus();
       else ($('prevPage').disabled ? $('fSearch') : $('prevPage')).focus();
