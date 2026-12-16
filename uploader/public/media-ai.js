@@ -178,6 +178,7 @@ window.MediaAi = (function () {
       if (opts.onProgress) opts.onProgress({ ...report, failed: report.failed.slice() });
     };
     let streak = 0;
+    let writeAttempted;
 
     async function one(item) {
       if (!needsWork(item, fields, replace)) return 'skipped';
@@ -187,27 +188,37 @@ window.MediaAi = (function () {
       if (!hasAny(suggestion, fields)) throw new Error('The model returned none of the selected fields');
       signal.throwIfAborted();
       const fresh = window.MediaApi.assertItem(await client.get(item.key), item.key);
+      signal.throwIfAborted();
       const patch = patchFor(fresh, suggestion, fields, replace);
       if (!patch) return 'skipped';
-      signal.throwIfAborted();
-      await window.MediaApi.savePatch(client, item.key, patch, window.MediaApi.expectations(patch, fresh, !replace));
+      const expect = window.MediaApi.expectations(patch, fresh, !replace);
+      writeAttempted = true;
+      await window.MediaApi.savePatch(client, item.key, patch, expect);
       return 'saved';
     }
 
     for (const item of items) {
       if (signal.aborted) { report.stopped = 'cancelled'; break; }
       report.current = item.key;
+      writeAttempted = false;
       emit();
       try {
         const outcome = await one(item);
         report[outcome] += 1;
         streak = 0;
       } catch (error) {
-        if (signal.aborted) { report.stopped = 'cancelled'; break; }
+        const expired = error.status === 401 || error.probeError?.status === 401;
+        // A pause cancels work, not evidence. The PATCH (and its one
+        // recovery read) may have settled after Stop or caused the pause.
+        if (error.notSent) { report.stopped = 'session'; break; }
+        if (signal.aborted && !writeAttempted) {
+          report.stopped = expired ? 'session' : 'cancelled';
+          break;
+        }
         report.failed.push({ key: item.key, reason: message(error), fields: error.fields,
           unknown: !!error.unknown, unsupported: !!error.unsupported, conflict: error.status === 409 });
-        if (error.status === 401 || (error.probeError && error.probeError.status === 401)) {
-          report.stopped = 'session';
+        if (expired || signal.aborted) {
+          report.stopped = expired ? 'session' : 'cancelled';
           report.processed += 1;
           break;
         }
