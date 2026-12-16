@@ -58,6 +58,7 @@ window.WriteRecovery = (function () {
     let owner = null;
     let paused = false;
     let ownerEpoch = 0;
+    let pauseMessage = '';
     let resumingEpoch = null;
     let busy = false;
     let needsProbe = false;
@@ -184,6 +185,7 @@ window.WriteRecovery = (function () {
       return differingLine(value, other) + ' (' + AdminFormat.count(value.length, 'character') + ')';
     }
     function renderComparison() {
+      useMine.disabled = !hasLocalCopy();
       latest.href = options.kind === 'pages'
         ? '/admin/about.html?key=' + encodeURIComponent(resource()) + '#revisionsCard'
         : '/admin/editor.html?tk=' + encodeURIComponent(resource()) + '#revisionsCard';
@@ -207,36 +209,47 @@ window.WriteRecovery = (function () {
     }
     function render() {
       box.hidden = !status && !paused && !comparison;
-      message.textContent = paused ? copy.writeOwnerChanged : status;
+      message.textContent = paused ? pauseMessage || copy.writeOwnerChanged : status;
       check.hidden = !owner || !resource(); check.disabled = busy || paused;
       login.hidden = !paused; resume.hidden = !paused; resume.disabled = busy || resumingEpoch === ownerEpoch;
       compare.hidden = !comparison;
       if (comparison) renderComparison();
       options.onAvailabilityChange?.();
     }
-    document.querySelector('main').addEventListener('input', () => { if (comparison) render(); });
+    function refreshComparison() { if (comparison) renderComparison(); }
+    if (options.kind !== 'pages') document.querySelector('main').addEventListener('input', refreshComparison);
+    // A comparison is not local work. A server-only snapshot must not
+    // become a newer recovery candidate than another tab's genuine edits.
+    function hasLocalCopy() {
+      return options.kind !== 'pages' || options.guard.isDirty() || attempts.length > 0 || unsafeRestore;
+    }
     function initialize(userId) {
       if (!uuid.test(userId) || owner && owner !== userId) return false;
       owner = userId;
       return options.guard.initialize(userId);
     }
-    function observeOwner(userId) {
+    function observeOwner(userId, reason = '') {
       if (!owner || userId === owner) return;
       // Repeated losses matter: another logout while already paused invalidates
       // an in-flight Continue, even if its old /auth/me reply names the owner.
       ownerEpoch++;
       paused = true;
-      // A pristine page may still be bootstrapping or offering another tab's
-      // draft. A forced blank/server copy would become the newest candidate.
-      if (options.kind !== 'pages' || options.guard.isDirty() || attempts.length || comparison || unsafeRestore) {
-        options.guard.stashNow();
-      }
+      pauseMessage = reason;
+      if (hasLocalCopy()) options.guard.stashNow();
       render();
     }
     function canAdopt(userId) { return !!owner && userId === owner && !paused; }
-    function resumeOwner(userId) {
+    function matchesOwner(userId, epoch) {
+      if (!owner || epoch !== ownerEpoch) return false;
       if (userId !== owner) { observeOwner(userId); return false; }
-      paused = false; render(); return true;
+      return true;
+    }
+    // An inline upload may verify its owner, but only the page's Continue
+    // action can validate its language scope and resume page decisions.
+    function resumeOwner(userId, epoch) {
+      if (!matchesOwner(userId, epoch) || paused && options.kind === 'pages') return false;
+      if (paused) { paused = false; render(); }
+      return true;
     }
     function resource() { return options.resourceId() || createKey; }
     function exportState() {
@@ -354,7 +367,8 @@ window.WriteRecovery = (function () {
         const base = options.base();
         if (!unsafeRestore && body.updatedAt === base) status = pending ? copy.writeNotVisible : '';
         else {
-          options.guard.stashNow(); comparison = body; status = copy.writeChanged;
+          if (hasLocalCopy()) options.guard.stashNow();
+          comparison = body; status = copy.writeChanged;
         }
         render();
         return false;
@@ -405,7 +419,7 @@ window.WriteRecovery = (function () {
       if (busy || paused) return false;
       // A pristine page without an installed base needs its initial GET and
       // restore offer, not a conflict comparison against an empty manuscript.
-      if (options.resumeInitial?.()) return false;
+      if (options.resumeInitial && pageDecisionReady() && options.resumeInitial()) return false;
       busy = true;
       try { return await probe(checked); } finally { busy = false; render(); }
     }
@@ -421,25 +435,34 @@ window.WriteRecovery = (function () {
         if (response.status === 401) { observeOwner(null); return; }
         if (!response.ok) return;
         const auth = await response.json();
-        if (paused && epoch === ownerEpoch && resumeOwner(auth.userId)) await checkStored(true);
+        if (!paused || !matchesOwner(auth.userId, epoch)) return;
+        if (options.validateResume) {
+          const valid = await options.validateResume(epoch);
+          if (!paused || epoch !== ownerEpoch) return;
+          if (!valid) { pauseMessage = copy.pagesScopeChanged; return; }
+          pauseMessage = '';
+        }
+        paused = false; render();
+        await checkStored(true);
       } catch (_) { /* stays paused, never a replay */ }
       finally {
         if (resumingEpoch === epoch) { resumingEpoch = null; render(); }
       }
     });
     keepEditing.addEventListener('click', () => {
+      if (!comparison || paused || busy) return;
       compare.open = false;
-      options.guard.stashNow();
+      if (hasLocalCopy()) options.guard.stashNow();
     });
     function freshContext() {
-      options.guard.freshContext();
+      if (hasLocalCopy()) options.guard.freshContext();
       // Only after the old context is durable. Story generations restart at
       // zero: even a rekey or debounce inside the host must not export a
       // receipt candidate from the previous generation sequence.
       if (options.kind === 'posts') attempts = [];
     }
     useMine.addEventListener('click', async () => {
-      if (!comparison || paused || busy) return;
+      if (!comparison || paused || busy || !hasLocalCopy()) return;
       busy = true;
       const saved = comparison;
       try {
@@ -486,7 +509,7 @@ window.WriteRecovery = (function () {
      * belongs to another account. Writes that carry the version token must wait. */
     function unresolved() { return paused || needsProbe || !!comparison; }
     return { initialize, ownerId: () => owner, ownerEpoch: () => ownerEpoch, canAdopt, observeOwner, resumeOwner,
-      exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, createKey: () => createKey };
+      exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, refreshComparison, createKey: () => createKey };
   }
   return { create, storedPost, completePost, sameJSON };
 })();

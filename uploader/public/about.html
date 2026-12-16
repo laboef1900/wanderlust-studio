@@ -321,13 +321,18 @@
       const guard = DraftGuard.createDraftGuard({
         // A save sends only this mode's locales; it must never clean another mode's copy.
         resource: 'page:' + KEY + (prepareLocale ? ':prepare:' + prepareLocale : ''),
-        recovery: () => writeRecovery?.exportState(),
+        recovery: () => {
+          const state = writeRecovery.exportState();
+          if (!prepareLocale && editableLocales.length) state.editableLocales = editableLocales;
+          return state;
+        },
+        onChange: () => writeRecovery?.refreshComparison(),
         collect: () => ({ de: localeObj('de'), en: localeObj('en') }),
       });
       writeRecovery = WriteRecovery.create({
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
-        resumeInitial,
+        validateResume: setupPage, resumeInitial,
         onAvailabilityChange() {
           if (pendingDraft && pendingDraft.epoch !== writeRecovery.ownerEpoch()) $('reviewDraftBtn').hidden = true;
         },
@@ -740,8 +745,8 @@
           for (const locale of editableLocales) {
             const row = rev.snapshot[locale];
             // Legacy revisions predate slugs; a published URL always wins.
-            if (storedPage[locale].publishedAt || row.slug === undefined) row.slug = storedPage[locale].slug;
-            fill(locale, row);
+            const slug = storedPage[locale].publishedAt || row.slug === undefined ? storedPage[locale].slug : row.slug;
+            fill(locale, row, slug);
             mdeFor(locale).codemirror.refresh();
           }
           guard.markDirty();
@@ -750,6 +755,32 @@
         } catch (_) {
           showErr(PagesUI.text('Failed'));
         } finally { restoringRevision = false; }
+      }
+
+      function sameLocales(candidate, expected) {
+        return Array.isArray(candidate) && candidate.length === expected.length
+          && expected.every(locale => candidate.includes(locale));
+      }
+
+      function eligibleDraft({ payload, recovery }) {
+        const scope = recovery?.editableLocales;
+        if (scope !== undefined && !sameLocales(scope, editableLocales)) return false;
+        // Preparation already has a separate, locale-specific resource key.
+        if (prepareLocale) return true;
+        if (scope === undefined && editableLocales.length === 1) {
+          // Legacy records contain both rows even for a one-language form.
+          // A hidden difference might be the author's only unsaved edit.
+          const hidden = editableLocales[0] === 'de' ? 'en' : 'de';
+          if (!WriteRecovery.sameJSON(payload[hidden], localeObj(hidden))) return false;
+        }
+        // A receipt for another scope must never clean this form, even if
+        // the hidden row was edited back to the stored value after sending.
+        const attempts = recovery?.attempts;
+        return attempts === undefined || Array.isArray(attempts) && attempts.every(attempt => {
+          const sent = attempt?.sentPayload;
+          return sent && !Object.hasOwn(sent, 'prepareLocale')
+            && ['de', 'en'].every(locale => Object.hasOwn(sent, locale) === editableLocales.includes(locale));
+        });
       }
 
       // Only the page GET is restarted. Identity controls and their unsaved
@@ -792,7 +823,7 @@
         $('saveBtn').disabled = false;
         for (const control of pageContent) control.removeAttribute('inert');
         loadRevisions().catch(() => {});
-        const stash = guard.tryRestore();
+        const stash = guard.tryRestore(item => !eligibleDraft(item));
         if (!stash || guard.wasDismissed(stash)) return;
         pendingDraft = { stash, page: storedPage, generation: guard.snapshot(), epoch: writeRecovery.ownerEpoch(), current: pageDecision() };
         await reviewDraft();
@@ -828,7 +859,7 @@
           showErr(PagesUI.text('Changed')); return;
         }
         if (!restore) return;
-        fill('de', stash.payload.de); fill('en', stash.payload.en);
+        for (const locale of editableLocales) fill(locale, stash.payload[locale]);
         enMDE.codemirror.refresh();
         guard.restoreGeneration(stash.generation);
         if (!writeRecovery.restore(stash.recovery)) {
@@ -839,10 +870,10 @@
         setStatus(editorCopy.writeRestored);
       }
 
-      function fill(loc, data) {
+      function fill(loc, data, slug = data?.slug) {
         if (!data) return;
         $(loc + 'Title').value = data.title || '';
-        $(loc + 'Slug').value = data.slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '') || '';
+        $(loc + 'Slug').value = slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '') || '';
         const images = loc === 'de' ? deImages : enImages;
         for (const key of Object.keys(images)) delete images[key];
         if (data.images) Object.assign(images, data.images);
@@ -852,23 +883,28 @@
         syncTabStates();
       }
 
-      (async () => {
-        const s = await Auth.ensureAuthed({ admin: true });
-        if (!s) return;
-        if (!writeRecovery.initialize(s.userId)) return;
-        Auth.renderHeader(s);
+      // Neither the language read nor unfinished catalogue setup can cross an
+      // owner interruption. Keep the original scope once known, even before
+      // the first page GET; never rebuild installed identity controls.
+      async function setupPage(epoch) {
+        const current = () => epoch === writeRecovery.ownerEpoch();
         try {
-          language = await SiteLanguage.get();
-          const catalogue = await PagesUI.request('');
+          const value = await SiteLanguage.read();
+          if (!current()) return false;
+          if (language && (value?.primary !== language.primary || !sameLocales(value.locales, language.locales))) return false;
+          language = SiteLanguage.accept(value);
+          if (setupComplete) return true;
+          const catalogue = await PagesUI.request('', { cache: 'no-store' });
+          if (!current()) return false;
           const entry = catalogue.pages.find((page) => page.key === KEY && page.known);
           if (!entry) throw new Error(PagesUI.text('Unknown'));
           pageDefaults = entry.defaults;
           $('legalNote').hidden = KEY !== 'privacy' && KEY !== 'legal';
-          if (prepareLocale) $('pagesBack').href += '?prepareLocale=' + prepareLocale;
           if (prepareLocale && (!['de', 'en'].includes(prepareLocale) || language.locales.includes(prepareLocale))) {
             throw new Error(SiteLanguage.text('PrepInvalid'));
           }
           editableLocales = prepareLocale ? [prepareLocale] : language.locales;
+          if (prepareLocale) $('pagesBack').href += '?prepareLocale=' + prepareLocale;
           SiteLanguage.tabs(document.querySelector('[role="tablist"]'), language, tabsApi, prepareLocale);
           if (prepareLocale) {
             $('preparationNotice').hidden = false;
@@ -883,11 +919,20 @@
             void AboutIdentity.init({ locales: language.locales, onUnauthed: () => guard.redirectToLogin() });
           }
           setupComplete = true;
-          resumeInitial();
+          return true;
         } catch (e) {
-          setStatus(e?.message || PagesUI.text('Failed'));
-          $('saveBtn').disabled = true;
+          if (!current()) return false;
+          if (e?.status === 401) writeRecovery.observeOwner(null, epoch !== 0 ? editorCopy.pagesScopeChanged : undefined);
+          else if (epoch === 0) setStatus(e?.message || PagesUI.text('Failed'));
+          return false;
         }
+      }
+
+      (async () => {
+        const s = await Auth.ensureAuthed({ admin: true });
+        if (!s || !writeRecovery.initialize(s.userId)) return;
+        Auth.renderHeader(s);
+        if (await setupPage(writeRecovery.ownerEpoch())) resumeInitial();
       })();
     </script>
   </body>

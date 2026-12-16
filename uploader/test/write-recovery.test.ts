@@ -1,12 +1,13 @@
 import { randomUUID, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { editorDocument } from './editor-dom-harness.js';
 
 interface Attempt { saveId: string; expectedOwnerId: string; resource: string; generation: number; sentPayload: Record<string, unknown> }
 interface Recovery {
-  initialize(owner: string): boolean; observeOwner(owner: string | null): void; resumeOwner(owner: string): boolean;
+  initialize(owner: string): boolean; observeOwner(owner: string | null): void; ownerEpoch(): number; resumeOwner(owner: string, epoch: number): boolean;
   save(payload: object, generation: number): Promise<boolean>; probe(): Promise<boolean>;
   exportState(): { attempts: Attempt[]; createKey: string }; restore(state: unknown): boolean; unresolved(): boolean;
   settled(): boolean; pageDecisionReady(): boolean;
@@ -163,7 +164,8 @@ describe('write outcome reconciliation', () => {
     });
     expect(await f.save()).toBe(false); expect(f.adoptions).toEqual([]); expect(f.guard.isDirty()).toBe(true);
     expect(await f.save()).toBe(false); expect(f.calls.filter(c => c.init?.method === 'POST')).toHaveLength(1);
-    expect(f.recovery.resumeOwner(other)).toBe(false); expect(f.recovery.resumeOwner(f.owner)).toBe(true);
+    expect(f.recovery.resumeOwner(other, f.recovery.ownerEpoch())).toBe(false);
+    expect(f.recovery.resumeOwner(f.owner, f.recovery.ownerEpoch())).toBe(true);
     expect([...f.local.map.keys()].every(key => key.includes(f.owner))).toBe(true);
   });
   it('does not adopt a late A response after detecting B, even when the response itself names A', async () => {
@@ -311,7 +313,11 @@ describe('scoped draft recovery', () => {
     expect(current.recovery.unresolved()).toBe(true);
     expect(await current.save()).toBe(false);
     expect(current.calls.map(call => call.url)).toEqual(['/auth/me']);
-    expect(current.recovery.resumeOwner(original.owner)).toBe(true);
+    expect(current.recovery.resumeOwner(original.owner, current.recovery.ownerEpoch())).toBe(false);
+    current.handle(async url => url === '/auth/me' ? response({ userId: original.owner }) : response({}, 404));
+    current.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
+    await nextTurn();
+    expect(current.recovery.unresolved()).toBe(false);
     expect([...current.local.map.entries()]).toEqual(retained);
     expect(page().guard.tryRestore()).toEqual(offered);
   });

@@ -30,6 +30,7 @@
     const promise = new Promise((resolve) => { finish = resolve; });
     const client = root.MediaApi.makeClient({ onUnauthed });
     const attempt = root.MediaApi.createUploadAttempt(client, file, fields, ownerId, {
+      ownerEpoch: recovery.ownerEpoch,
       canAdopt: (id) => recovery.canAdopt(id),
       onPause: () => recovery.observeOwner(null),
       onChange: paint,
@@ -71,13 +72,16 @@
     check.addEventListener('click', async () => {
       if (checkingOwner) return;
       checkingOwner = true; check.disabled = true;
+      const epoch = recovery.ownerEpoch();
       try {
         const me = await client.me();
-        if (!recovery.resumeOwner(me.userId)) { status.textContent = copy.uploadOwnerChanged; return; }
+        if (!recovery.resumeOwner(me.userId, epoch)) { status.textContent = copy.uploadOwnerChanged; return; }
         if (attempt.snapshot().state === 'retryable') await attempt.send();
         else await attempt.check();
-      } catch (_) { status.textContent = copy.uploadUnknown; }
-      finally { checkingOwner = false; check.disabled = false; }
+      } catch (error) {
+        if (error.status === 401 || error.code === 'owner_changed') recovery.observeOwner(null);
+        status.textContent = copy.uploadUnknown;
+      } finally { checkingOwner = false; check.disabled = false; }
     });
     void attempt.send();
     return promise;
