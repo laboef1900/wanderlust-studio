@@ -116,3 +116,12 @@ Pages owns the two client fixes and regressions; Main integrates, reruns the aff
 At `e850d0b7` all previous cases passed review. One #717 regression remains: a revision list held across an owner pause is correctly ignored but a dirty, installed page does not load it again. After explicit same-owner Continue with validated scope, ensure a missing/interrupted revision list on an installed page gets one fresh request under the current epoch, including when the form remains dirty. Do not refill, rebase, save, restore or dismiss to reload a list. Coordinate with the existing initial-read and receipt paths; a late response cannot overwrite newer results or clear a newer request. Keep 401 precedence, no automatic retry loop and no interruption of normal typing.
 
 Pages owns this client fix and test. Hold the first list on a published page, edit, reject Save with `403 owner_changed`, Continue on unchanged base, complete old and new lists out of order, then verify fresh revision consent, no extra PUT and preserved edits on Cancel. Include a repeat pause or failed-read control. Main verifies the combined result; renew independent review.
+
+## D14 — use stored content for eligibility and installed state for recovery
+
+The `febc0413` review verified D13's original case and identified two interactions:
+
+* For an unscoped legacy draft in single-language mode, compare the hidden row with the explicit persisted content projection (locale, title, slug, body and image map), never the rendered form. Exclude server-only metadata. Do not infer stored content from catalogue defaults or normalized UI values. Preserve a record with a hidden difference exactly, even when the only edit matches the suggested slug. Keep ordinary blank-new-page suggestions and public slug locks unchanged. Test saved blank slug vs default-valued draft, a matching legacy draft, preservation through single-locale Save and subsequent bilingual recovery.
+* An installed page with an unsafe restored base still has a revision history. Do not equate a blocked write with an absent page. Allow D13's one list refresh after validated Continue for that installed page, without making any action eligible before explicit reconciliation. Keep uninstalled, deleted and actively loading cases fenced. Test a missing-base restore, interrupted first list, Continue and both explicit resolution choices: fresh revisions accessible, no automatic write.
+
+Pages owns both client guards and focused tests. Main verifies the integrated outcome. No changes to persisted formats or HTTP contracts.
