@@ -1,4 +1,4 @@
-# Protect in-use photos (#730) — design r3
+# Protect in-use photos (#730) — design r4
 
 High risk: irreversible media removal, build/promotion and private release state. Applies to
 `laboef1900/wanderlust-studio` #730, #700, #702 and #703 on `dev` (`b51fd8e`).
@@ -213,3 +213,24 @@ These changes retain the dependency graph, approval boundary and recovery proced
 Independent design review: OMP `openai-codex/gpt-6.3-astra` high, Orca `ctx_7950872f37e7`,
 **r3 approved** at `da7d5ef7c350a726a32a9331d7182e1a2b3901a6`. Preserve source provenance
 before caching and cover a refusal that arrives while another photo is selected.
+
+## r4 — coexistence with the updated Media inspector
+
+`dev` now includes [Media recovery](2026-12-16-issue-733-media-recovery.md) at `f3b264ab4d`.
+This is a base update, not another issue in the hierarchy. Preserve both contracts:
+
+- Key usage and encoding observations by photo and order. Keep the receipt for a successful
+  conditional save scoped to the current form, not its key. Check form identity before
+  adopting metadata; do not adopt stale processing status or replace an edit baseline on
+  refresh. Preserve the current form during edits, focus, recovery and keyboard interactions.
+  On automatic filtering keep the detached saved receipt as specified in #733; on explicit
+  removal retire only the deleted photo and its own form, not a newer selection.
+- Retain #733's view identity, move receipts, stale-grid warning and recovery controls.
+  A failed reconciliation must not imply a failed delete. Preserve focus after deletion
+  across empty pages and delayed reloads without overriding subsequent keyboard actions.
+  A refusal refreshes usage only. Keep per-key admission and all server decisions unchanged.
+- One controller owner reconciles both branches and preserves the union of picker and
+  inspector tests. No new persistence, provider call, session privilege or identity data.
+  Run the real Media recovery and protection journeys together, including desktop and phone,
+  plus all affected tests. Preserve the existing rollback procedure and require independent
+  review against the updated base.
