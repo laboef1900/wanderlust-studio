@@ -21,7 +21,7 @@ export interface SavedPagePair extends StoredPagePair { galleryWarnings: Gallery
 export type PageRevisionSnapshot = Pick<PagePair, 'de' | 'en'>;
 export interface PageRevisionSummary { id: string; savedAt: Date; title: string }
 export interface PageRevision extends PageRevisionSummary { snapshot: PageRevisionSnapshot }
-export type PageErrorCode = 'conflict' | 'invalid_page' | 'images_not_ready' | 'foreign_images' | 'unknown_page_kind' | 'reserved_slug' | 'page_slug_locked' | 'page_fixed' | 'not_found';
+export type PageErrorCode = 'conflict' | 'page_scope_changed' | 'invalid_page' | 'images_not_ready' | 'foreign_images' | 'unknown_page_kind' | 'reserved_slug' | 'page_slug_locked' | 'page_fixed' | 'not_found';
 export class PageError extends Error {
   constructor(message: string, public readonly code: PageErrorCode = 'invalid_page',
     public readonly owner?: { type: string; name: string }, public readonly locale?: Locale, public readonly foreignImages?: string[]) { super(message); }
@@ -51,6 +51,8 @@ export function validatePagePair(pair: PagePair): void {
 export type PageUpdate = Pick<PagePair, 'key'> & Partial<Pick<PagePair, 'de' | 'en'>>;
 export interface PageSaveOptions {
   prepareLocale?: LanguageLocale;
+  /** When supplied, a receipt must cover exactly the reviewed writable locales. */
+  languageUpdatedAt?: Date;
   receipt?: SaveReceipt;
   /** An explicit null base cannot overwrite a concurrently created page. */
   expectAbsent?: boolean;
@@ -85,12 +87,23 @@ function assignedPagePaths(pair: StoredPagePair, mode: LanguageConfig): string[]
 export function pagePaths(pair: StoredPagePair, mode: LanguageConfig): string[] {
   return pair.status === 'published' ? assignedPagePaths(pair, mode) : [];
 }
+function writableLocale(locale: Locale, mode: LanguageConfig, preparing?: Locale): boolean {
+  return preparing ? locale === preparing : mode.locales.includes(locale);
+}
+function assertPageSaveScope(update: PageUpdate, mode: LanguageState, { languageUpdatedAt, prepareLocale }: PageSaveOptions): void {
+  if (languageUpdatedAt === undefined) return; // Legacy saves allow partial updates and ignore inactive rows.
+  if (languageUpdatedAt.getTime() !== mode.updatedAt.getTime()
+    || (prepareLocale && mode.locales.includes(prepareLocale))
+    || LOCALES.some((locale) => (update[locale] !== undefined) !== writableLocale(locale, mode, prepareLocale))) {
+    throw new PageError('Page languages changed. Reload before saving.', 'page_scope_changed');
+  }
+}
 async function mergePageUpdate(update: PageUpdate, existing: StoredPagePair, mode: LanguageConfig, options: PageSaveOptions): Promise<{ pair: StoredPagePair; galleryWarnings: GalleryWarning[] }> {
   const preparing = options.prepareLocale;
   if (preparing && (mode.locales.includes(preparing) || update[mode.primary] !== undefined)) throw new PageError('Preparation edits only the inactive language.');
   const pair = structuredClone(existing);
   for (const locale of LOCALES) {
-    if (update[locale] !== undefined && (locale === preparing || (!preparing && mode.locales.includes(locale)))) {
+    if (update[locale] !== undefined && writableLocale(locale, mode, preparing)) {
       pair[locale] = { ...update[locale]!, slug: update[locale]!.slug ?? existing[locale].slug ?? '', publishedAt: existing[locale].publishedAt ?? null };
     }
   }
@@ -175,6 +188,7 @@ export function memoryPageStore(language: LanguageStore = memoryLanguageStore(),
     // write cannot interleave with another save (#344).
     const receipt = action === 'save' && opts.receipt ? { ...opts.receipt } : undefined;
     return language.runExclusive(async (mode) => {
+      if (update) assertPageSaveScope(update, mode, opts);
       const existing = await store.get(key);
       if (base && !existing.updatedAt) throw new PageError('Page not found.', 'not_found');
       if (action !== 'save') requireExisting(existing);
@@ -289,6 +303,7 @@ export function pgPageStore(pool: DbPool, options: { imageOrigin?: string } = {}
   async function mutate(key: string, base: Date | undefined, action: 'save' | 'publish' | 'unpublish', update?: PageUpdate, opts: PageSaveOptions = {}): Promise<SavedPagePair> {
     const receipt = action === 'save' && opts.receipt ? { ...opts.receipt } : undefined;
     return transaction(async (client, mode) => {
+      if (update) assertPageSaveScope(update, mode, opts);
       // @ai-warning (#344) `transaction` already holds the language row FOR UPDATE, so
       // every page mutation is serialized before this read. Row locks alone cannot
       // serialize two creations of a never-saved key (no row to lock); keep the

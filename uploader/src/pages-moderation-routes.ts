@@ -128,7 +128,9 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
       const key = req.params.key;
       if (!isPlainObject(req.body)) throw new PageError('Invalid page payload.');
       const body = req.body;
-      if (Object.keys(body).some((k) => !['de', 'en', 'updatedAt', 'prepareLocale', 'saveId', 'expectedOwnerId'].includes(k))) throw new PageError('Invalid page fields.');
+      if (Object.keys(body).some((k) => !['de', 'en', 'updatedAt', 'prepareLocale', 'languageUpdatedAt', 'saveId', 'expectedOwnerId'].includes(k))) throw new PageError('Invalid page fields.');
+      const languageUpdatedAt = body.languageUpdatedAt === undefined ? undefined : parseStrictIsoUtc(body.languageUpdatedAt);
+      if (languageUpdatedAt === null) throw new PageError('Invalid languageUpdatedAt.');
       const pair: PageUpdate = { key };
       for (const locale of ['de', 'en'] as const) if (body[locale] !== undefined) {
         const value = body[locale];
@@ -140,7 +142,7 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
       if (body.prepareLocale !== undefined && body.prepareLocale !== 'de' && body.prepareLocale !== 'en') throw new PageError('Invalid preparation locale.');
       if (body.prepareLocale !== undefined && !Object.hasOwn(body, 'updatedAt')) throw new PageError('Preparation requires the loaded updatedAt token.');
       const { galleryWarnings, ...saved } = await cfg.pages.save(pair, pageToken(body.updatedAt), {
-        prepareLocale: body.prepareLocale, receipt, expectAbsent: body.updatedAt === null, validate: validatePageImages,
+        prepareLocale: body.prepareLocale, languageUpdatedAt, receipt, expectAbsent: body.updatedAt === null, validate: validatePageImages,
       });
       return pageRebuild(reply, saved, saved.status === 'published', {
         galleryWarnings, ownerUserId: receipt.ownerUserId, saveId: receipt.saveId,

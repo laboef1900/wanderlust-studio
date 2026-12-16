@@ -685,6 +685,116 @@ async function consentPool() {
 
 for (const backend of ['memory', 'postgres'] as const) {
   const suite = backend === 'postgres' && !databaseUrl ? describe.skip : describe;
+  suite(`${backend} page save scope`, () => {
+    const de = { title: 'Über uns', bodyMarkdown: 'Deutscher Text.' };
+    const en = { title: 'About us', bodyMarkdown: 'English text.' };
+
+    it('checks the language version inside the lock when a transition precedes a queued page save', async () => {
+      const f = await fixture(modes[0], backend === 'postgres' ? await consentPool() : undefined);
+      const { updatedAt: languageUpdatedAt } = await f.language.get();
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const change = f.language.update(modes[2], async () => {
+        entered.resolve();
+        await resume.promise;
+      });
+      try {
+        await Promise.race([entered.promise, change]);
+        const save = f.pages.save({ key: 'contact', de: { locale: 'de', ...de }, en: { locale: 'en', ...en } },
+          undefined, { languageUpdatedAt, expectAbsent: true });
+        resume.resolve();
+        await expect(save).rejects.toMatchObject({ code: 'page_scope_changed' });
+        expect((await f.pages.get('contact')).updatedAt).toBeNull();
+      } finally {
+        resume.resolve();
+        await change;
+      }
+    });
+
+    it('rejects stale scope and hidden fields without acknowledging a partial live save, but preserves legacy PUT behavior', async () => {
+      const f = await fixture(modes[0], backend === 'postgres' ? await consentPool() : undefined);
+      const save = (payload: object) => injectAuthoring(f.app, { method: 'PUT', url: '/pages/about', cookies: f.cookies, payload });
+      const bilingual = (await f.language.get()).updatedAt.toISOString();
+      const original = await save({ de, en, languageUpdatedAt: bilingual });
+      expect(original.statusCode).toBe(200);
+      const disabled = await f.put(modes[2]);
+      expect(disabled.statusCode).toBe(200);
+      const languageUpdatedAt = disabled.json().updatedAt;
+      const current = await save({ de, languageUpdatedAt, updatedAt: (await f.pages.get('about')).updatedAt });
+      expect(current.statusCode).toBe(200);
+      const { ownerUserId, saveId, saved } = current.json();
+      const before = await f.pages.getForSave('about', ownerUserId);
+      expect(before.lastSaveId).toBe(saveId);
+      const history = await f.pages.listRevisions('about');
+      f.build.mockClear();
+      const edit = { ...de, title: 'Neue Überschrift' };
+      const hidden = { ...en, bodyMarkdown: 'Unsubmitted English edit.' };
+      for (const fields of [
+        { de: edit, en: hidden, languageUpdatedAt: bilingual }, { de: edit, languageUpdatedAt: bilingual },
+        { de: edit, en: hidden, languageUpdatedAt }, { en: hidden, languageUpdatedAt }, { languageUpdatedAt },
+      ]) {
+        const refused = await save({ ...fields, updatedAt: saved.updatedAt });
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().code).toBe('page_scope_changed');
+      }
+      for (const invalid of [null, false, 0, {}, [], '', '2026-12-16', '2026-12-16T00:00:00Z', '2026-12-16T00:00:00.000+00:00', '2026-02-30T00:00:00.000Z']) {
+        const refused = await save({ de: edit, updatedAt: saved.updatedAt, languageUpdatedAt: invalid });
+        expect(refused.statusCode).toBe(400);
+      }
+      expect(await f.pages.getForSave('about', ownerUserId)).toEqual(before);
+      expect(await f.pages.listRevisions('about')).toEqual(history);
+      expect(f.build).not.toHaveBeenCalled();
+      const legacy = await save({ de: edit, en: hidden, updatedAt: saved.updatedAt });
+      expect(legacy.statusCode).toBe(200);
+      expect(await f.pages.get('about')).toMatchObject({ de: edit, en });
+      expect(f.build).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts only the inactive preparation row and binds receipts to normalized saves across activation', async () => {
+      const f = await fixture(modes[3], backend === 'postgres' ? await consentPool() : undefined);
+      const save = (payload: object) => injectAuthoring(f.app, { method: 'PUT', url: '/pages/contact', cookies: f.cookies, payload });
+      const languageUpdatedAt = (await f.language.get()).updatedAt.toISOString();
+      const draft = await save({ en, languageUpdatedAt, updatedAt: null });
+      expect(draft.statusCode).toBe(200);
+      const prepare = { prepareLocale: 'de', languageUpdatedAt, updatedAt: draft.json().saved.updatedAt };
+      for (const fields of [{}, { en }, { de, en }, { prepareLocale: 'en', en }]) {
+        const refused = await save({ ...prepare, ...fields });
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().code).toBe('page_scope_changed');
+      }
+      expect((await save({ ...prepare, de, languageUpdatedAt: null })).statusCode).toBe(400);
+      expect(await f.pages.listRevisions('contact')).toEqual([]);
+      const src = 'https://images.test/photo';
+      const gallery = { ...de, bodyMarkdown: `~~~gallery\n${src} | 30x20 | alt="Blick"\n~~~` };
+      const normalized = { ...de, bodyMarkdown: `~~~gallery\n${src}\n~~~`, images: { [src]: { width: 30, height: 20, alt: 'Blick' } } };
+      const prepared = await save({ ...prepare, de: gallery });
+      expect(prepared.statusCode).toBe(200);
+      const { ownerUserId, saveId, saved } = prepared.json();
+      const before = await f.pages.getForSave('contact', ownerUserId);
+      expect(before).toMatchObject({ lastSaveId: saveId, content: { en, de: normalized } });
+      const history = await f.pages.listRevisions('contact');
+      const enabled = await f.put(modes[1]);
+      expect(enabled.statusCode).toBe(200);
+      const active = { updatedAt: saved.updatedAt, languageUpdatedAt: enabled.json().updatedAt };
+      for (const fields of [
+        { de, prepareLocale: 'de', languageUpdatedAt }, { de, prepareLocale: 'de' },
+        { en }, { de }, { de, en, languageUpdatedAt },
+      ]) {
+        const refused = await save({ ...active, ...fields });
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().code).toBe('page_scope_changed');
+      }
+      expect(await f.pages.getForSave('contact', ownerUserId)).toEqual(before);
+      expect(await f.pages.listRevisions('contact')).toEqual(history);
+      const edited = { ...en, title: 'Contact' };
+      const result = await save({ ...active, de: gallery, en: edited });
+      expect(result.statusCode).toBe(200);
+      expect(await f.pages.getForSave('contact', ownerUserId)).toMatchObject({
+        lastSaveId: result.json().saveId, content: { de: normalized, en: edited },
+      });
+    });
+  });
+
   suite(`${backend} draft consent during language activation`, () => {
     it.each(['de', 'en'] as const)('refuses a pending restore when %s becomes enabled after consent validation', async (secondary) => {
       const primary = secondary === 'de' ? 'en' : 'de';
