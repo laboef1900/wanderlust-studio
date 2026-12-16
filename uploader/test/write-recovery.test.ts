@@ -253,6 +253,44 @@ describe('write outcome reconciliation', () => {
 });
 
 describe('scoped draft recovery', () => {
+  it.each(['401', 'other owner'])('pauses a pristine page on focus (%s) without masking the offered draft', async reason => {
+    const original = fixture({ kind: 'pages', resource: 'about' });
+    original.edit('Recover this heading');
+    original.guard.stashNow();
+    const retained = [...original.local.map.entries()];
+    const page = () => fixture({ kind: 'pages', resource: 'about', owner: original.owner, storage: original.local });
+    const current = page();
+    const offered = current.guard.tryRestore();
+    current.handle(async () => reason === '401' ? response({}, 401) : response({ userId: randomUUID() }));
+    current.dom.document.querySelector('main')!.fire('focus');
+    const settled = Promise.withResolvers<void>();
+    setImmediate(settled.resolve);
+    await settled.promise;
+    expect(current.recovery.unresolved()).toBe(true);
+    expect(await current.save()).toBe(false);
+    expect(current.calls.map(call => call.url)).toEqual(['/auth/me']);
+    expect(current.recovery.resumeOwner(original.owner)).toBe(true);
+    expect([...current.local.map.entries()]).toEqual(retained);
+    expect(page().guard.tryRestore()).toEqual(offered);
+  });
+  it('preserves dirty pages, clean pages with pending attempts and pristine stories on owner loss', async () => {
+    const dirty = fixture({ kind: 'pages', resource: 'about' });
+    dirty.edit('Unsaved heading');
+    dirty.recovery.observeOwner(null);
+    expect(dirty.guard.tryRestore()).toMatchObject({ payload: { de: { title: 'Unsaved heading' } } });
+    const pending = fixture({ kind: 'pages', resource: 'about' });
+    pending.handle(async () => {
+      pending.local.map.clear(); // Only the pause can back up this in-flight attempt now.
+      pending.recovery.observeOwner(null);
+      return response({}, 503);
+    });
+    expect(await pending.save()).toBe(false);
+    expect(pending.guard.isDirty()).toBe(false);
+    expect(pending.guard.tryRestore()).toMatchObject({ recovery: { attempts: [{ resource: 'about' }] } });
+    const story = fixture();
+    story.recovery.observeOwner(null);
+    expect(story.guard.tryRestore()).toMatchObject({ payload: { de: { title: 'Local' } } });
+  });
   it('keeps legacy bytes private and preserves them across logout or session expiry', () => {
     const local = storage(); local.setItem('swl:draft:new', '{"private":"legacy"}');
     const f = fixture({ storage: local }); f.edit('A'); f.guard.stashNow();

@@ -219,7 +219,14 @@ window.WriteRecovery = (function () {
       return options.guard.initialize(userId);
     }
     function observeOwner(userId) {
-      if (owner && userId !== owner) { paused = true; options.guard.stashNow(); render(); }
+      if (!owner || userId === owner) return;
+      paused = true;
+      // A pristine page may still be bootstrapping or offering another tab's
+      // draft. A forced blank/server copy would become the newest candidate.
+      if (options.kind !== 'pages' || options.guard.isDirty() || attempts.length || comparison || unsafeRestore) {
+        options.guard.stashNow();
+      }
+      render();
     }
     function canAdopt(userId) { return !!owner && userId === owner && !paused; }
     function resumeOwner(userId) {
@@ -314,7 +321,7 @@ window.WriteRecovery = (function () {
       const timer = setTimeout(() => controller.abort(), 15000);
       try {
         const response = await fetch('/' + options.kind + '/' + encodeURIComponent(resource()), { cache: 'no-store', signal: controller.signal });
-        if (response.status === 401) { paused = true; options.guard.stashNow(); render(); return false; }
+        if (response.status === 401) { observeOwner(null); return false; }
         // "May still be running" is only true while an attempt for this resource is unresolved;
         // a restored draft with none has nothing pending to report.
         const pending = attempts.some(attempt => attempt.resource === resource());
@@ -365,7 +372,7 @@ window.WriteRecovery = (function () {
           if (response.status !== 401) body = await response.json();
         } catch (_) { return await probe(false, attempt.saveId); }
         if (response.status === 401) { paused = true; options.guard.redirectToLogin(); return false; }
-        if (response.status === 403 && body?.code === 'owner_changed') { paused = true; options.guard.stashNow(); render(); return false; }
+        if (response.status === 403 && body?.code === 'owner_changed') { observeOwner(null); return false; }
         if (response.ok) {
           if (body?.saveId === attempt.saveId && await adopt(body, attempt, true)) return true;
           return await probe(false, attempt.saveId);
@@ -396,6 +403,13 @@ window.WriteRecovery = (function () {
       compare.open = false;
       options.guard.stashNow();
     });
+    function freshContext() {
+      options.guard.freshContext();
+      // Only after the old context is durable. Story generations restart at
+      // zero: even a rekey or debounce inside the host must not export a
+      // receipt candidate from the previous generation sequence.
+      if (options.kind === 'posts') attempts = [];
+    }
     useMine.addEventListener('click', async () => {
       if (!comparison || paused || busy) return;
       busy = true;
@@ -403,7 +417,7 @@ window.WriteRecovery = (function () {
       try {
         // Keep the complete pre-rebase text, base and attempt history recoverable.
         // Rebase is an explicit local choice, never an automatic merge or write.
-        options.guard.freshContext();
+        freshContext();
         await options.rebase(saved);
         if (!canAdopt(saved.ownerUserId)) return;
         attempts = []; comparison = null; needsProbe = false; unsafeRestore = false;
@@ -421,7 +435,7 @@ window.WriteRecovery = (function () {
       busy = true;
       const saved = comparison;
       try {
-        options.guard.freshContext();
+        freshContext();
         await options.useStored(saved);
         if (!canAdopt(saved.ownerUserId)) return;
         attempts = []; comparison = null; needsProbe = false; unsafeRestore = false; status = '';

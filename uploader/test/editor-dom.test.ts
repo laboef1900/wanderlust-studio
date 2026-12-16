@@ -181,6 +181,7 @@ interface StashRecovery {
 interface StashRecord {
   key: string;
   resource: string;
+  generation: number;
   savedAt: string;
   payload: StashPayload & { updatedAt?: string };
   recovery: StashRecovery | null;
@@ -299,6 +300,7 @@ async function loadEditor(options: EditorOptions = {}) {
         this.undoHistory.splice(0, this.undoHistory.length, ...history.done);
         this.redoHistory.splice(0, this.redoHistory.length, ...history.undone);
       },
+      getDoc: () => this,
       getValue: () => this.text,
       getLine: (line: number) => this.text.split('\n')[line] ?? '',
       setValue: (value: string) => { this.value(value); },
@@ -2122,6 +2124,83 @@ describe('serialized writes in the real editor', () => {
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveSaved']);
   });
 
+  it.each([
+    { existing: true, beforeDebounce: true }, { existing: true, beforeDebounce: false },
+    { existing: false, beforeDebounce: true }, { existing: false, beforeDebounce: false },
+  ])('recovers typing across a held route read (existing: $existing, release before debounce: $beforeDebounce)', async ({ existing, beforeDebounce }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const storage = new Map<string, string>();
+      const route = Promise.withResolvers<boolean>();
+      const initial = '2026-10-25T10:00:00.000Z', accepted = '2026-10-25T11:00:00.000Z';
+      let tk = 'tk1', saveId = '', lateReceipt = false;
+      const fetch: Fetch = async (url, init) => {
+        if (init?.method === 'PUT' || init?.method === 'POST') {
+          const sent = JSON.parse(String(init.body));
+          tk = sent.translationKey;
+          saveId = sent.saveId;
+          return response({ code: existing ? 'conflict' : 'already_exists' }, 409);
+        }
+        if (url !== '/posts/' + tk) return response([]);
+        return response({ ...fullPair(), translationKey: tk, updatedAt: lateReceipt ? '2026-10-25T12:00:00.000Z' : saveId ? accepted : initial,
+          lastSaveId: lateReceipt ? saveId : null });
+      };
+      const h = await loadEditor({ storage, clock: true, fetch, search: existing ? '?tk=tk1' : '',
+        routeRefresh: () => saveId ? route.promise : Promise.resolve(true) });
+      const edit = (title: string, body: string) => {
+        h.el('deTitle').value = title;
+        h.el('deTitle').fire('input');
+        h.richEditors[0]!.edit(body);
+      };
+      edit('First title', 'First manuscript');
+      expect(await h.api.doSaveDraft()).toBe(false);
+      const comparison = storedComparison(h);
+      expect(comparison.compare.hidden).toBe(false);
+      comparison.useStored.click();
+      await settle();
+      expect(h.el('deTitle').value).toBe(fullPair().de.title);
+      expect(h.el('publishBtn').disabled).toBe(true);
+      const [original] = stashRecords(h.local);
+      const originalBytes = storage.get(original!.key);
+      expect(original).toMatchObject({
+        resource: existing ? 'post:tk1' : 'new', payload: { de: { title: 'First title', bodyMarkdown: 'First manuscript' } },
+        recovery: { resource: tk, baseUpdatedAt: existing ? initial : null, attempts: [{ saveId }] },
+      });
+      edit('Second title', 'Second manuscript');
+      expect(await h.api.doSaveDraft()).toBe(false);
+      if (!beforeDebounce) await vi.advanceTimersByTimeAsync(5100);
+      const midRefresh = [...storage.entries()];
+      expect(midRefresh).toHaveLength(beforeDebounce ? 1 : 2);
+      route.resolve(true);
+      await settle();
+      if (beforeDebounce) await vi.advanceTimersByTimeAsync(5100);
+      else expect([...storage.entries()]).toEqual(midRefresh);
+      expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+      expect(comparison.compare.hidden).toBe(true);
+      expect(h.requests.filter(r => ['POST', 'PUT'].includes(r.options.method ?? ''))).toHaveLength(1);
+      expect(stashRecords(h.local)).toHaveLength(2);
+      const latest = latestStash(h.local, 'post:' + tk)!;
+      expect(latest).toMatchObject({
+        payload: { translationKey: tk, updatedAt: accepted, de: { title: 'Second title', bodyMarkdown: 'Second manuscript' } },
+        recovery: { resource: tk, baseUpdatedAt: accepted, attempts: [] },
+      });
+      // The generation numbers really do collide. A late receipt for the
+      // first save must not settle the second context on its restore probe.
+      expect(original!.recovery!.attempts[0]).toMatchObject({ generation: latest.generation });
+      lateReceipt = true;
+      const reopened = await loadEditor({ search: '?tk=' + tk, storage, fetch, confirm: true });
+      expect(reopened.el('deTitle').value).toBe('Second title');
+      expect(reopened.richEditors[0]!.getMarkdown()).toBe('Second manuscript');
+      expect(reopened.api.buildPayload().updatedAt).toBe(accepted);
+      expect(storedComparison(reopened).compare.hidden).toBe(false);
+      expect(reopened.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+      expect(reopened.requests.some(r => ['POST', 'PUT'].includes(r.options.method ?? ''))).toBe(false);
+      expect(reopened.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      expect(h.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      expect(storage.get(original!.key)).toBe(originalBytes);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('rejects Publish during a held conflict reload without replaying the old form against the foreign version', async () => {
     const posts = memoryPostStore();
     await posts.upsertDraft(fullPair());
@@ -2170,6 +2249,9 @@ describe('serialized writes in the real editor', () => {
     expect(h.editors.map((editor) => editor.value())).toEqual(['Foreign German body', 'Foreign English body']);
     expect(h.api.buildPayload().updatedAt).toBe(foreign.updatedAt.toISOString());
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveSaved']);
+    expect(h.document.body!.fire('beforeunload').defaultPrevented).toBe(false);
+    expect(stashRecords(h.local)).toMatchObject([{ payload: { de: { title: 'Stale local title' } },
+      recovery: { attempts: [{ resource: 'tk1' }] } }]);
     expect(comparison.compare.hidden).toBe(true);
     expect(h.el('publishBtn').disabled).toBe(false);
 

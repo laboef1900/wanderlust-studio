@@ -1093,13 +1093,6 @@
         useStored: async (body) => {
           await loadPost(body.translationKey, { snapshot: body });
           if (loadBlocked || !writeRecovery.canAdopt(body.ownerUserId)) throw new Error(editorCopy.reloadFailed);
-          guard.setResource('post:' + currentTk);
-          gpxEditor.noteCreated(currentTk);
-          stopRouteEditor.refresh();
-          const url = new URL(location.href);
-          url.searchParams.set('tk', currentTk);
-          history.replaceState(null, '', url.toString());
-          guard.markClean();
         },
       });
       function showSaveReceipt() {
@@ -3472,7 +3465,8 @@
         // token. Retain the pre-reload payload independently of the live form:
         // even a second failure while rolling back cannot corrupt its stash.
         if (currentTk && !recoveryDraft) recoveryDraft = structuredClone(collectDraft());
-        if (recoveryDraft) guard.stashNow();
+        // A comparison already preserved this exact work in the old context.
+        if (recoveryDraft && !snapshot) guard.stashNow();
         const wasPublished = isPublished;
         try {
           isPublished = post.publication?.availability === 'available' ? post.publication.status === 'published' : null;
@@ -3496,6 +3490,15 @@
         loadedSlugs.de = post.de?.slug || '';
         loadedSlugs.en = post.en?.slug || '';
         recoveryDraft = null;
+        const installedGeneration = guard.snapshot();
+        if (snapshot) {
+          // A conflicted create moves from "new" to the accepted story. Rekey
+          // before typing can resume, then retire only the installation copy.
+          guard.setResource('post:' + currentTk);
+          const url = new URL(location.href);
+          url.searchParams.set('tk', currentTk);
+          history.replaceState(null, '', url.toString());
+        }
         if (initialLoad && !guard.isDirty() && guard.snapshot() === openingGeneration && writeRecovery.settled()
           && WriteRecovery.completePost(post, tk)) {
           // No await between population and snapshot. Never use a save intent
@@ -3511,9 +3514,9 @@
         // undescribed the moment it is opened.
         refreshAltAudit().catch(() => {});
 
-        // Initial loading must not erase a recovery stash before it is offered.
-        // Conflict replacement already preserved the local copy in a separate context.
-        if (guard.isDirty()) guard.markClean();
+        // Settle the installed form synchronously. The route read below is
+        // never a receipt for edits made while publication is blocked.
+        if (snapshot || guard.isDirty()) guard.markClean(installedGeneration);
         renderDraftState();
         publicationRefresh.invalidate();
         installPublication({ publication: post.publication });
