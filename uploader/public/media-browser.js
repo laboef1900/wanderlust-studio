@@ -63,21 +63,59 @@
     detailRecovery: null,
     detailObservation: null,
     detailChanged: null, // only this session's acknowledged write, never inferred by a read
-    observedKey: null,
+    detailPanel: { key: null, result: null }, // stable across clean redraws, replaced on close or switch
+    viewId: 0,           // intentional navigation, not reconciliation or upload refreshes
+    listedViewId: 0,     // the view whose total is actually on screen
+    moveResult: null,
+    sessionMessage: '',
+    gridStale: false,
+    notice: '',
     suggest: null,       // in-flight AI suggestion for the panel's photo: { key, controller }
     offers: null,        // suggestions shown under fields that had text: { key, slots: [[inputId, value, what]] }
     queue: null,
   };
 
+  // A newer control can itself lose focus to <body> while disabled. Only
+  // restore a handoff if nothing else took focus or was activated since.
+  var focusEpoch = 0;
+  function advanceFocus() { focusEpoch++; }
+  document.addEventListener('focusin', advanceFocus, true);
+  document.addEventListener('click', advanceFocus, true);
+  function holdFocus(control) {
+    var epoch = focusEpoch;
+    var restore = window.AdminFocus.hold(control);
+    return function () {
+      if (epoch === focusEpoch) restore.apply(null, arguments);
+    };
+  }
+
+  function sessionEnded() { uploads.pause(); }
+  function canWrite() { return !!state.me && !state.queue?.paused; }
   var client = api.makeClient({
-    onUnauthed: function () { uploads.pause(); say(copy.uploadNeedsAuth); },
-    canWrite: function () { return !!state.me && !uploads.snapshot().paused; },
+    onUnauthed: sessionEnded,
+    canWrite: canWrite,
   });
   // Upload completion means the original was accepted, not that encoding is
   // ready. Reload the current query so the server supplies its actual status
   // and applies the author's folder, filters, sorting and page.
   var refreshUploads = api.debounce(function () { reload(undefined, true); }, 200);
-  var uploads = api.createUploadQueue(client, {
+  var uploads = api.createUploadQueue({
+    // Resume owns its 401: the ordinary client's immediate callback would
+    // let a superseded /auth/me pause an already resumed session.
+    me: api.makeClient().me, uploadOne: client.uploadOne, receipt: client.receipt,
+  }, {
+    onResume: activate,
+    onPause: function (ownerChanged) {
+      if (state.suggest) {
+        var restore = state.suggest.restore;
+        cancelSuggest();
+        suggestStatus(false, copy.uploadNeedsAuth);
+        restore($('dSuggest'));
+      }
+      if (aiDialog) aiDialog.pause();
+      state.sessionMessage = ownerChanged ? copy.uploadOwnerChanged : copy.uploadNeedsAuth;
+      say('');
+    },
     onChange: function (snap) {
       var previousDone = state.queue ? state.queue.done : 0;
       state.queue = snap;
@@ -86,12 +124,12 @@
     },
   });
   window.addEventListener('beforeunload', function (event) {
-    if (!uploads.snapshot().unsettled) return;
+    if (!state.detailDirty && !state.queue?.unsettled) return;
     event.preventDefault(); event.returnValue = '';
   });
   window.addEventListener('focus', async function () {
     try { uploads.observeOwner((await client.me()).userId); }
-    catch (error) { if (error.status === 401) uploads.pause(); }
+    catch (_) { /* The client handles 401; a failed read cannot resume the queue. */ }
   });
 
   var detailRefresh = window.PublicationRefresh.create({
@@ -116,7 +154,7 @@
       renderImpact();
       renderVersions();
     },
-    unauthorized: function () { uploads.pause(); say(copy.uploadNeedsAuth); },
+    unauthorized: sessionEnded,
   });
   // Reuse item responses for observation only, never for form values or write
   // acknowledgement. savePatch alone owns validation and the one recovery GET.
@@ -217,7 +255,30 @@
     if (focusKey) (focusTarget || box.querySelector('a') || $('detail')).focus({ preventScroll: true });
   }
 
-  function say(msg) { $('out').textContent = msg; }
+  // The grid count is a fallback, not a write receipt. Keep the latest move,
+  // this panel's save and any session or refresh problem independently visible.
+  function renderStatus() {
+    var move = state.moveResult;
+    var detail = state.detailPanel.result;
+    var text = [state.sessionMessage, detail?.message, move?.message,
+      state.gridStale && copy.mediaGridStale, state.notice].filter(Boolean).join(' ');
+    // After navigation, a delayed receipt belongs alongside the new total,
+    // not in its place. Never pair it with a total from a still-pending view.
+    var olderReceipt = (move && move.viewId !== state.viewId) || (detail && detail.viewId !== state.viewId);
+    if (!text) text = photos(state.total);
+    else if (olderReceipt && state.listedViewId === state.viewId) {
+      text += ' · ' + photos(state.total);
+    }
+    if ($('out').textContent !== text) $('out').textContent = text;
+  }
+  function say(msg) {
+    state.notice = msg;
+    renderStatus();
+  }
+  function detailResult(message, viewId = state.viewId) {
+    state.detailPanel.result = message ? { viewId: viewId, message: message } : null;
+    say('');
+  }
   function photos(n) { return window.AdminFormat.count(n, 'photo'); }
 
   // ---- the folder and alt filter live in the URL, so a reload keeps them --
@@ -243,7 +304,10 @@
   }
 
   function fail(err) {
-    if (err && (err.status === 401 || err.code === 'owner_changed')) { uploads.pause(); say(copy.uploadNeedsAuth); return; }
+    // The transport has already handled a server 401. A blocked local
+    // action isn't new session evidence and must not supersede Resume.
+    if (err?.status === 401 || err?.notSent) return;
+    if (err?.code === 'owner_changed') { sessionEnded(); return; }
     say('Error: ' + (err && err.message ? err.message : String(err)));
   }
 
@@ -262,6 +326,18 @@
   var loads = api.makeSequence();
   var foregroundPending = false;
   var foregroundMessage;
+
+  function navigate(msg) {
+    state.viewId++;
+    // A new write can fail before this list settles. Retire receipts on
+    // screen now, without clearing an unrelated notice or open form result.
+    if (state.moveResult || state.detailPanel.result) {
+      state.moveResult = null;
+      if (state.detailPanel.key === null) state.detailPanel.result = null;
+      renderStatus();
+    }
+    return reload(msg);
+  }
 
   async function reload(msg, background) {
     var ticket = loads.next();
@@ -295,6 +371,7 @@
       state.page = query.page;
       state.items = res.items;
       state.total = res.total;
+      state.listedViewId = state.viewId;
       state.altMissing = Number(res.altMissing) || 0;
       state.folders = folders;
       // Drop selections for photos no longer in view.
@@ -303,14 +380,24 @@
       // Capture at response time: the author may have moved focus while loading.
       var active = document.activeElement;
       var focusedKey = active && $('grid').contains(active) ? active.dataset.key : null;
+      var losingBulk = !state.selected.length && (active === $('moveSelected') || $('bulkTools').contains(active));
+      var losingDetail = $('detail').contains(active) || active === $('detailJump');
+      var losingEmpty = visible.length && active === $('emptyChoosePhotos');
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
-      if (focusedKey) focusCell(visible.indexOf(focusedKey));
-      say(message != null ? message : photos(state.total));
+      if (focusedKey || losingBulk || losingEmpty || (losingDetail && $('detail').hidden)) {
+        if (visible.length) focusCell(Math.max(0, visible.indexOf(focusedKey)));
+        else $('emptyChoosePhotos').focus();
+      }
+      state.gridStale = false;
+      say(message);
       foregroundPending = false;
       foregroundMessage = undefined;
-    } catch (e) {
-      if (loads.isCurrent(ticket)) fail(e);
+    } catch {
+      if (!loads.isCurrent(ticket)) return;
+      // Keep the foreground render pending for the next successful load.
+      state.gridStale = true;
+      say('');
     }
   }
 
@@ -333,24 +420,31 @@
 
   function renderFolders() {
     var list = $('folderTree');
+    var focused = list.contains(document.activeElement) ? document.activeElement.dataset.folder : undefined;
+    var focusTarget;
     list.innerHTML = '';
     $('mediaFolderLabel').textContent = copy.mediaFolders + ' · ' + (state.folder || copy.mediaAllPhotos);
     var mk = function (path, label, depth) {
       var li = document.createElement('li');
       var btn = el('button', 'folder-btn' + (state.folder === path ? ' is-current' : ''), label);
       btn.type = 'button';
+      btn.dataset.folder = path;
+      if (path === focused) focusTarget = btn;
       btn.setAttribute('aria-current', state.folder === path ? 'true' : 'false');
       btn.style.paddingLeft = (0.4 + depth * 0.8) + 'rem';
       btn.addEventListener('click', function () {
         state.folder = path;
         state.page = 1;
-        reload();
+        navigate();
       });
       li.appendChild(btn);
       list.appendChild(li);
     };
     mk('', copy.mediaAllPhotos, 0);
     api.folderTree(state.folders).forEach(function (n) { mk(n.path, n.name, n.depth + 1); });
+    if (focused !== undefined) {
+      (focusTarget || list.querySelector('.is-current') || list.querySelector('button')).focus({ preventScroll: true });
+    }
   }
 
   function renderGrid() {
@@ -447,7 +541,7 @@
     state.page = 1;
     $('fAlt').value = state.alt;
     if (altMenu) altMenu.sync();
-    reload();
+    navigate();
   }
 
   function fillFolderSelect(select, folders, selected) {
@@ -507,9 +601,18 @@
   function renderQueue() {
     var box = $('uploadQueue');
     var snap = state.queue;
-    var focusId = box.contains(document.activeElement) ? document.activeElement.dataset.uploadId : undefined;
+    var active = box.contains(document.activeElement) ? document.activeElement.dataset : {};
+    var focusId = active.uploadId;
     var focusTarget = null;
     box.innerHTML = '';
+    // Capture at removal, not at click: progress may have replaced Resume,
+    // or the author may have moved elsewhere while /auth/me was pending.
+    if (active.sessionAction && !snap.paused && (!document.activeElement || document.activeElement === document.body)) {
+      if ($('dTitle')) $('dTitle').focus();
+      else if (state.items.length) focusCell(0);
+      else if (!$('mediaEmpty').hidden) $('emptyChoosePhotos').focus();
+      else $('fSearch').focus(); // No first listing yet.
+    }
     if (!snap || !snap.total && !snap.paused) { box.hidden = true; return; }
     box.hidden = false;
     box.appendChild(el('p', 'muted', snap.done + ' of ' + snap.total + ' uploaded'
@@ -530,17 +633,19 @@
       var login = el('a', '', copy.uploadSignIn);
       login.href = '/login?next=%2Fadmin%2F'; login.target = '_blank'; login.rel = 'noopener';
       var resume = el('button', 'btn-secondary', copy.uploadResume); resume.type = 'button';
-      resume.addEventListener('click', async function () {
-        var me = await uploads.resume();
-        if (!me) { say(copy.uploadOwnerChanged); return; }
-        await activate(me);
-      });
+      resume.addEventListener('click', function () { uploads.resume(); });
       var stop = el('button', 'btn-secondary', copy.uploadStop); stop.type = 'button';
       stop.addEventListener('click', async function () {
         // The same states stopWaiting() removes: unsent, and the definitely refused or rejected.
         var count = uploads.snapshot().items.filter(function (item) { return ['queued', 'needs-auth', 'failed', 'retryable', 'refused', 'rejected'].indexOf(item.state) !== -1; }).length;
         if (count && await window.AdminConfirm.ask({ title: copy.uploadStop, body: copy.uploadStopConfirm.replace('{count}', count), confirmLabel: copy.uploadStop, danger: true })) uploads.stopWaiting();
       });
+      login.dataset.sessionAction = 'login';
+      resume.dataset.sessionAction = 'resume';
+      stop.dataset.sessionAction = 'stop';
+      if (active.sessionAction) {
+        focusTarget = [login, resume, stop].find(function (button) { return button.dataset.sessionAction === active.sessionAction; });
+      }
       banner.append(login, resume, stop); box.appendChild(banner);
     }
     snap.items.forEach(function (i) {
@@ -600,14 +705,22 @@
   // (see whenReplaceable).
   function renderDetail(background) {
     if (state.detailDirty) return;
-    var item = state.items.filter(function (i) { return i.key === state.detailKey; })[0];
+    var item = state.items.find(function (i) { return i.key === state.detailKey; });
+    var filteredOut = !item && state.detailKey !== null && state.detailPanel.key === state.detailKey;
     if (!item) state.detailKey = null;
-    var selectionChanged = state.observedKey !== state.detailKey;
+    var selectionChanged = state.detailPanel.key !== state.detailKey;
     if (selectionChanged) {
       detailRefresh.beginAction();
-      state.observedKey = state.detailKey;
+      // When a saved photo leaves the grid automatically, the empty panel
+      // keeps only its clean receipt until navigation or the next opening.
+      var result = state.detailPanel.result;
+      state.detailPanel = {
+        key: state.detailKey,
+        result: filteredOut && result?.message === copy.mediaConditionalSaved ? result : null,
+      };
       state.detailObservation = null;
       state.detailChanged = null;
+      renderStatus();
     }
     var panel = $('detail');
     panel.hidden = !item;
@@ -618,8 +731,12 @@
     // Explicit actions (including Save) still refresh the clean panel normally.
     if (background && item && panel.dataset.key === item.key
       && panel.contains(document.activeElement)) return;
+    var active = !selectionChanged && panel.contains(document.activeElement) ? document.activeElement : null;
+    var folderFocused = active && active === detailFolderMenu?.trigger;
+    var versionsOpen = !selectionChanged && $('dVersionsDetails')?.open;
     if (detailFolderMenu) { detailFolderMenu.close(); detailFolderMenu = null; }
     panel.innerHTML = '';
+    state.detailRecovery = null;
     // A suggestion belongs to the photo it was asked for: once the panel shows
     // another photo (or none), the request is abandoned, never applied, and
     // the offers it left under fields are dropped.
@@ -641,7 +758,6 @@
     panel.dataset.key = item.key;
     state.detailItem = item;
     state.detailGeneration++;
-    state.detailRecovery = null;
     var header = el('div', 'media-detail__header');
     header.appendChild(el('h2', 'section-label', copy.mediaDetails));
     var back = el('button', 'media-detail__close');
@@ -756,6 +872,7 @@
     var versionsDetails = el('details', 'media-versions-details');
     versionsDetails.id = 'dVersionsDetails';
     var versionsLabel = el('summary', 'section-label', copy.mediaVersions);
+    versionsDetails.open = !!versionsOpen;
     versionsLabel.id = 'dVersionsLabel';
     versionsDetails.appendChild(versionsLabel);
     var versionsBox = el('div');
@@ -765,6 +882,19 @@
     renderVersions();
 
     renderEncodingActions(panel, item);
+    if (active) {
+      var target = folderFocused ? detailFolderMenu?.trigger : $(active.id);
+      if (active.dataset.versionFocus || active.dataset.impactFocus) {
+        var name = active.dataset.versionFocus ? 'versionFocus' : 'impactFocus';
+        target = Array.from(panel.querySelectorAll('a')).find(function (link) {
+          return link.dataset[name] === active.dataset[name];
+        }) || (name === 'impactFocus' ? $('dImpact').querySelector('button') : versionsLabel);
+      }
+      if (target && !target.disabled) {
+        target.focus({ preventScroll: true });
+        if (active.selectionStart != null) target.setSelectionRange(active.selectionStart, active.selectionEnd);
+      } else if (!state.detailSaving) panel.focus({ preventScroll: true });
+    }
   }
 
   /** The photograph itself, or its status while it has no thumbnail yet; refilled by the poll. */
@@ -802,7 +932,7 @@
       retryOne.type = 'button';
       retryOne.id = 'dRetry';
       retryOne.addEventListener('click', async function () {
-        var restore = window.AdminFocus.hold(retryOne);
+        var restore = holdFocus(retryOne);
         retryOne.disabled = true;
         try {
           await client.retry([item.key]);
@@ -986,6 +1116,7 @@
   function markDetailDirty() {
     state.detailGeneration++;
     state.detailDirty = true;
+    if (state.detailPanel.result?.message === copy.mediaConditionalSaved) detailResult('');
     var hint = $('dUnsaved');
     if (hint) hint.hidden = false;
   }
@@ -1296,13 +1427,19 @@
    */
   async function suggestDetail(item, url) {
     if (state.suggest || !url) return;
-    var request = { key: item.key, controller: new AbortController() };
+    if (!canWrite()) { suggestStatus(false, copy.uploadNeedsAuth); return; }
+    var request = { key: item.key, controller: new AbortController(), restore: holdFocus($('dSuggest')) };
     var signal = request.controller.signal;
     state.suggest = request;
     suggestStatus(true, 'Asking the photo model…');
     var config = null;
     try {
-      config = await window.AltSuggest.loadConfig(null, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+      var loading = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+      config = await window.AltSuggest.loadConfig(function () {
+        if (state.suggest === request && !loading.aborted) sessionEnded();
+      }, loading);
+      if (state.suggest !== request) return;
+      loading.throwIfAborted();
       var suggestion = await window.MediaAi.suggest(url, config, signal);
       if (state.suggest !== request || $('detail').dataset.key !== item.key) return;
       suggestStatus(false, applySuggestion(item.key, suggestion));
@@ -1313,7 +1450,10 @@
         + (why || 'Check the photo-description settings, or fill in the fields by hand.'));
     } finally {
       if (config) config.captionApiKey = null;
-      if (state.suggest === request) state.suggest = null;
+      if (state.suggest === request) {
+        state.suggest = null;
+        request.restore($('dSuggest'));
+      }
     }
   }
 
@@ -1371,6 +1511,7 @@
     hint.appendChild(el('span', 'media-ai-hint__label', 'Suggested: '));
     hint.appendChild(el('span', null, value));
     var use = el('button', 'btn-link', 'Use');
+    use.id = input.id + 'Use';
     use.type = 'button';
     use.setAttribute('aria-label', 'Use the suggested ' + what);
     use.addEventListener('click', function () {
@@ -1462,7 +1603,7 @@
     stored.addEventListener('click', function () {
       if (state.detailSaving) return;
       if (state.detailGeneration !== generation) {
-        say(copy.mediaConditionalNewer);
+        detailResult(copy.mediaConditionalReview);
         var patch = detailPatch(error.patch);
         showDetailRecovery(key, { unknown: error.unknown, current: error.current,
           patch: patch, generation: state.detailGeneration,
@@ -1470,11 +1611,19 @@
         return;
       }
       state.items = state.items.map(function (item) { return item.key === key ? error.current : item; });
-      state.detailDirty = false;
-      renderDetail();
+      detailResult('');
+      finishDetail(holdFocus(stored));
       void reload();
     });
     box.appendChild(stored);
+  }
+
+  // A dirty form can outlast its grid row. In that case the submitting
+  // control disappears here, before reload can hand focus to the new grid.
+  function finishDetail(restore) {
+    state.detailDirty = false;
+    renderDetail();
+    if (state.detailKey === null) restore($('grid').firstElementChild, $('emptyChoosePhotos'));
   }
 
   function setDetailSaving(saving) {
@@ -1486,15 +1635,18 @@
   }
 
   async function saveDetail(key, current) {
-    if (state.detailSaving) return;
-    if (state.detailRecovery && !current) { say(copy.mediaConditionalReview); return; }
+    if (state.detailSaving || !canWrite()) return;
+    if (state.detailRecovery && !current) { detailResult(copy.mediaConditionalReview); return; }
+    detailResult('');
     var generation = state.detailGeneration;
+    var viewId = state.listedViewId;
+    var panel = state.detailPanel;
     var titleInput = $('dTitle');
     var refreshListing = false;
     // Save details (or Use mine) is disabled while it runs and rebuilt after;
     // keyboard focus comes back to Save details rather than falling to <body>.
     var trigger = document.activeElement;
-    var restore = window.AdminFocus.hold(trigger && trigger === $('dUseMine') ? trigger : $('dSave'));
+    var restore = holdFocus(trigger && trigger === $('dUseMine') ? trigger : $('dSave'));
     setDetailSaving(true);
     detailRefresh.beginAction();
     state.detailChanged = null;
@@ -1502,23 +1654,18 @@
     try {
       var patch = detailPatch(current && state.detailRecovery ? state.detailRecovery.patch : null);
       if (!Object.keys(patch).length) {
-        state.detailDirty = false;
         state.detailChanged = { de: { alt: false, caption: false }, en: { alt: false, caption: false } };
-        renderDetail();
+        finishDetail(restore);
         return;
       }
       var saved = await api.savePatch(client, key, patch, api.expectations(patch, current || state.detailItem));
       refreshListing = true;
+      // A discarded form can have the same key as its replacement. Let the
+      // listing refresh a clean replacement; never attach this save to it.
+      if (state.detailKey !== key || $('dTitle') !== titleInput) return;
       state.items = state.items.map(function (item) { return item.key === key ? saved : item; });
-      if ($('detail').dataset.key !== key) return;
       state.detailChanged = saved.changedDescriptions || null;
       renderImpact();
-      if ($('dTitle') !== titleInput) {
-        // Navigation discarded that form. Refresh a clean reopened panel, but
-        // never advance a new dirty panel's editing base underneath its inputs.
-        if (!state.detailDirty) renderDetail();
-        return;
-      }
       if (state.detailGeneration !== generation) {
         // Advance only acknowledged leaves. Newer inputs stay untouched, and
         // unrelated values in the response must not become unintended edits.
@@ -1530,17 +1677,13 @@
         });
         state.detailRecovery = null;
         $('dCompare').innerHTML = '';
-        say(copy.mediaConditionalNewer);
+        detailResult(copy.mediaConditionalNewer, viewId);
         return;
       }
-      state.detailDirty = false;
-      renderDetail();
-      say(copy.mediaConditionalSaved);
+      detailResult(copy.mediaConditionalSaved, viewId);
+      finishDetail(restore);
     } catch (error) {
       if ($('detail').dataset.key !== key) return;
-      if (error.status === 401 || (error.probeError && error.probeError.status === 401)) {
-        fail(error.probeError || error);
-      }
       if ($('dTitle') !== titleInput) return;
       if (error.unsupported || error.unknown || error.status === 409) {
         error.patch = patch;
@@ -1550,7 +1693,7 @@
       else fail(error);
     } finally {
       setDetailSaving(false);
-      restore($('dSave'));
+      if (state.detailPanel === panel) restore($('dSave'));
       detailRefresh.endAction(false);
       // Reconcile server-side filters, order and selection after adoption.
       // reload preserves dirty panels and fences superseded list responses.
@@ -1571,6 +1714,7 @@
       await client.remove(item.key);
       state.detailKey = null;
       state.detailDirty = false;
+      detailResult('');
       await reload('Photo deleted.');
     } catch (e) { fail(e); return; }
     // The tile is gone and the panel with it: land on the photo that took its
@@ -1588,23 +1732,23 @@
     $('fSearch').addEventListener('input', api.debounce(function () {
       state.q = $('fSearch').value;
       state.page = 1;
-      reload();
+      navigate();
     }, 200));
     $('fStatus').addEventListener('change', function () {
       state.status = $('fStatus').value;
       state.page = 1;
-      reload();
+      navigate();
     });
     $('fRecursive').addEventListener('change', function () {
       state.recursive = $('fRecursive').checked;
-      reload();
+      navigate();
     });
     $('fAlt').addEventListener('change', function () { setAltFilter($('fAlt').value); });
     $('altMissingAction').addEventListener('click', function () {
       setAltFilter(state.alt === 'missing' ? '' : 'missing');
     });
-    $('prevPage').addEventListener('click', function () { state.page = Math.max(1, state.page - 1); reload(); });
-    $('nextPage').addEventListener('click', function () { state.page += 1; reload(); });
+    $('prevPage').addEventListener('click', function () { state.page = Math.max(1, state.page - 1); navigate(); });
+    $('nextPage').addEventListener('click', function () { state.page += 1; navigate(); });
     // The encoding poll follows the tab: nothing is read while it is hidden.
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) stopPoll(); else schedulePoll();
@@ -1667,6 +1811,10 @@
     }
   }
 
+  // Only the shared count is sequenced. Every submission, including Move
+  // again, still owns its panel, evidence and listing reconciliation.
+  var moves = api.makeSequence();
+
   // Each uncertain operation keeps its own bounded read/control. A listing,
   // filter change or later operation cannot erase evidence about selected keys.
   async function folderMoveOperation(operation) {
@@ -1680,8 +1828,10 @@
     panel.append(message, results, check, again);
     $('out').insertAdjacentElement('afterend', panel);
     var busy = false;
+    var lastCheck = '';
     async function probe() {
       if (busy) return;
+      var restore = holdFocus(check);
       busy = true; check.disabled = true; again.hidden = true; results.textContent = '';
       message.textContent = operation.kind === 'folder' ? copy.folderChecking : copy.moveChecking;
       try {
@@ -1692,24 +1842,36 @@
           renderFolders();
           renderToolbar();
           var present = folders.indexOf(operation.path) !== -1;
-          message.textContent = (present ? copy.folderPresent : copy.folderAbsent) + ' ' + operation.path;
+          lastCheck = (present ? copy.folderPresent : copy.folderAbsent) + ' ' + operation.path;
           again.hidden = present;
         } else {
           var lookup = await client.lookup(operation.keys);
-          if (!lookup || !Array.isArray(lookup.items) || lookup.items.length !== operation.keys.length
-            || new Set(lookup.items.map(function (item) { return item.key; })).size !== operation.keys.length
-            || lookup.items.some(function (item) { return operation.keys.indexOf(item.key) === -1 || item.missing !== true && typeof item.folder !== 'string'; })) throw new Error('invalid_response');
-          message.textContent = copy.moveStored + ' ' + copy.movePolicy;
+          var remaining = new Set(operation.keys);
+          if (!Array.isArray(lookup?.items) || lookup.items.some(function (item) {
+            return !remaining.delete(item?.key) || (item.missing === true
+              ? item.folder !== undefined : item.missing !== undefined || typeof item.folder !== 'string');
+          }) || remaining.size) throw new Error('invalid_response');
+          lastCheck = copy.moveStored + ' ' + copy.movePolicy;
           lookup.items.forEach(function (item) { results.appendChild(el('li', '', item.key + ': ' + (item.missing ? copy.moveDeleted : item.folder || '/'))); });
           again.hidden = false;
           // Refresh the visible query separately; the scoped lookup remains its evidence.
           void reload();
         }
+        message.textContent = lastCheck;
       } catch (error) { message.textContent = copy.writeUnknown; if (error.status === 401) fail(error); }
-      finally { check.hidden = false; check.disabled = false; busy = false; }
+      finally { check.hidden = false; check.disabled = false; busy = false; restore(); }
     }
     async function send() {
-      if (busy) return;
+      if (busy || !canWrite()) return;
+      var retry = !again.hidden;
+      if (retry) message.textContent = lastCheck;
+      var viewId = state.listedViewId;
+      var moveTicket = operation.kind === 'move' ? moves.next() : null;
+      var restore = holdFocus(again);
+      if (operation.kind === 'move' && state.moveResult) {
+        state.moveResult = null;
+        renderStatus();
+      }
       busy = true; check.hidden = true; again.hidden = true;
       try {
         var acknowledged = operation.kind === 'folder'
@@ -1726,16 +1888,38 @@
           panel.remove();
           state.folder = operation.path;
           state.page = 1;
-          void reload('Folder created.').catch(function () {});
+          void navigate('Folder created.');
           return;
         }
-        // A valid acknowledgement is displayed separately from this optional refresh.
-        message.textContent = copy.moveStored;
-        void reload().catch(function () {});
+        panel.remove();
+        if (moves.isCurrent(moveTicket)) {
+          state.moveResult = {
+            viewId: viewId,
+            message: fill(acknowledged.moved === 1 ? copy.moveOne : copy.moveCount, { count: acknowledged.moved }),
+          };
+          say('');
+        }
+        void reload();
       } catch (error) {
         if (api.isUnknown(error)) { busy = false; await probe(); }
-        else { message.textContent = error.message; fail(error); }
-      } finally { busy = false; }
+        else if (retry) {
+          check.hidden = false;
+          again.hidden = false;
+          // A refusal settles only this retry, not the earlier uncertain
+          // write. Keep both facts on this panel through reload and Resume.
+          if (!error.notSent) {
+            message.textContent = (operation.kind === 'folder' ? copy.folderRetryRejected : copy.moveRetryRejected) + ' ' + lastCheck;
+          }
+          if (error.code === 'owner_changed') fail(error);
+        } else {
+          message.textContent = error.message;
+          fail(error);
+        }
+      } finally {
+        busy = false;
+        restore(check, operation.kind === 'folder' ? $('newFolder') : !$('bulkTools').hidden && $('moveSelected'),
+          $('grid').querySelector('.media-cell'), $('emptyChoosePhotos'));
+      }
     }
     check.addEventListener('click', probe);
     again.addEventListener('click', send);
@@ -1753,7 +1937,7 @@
         required: 'Enter a folder name.',
         validate: function (text) { return api.folderNameRefusal(text, parent); },
       });
-      if (name === null) return;
+      if (name === null || !canWrite()) return;
       await folderMoveOperation({ kind: 'folder', path: (parent ? parent + '/' : '') + name.normalize('NFC') });
     });
     $('renameFolder').addEventListener('click', async function () {
@@ -1775,7 +1959,7 @@
       try {
         var res = await client.renameFolder(from, to);
         state.folder = to;
-        await reload('Folder renamed (' + photos(res.moved) + ' moved).');
+        await navigate('Folder renamed (' + photos(res.moved) + ' moved).');
       } catch (e) { fail(e); }
     });
     $('deleteFolder').addEventListener('click', async function () {
@@ -1790,7 +1974,7 @@
       try {
         await client.deleteFolder(state.folder);
         state.folder = api.parentOf(state.folder);
-        await reload('Folder deleted.');
+        await navigate('Folder deleted.');
       } catch (e) { fail(e); return; }
       // Delete is disabled for "All photos", so focus moves on to the folder
       // that is now current — the parent, or All photos.
@@ -1801,6 +1985,7 @@
 
   function bindBulk() {
     $('moveSelected').addEventListener('click', async function () {
+      if (!canWrite()) return;
       var keys = state.selected.slice();
       if (!keys.length || keys.length > 100) { say(copy.mediaLookupLimit); return; }
       await folderMoveOperation({ kind: 'move', keys: keys, folder: $('moveTarget').value });
@@ -1811,9 +1996,9 @@
         await reload('Re-queued ' + photos(res.queued) + '.');
       } catch (e) { fail(e); }
     });
-    $('aiSelected').addEventListener('click', function () { aiDialog.open('selected'); });
+    $('aiSelected').addEventListener('click', function () { aiDialog.open('selected', $('aiSelected')); });
     $('aiAll').addEventListener('click', function () {
-      aiDialog.open(state.selected.length ? 'selected' : 'all');
+      aiDialog.open(state.selected.length ? 'selected' : 'all', $('aiAll'));
     });
     $('clearSelection').addEventListener('click', function () {
       var anchor = state.anchor;
@@ -1825,6 +2010,7 @@
       focusCell(Math.max(0, keys.indexOf(anchor)));
     });
     $('rescan').addEventListener('click', async function () {
+      if (!canWrite()) return;
       say('Reconciling…');
       try {
         var r = await client.rescan();
@@ -1849,6 +2035,8 @@
   function bindAi() {
     aiDialog = window.MediaAiDialog.attach({
       client: client,
+      canWrite: canWrite,
+      onUnauthed: sessionEnded,
       imageOrigin: imageOrigin(),
       view: function () {
         return {
@@ -1868,6 +2056,7 @@
   var initialized = false;
   async function activate(me) {
     state.me = me;
+    state.sessionMessage = '';
     uploads.initialize(me.userId);
     window.Auth.renderHeader(state.me);
     if (!state.me.isAdmin) {
@@ -1876,6 +2065,8 @@
       $('deleteFolder').hidden = true;
     }
     if (initialized) {
+      renderStatus();
+      if ($('dSuggestStatus')?.textContent === copy.uploadNeedsAuth) $('dSuggestStatus').textContent = '';
       detailRefresh.start(false);
       await reload();
       await detailRefresh.refresh();
@@ -1899,7 +2090,7 @@
       if (altMenu) altMenu.sync();
       $('fRecursive').checked = true;
       $('fSearch').focus();
-      reload();
+      navigate();
     });
     bindFilters();
     bindUpload();

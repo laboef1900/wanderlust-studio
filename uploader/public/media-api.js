@@ -99,12 +99,21 @@ window.MediaApi = (function () {
 
   /** Folder tree nodes from the flat path list the server returns. */
   function folderTree(paths) {
-    var nodes = [];
-    (paths || []).slice().sort(function (a, b) { return a.localeCompare(b); }).forEach(function (p) {
-      var segs = p.split('/');
-      nodes.push({ path: p, name: segs[segs.length - 1], depth: segs.length - 1 });
+    return (paths || []).map(function (path) {
+      return { path: path, segments: path.split('/') };
+    }).sort(function (a, b) {
+      var left = a.segments;
+      var right = b.segments;
+      for (var i = 0; i < left.length && i < right.length; i++) {
+        if (left[i] === right[i]) continue;
+        // Collating-equal names still identify separate subtrees.
+        return left[i].localeCompare(right[i]) || (left[i] < right[i] ? -1 : 1);
+      }
+      return left.length - right.length;
+    }).map(function (folder) {
+      var depth = folder.segments.length - 1;
+      return { path: folder.path, name: folder.segments[depth], depth: depth };
     });
-    return nodes;
   }
 
   /**
@@ -380,21 +389,30 @@ window.MediaApi = (function () {
     var fetchImpl = (opts && opts.fetch) || window.fetch.bind(window);
     var XHR = (opts && opts.XMLHttpRequest) || window.XMLHttpRequest;
 
-    async function request(method, url, body, bounded) {
+    async function request(method, url, body, bounded, scope) {
       if (method !== 'GET' && url !== '/media/lookup' && opts && opts.canWrite && !opts.canWrite()) {
-        throw Object.assign(new Error('session_ended'), { status: 401 });
+        throw Object.assign(new Error('session_ended'), { notSent: true });
       }
       var controller = bounded ? new AbortController() : null;
       var timer;
       var init = { method: method, cache: 'no-store' };
       if (controller) init.signal = controller.signal;
+      if (scope) {
+        if (!scope.isCurrent()) throw new Error('read_cancelled');
+        init.signal = scope.signal;
+      }
       if (body !== undefined) {
         init.headers = { 'content-type': 'application/json' };
         init.body = JSON.stringify(body);
       }
       var work = async function () {
         var res = await fetchImpl(url, init);
-        if (res.status === 401) { onUnauthed(); throw Object.assign(new Error('unauthorized'), { status: 401 }); }
+        if (res.status === 401) {
+          // The native dialog can already be closed while its close event
+          // (and hence the abort) is still queued.
+          if (!scope || scope.isCurrent()) onUnauthed();
+          throw Object.assign(new Error('unauthorized'), { status: 401 });
+        }
         var parsed;
         try { parsed = await res.json(); } catch (e) {
           throw Object.assign(new Error('invalid_response'), { status: res.status, unknown: res.ok || res.status >= 500 });
@@ -470,7 +488,7 @@ window.MediaApi = (function () {
     }
 
     return {
-      list: function (state) { return request('GET', '/media' + listQuery(state)); },
+      list: function (state, scope) { return request('GET', '/media' + listQuery(state), undefined, false, scope); },
       get: function (key) { return request('GET', '/media/items/' + key, undefined, true); },
       patch: function (key, patch, expect) {
         var conditional = window.MediaConditional.canonicalizeConditional({ conditional: { version: 1, patch: patch, expect: expect } });
@@ -495,7 +513,7 @@ window.MediaApi = (function () {
   // ---- upload queue -------------------------------------------------------
 
   function isUnknown(error) {
-    return !!error.unknown || !error.status || error.status >= 500 || error.status === 429;
+    return !error.notSent && (!!error.unknown || !error.status || error.status >= 500 || error.status === 429);
   }
 
   /**
@@ -560,7 +578,7 @@ window.MediaApi = (function () {
       } catch (error) {
         item.state = 'unknown';
         if (error.status === 401 || error.code === 'owner_changed') {
-          if (o.onPause) o.onPause();
+          if (o.onPause) o.onPause(error.code === 'owner_changed');
         }
       }
       changed();
@@ -584,7 +602,7 @@ window.MediaApi = (function () {
           var rejection = unresolved ? null : uploadRejection(error);
           if (error.status === 401 || error.code === 'owner_changed') {
             item.state = unresolved ? 'unknown' : 'needs-auth';
-            if (o.onPause) o.onPause();
+            if (o.onPause) o.onPause(error.code === 'owner_changed');
           } else if (isUnknown(error) || error.code === 'upload_generation_changed') {
             unresolved = true; await probe(epoch);
           } else if (rejection) {
@@ -615,7 +633,15 @@ window.MediaApi = (function () {
     var currentOwner = null;
     var owner = null;
     function notify() { onChange(snapshot()); }
-    function pause() { paused = true; notify(); }
+    // A pause is new evidence even if the queue was already paused. It and
+    // every explicit Resume supersede any earlier /auth/me still in flight.
+    var resumes = makeSequence();
+    function pause(ownerChanged) {
+      resumes.next();
+      paused = true;
+      notify();
+      if (o.onPause) o.onPause(ownerChanged);
+    }
     function pump() {
       while (!paused && running < concurrency) {
         var next = items.find(function (i) { return i.waiting; });
@@ -645,19 +671,29 @@ window.MediaApi = (function () {
     return {
       initialize: function (id) { if (!owner) { owner = id; currentOwner = id; } },
       pause: pause,
-      observeOwner: function (id) { currentOwner = id; if (id !== owner) pause(); },
+      observeOwner: function (id) { currentOwner = id; if (id !== owner) pause(true); },
       resume: async function () {
+        var ticket = resumes.next();
         var me;
-        try { me = await client.me(); } catch (_) { pause(); return false; }
+        try { me = await client.me(); }
+        catch (_) {
+          if (resumes.isCurrent(ticket)) pause();
+          return false;
+        }
+        if (!resumes.isCurrent(ticket)) return false;
         currentOwner = me.userId;
         if (!owner && items.length === 0) owner = currentOwner;
-        if (!owner || currentOwner !== owner) { pause(); return false; }
+        if (!owner || currentOwner !== owner) { pause(true); return false; }
         paused = false;
         items.forEach(function (i) {
           var s = i.attempt.snapshot().state;
           if (s === 'queued' || s === 'needs-auth') i.waiting = true;
         });
         pump();
+        // Hand off synchronously, after pump's notifications, so another
+        // pause cannot slip between accepting the account and activation.
+        if (paused || !resumes.isCurrent(ticket)) return false;
+        if (o.onResume) await o.onResume(me);
         return me;
       },
       add: function (files, fields) {
