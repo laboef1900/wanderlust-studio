@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
+import { ui } from '../../site/src/i18n/ui.js';
 import { pgPageStore } from '../src/pages.js';
 import { startStudio, type StudioFixture } from './fixture.js';
 
@@ -87,7 +88,7 @@ async function fits(surface: Locator) {
 }
 async function savePage(page: Page) {
   await page.locator('#saveBtn').click();
-  await expect(page.locator('#actionStatus')).toContainText('Saved.');
+  await expect(page.locator('#actionStatus')).toHaveText(`${ui.en['admin.build.page']} ${ui.en['admin.build.noBuild']}`);
   await expect(page.locator('#saveBtn')).toBeEnabled();
 }
 const storedPage = async (key: string) => (await studio.pool.query(
