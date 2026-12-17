@@ -220,6 +220,30 @@ maybe('backup round-trip (Postgres)', () => {
     await pool.query('DELETE FROM posts');
   });
 
+  // #705: provenance lives in the working point; a dump and restore carry it
+  // unchanged, so a restored draft still refuses publication for the same detail.
+  it('a dump round-trips the expedition-detail provenance object unchanged', async () => {
+    const posts = pgPostStore(pool);
+    await pool.query('DELETE FROM posts');
+    // Other point keys pass through the store as before (#705).
+    const zoomed = { lat: 64, lng: -21, zoom: 5 };
+    const created = await posts.upsertDraft({
+      translationKey: '', status: 'draft' as const,
+      shared: { date: '2026-02-02', countryCode: 'IS', coordinates: zoomed },
+      de: { locale: 'de' as const, slug: 'provenienz', title: 'P', excerpt: 'x', country: 'Island', heroImage: { src: 'https://img.example/x', width: 100, height: 50, alt: 'a' }, bodyMarkdown: 'Hallo', images: {} },
+      en: { locale: 'en' as const, slug: 'provenance', title: 'P', excerpt: 'x', country: 'Iceland', heroImage: { src: 'https://img.example/x', width: 100, height: 50, alt: 'a' }, bodyMarkdown: 'Hello', images: {} },
+    });
+    const point = { lat: 64, lng: -21, zoom: 5, generated: { v: 1, details: ['region'] } };
+    expect(created.shared.coordinates).toEqual(point);
+    const file = join(dir, await dumpDatabase(pool, dir));
+    await pool.query('DELETE FROM posts');
+    await restoreDatabase(pool, file);
+    const rows = (await pool.query('SELECT coordinates FROM posts WHERE translation_key=$1 ORDER BY locale', [created.translationKey])).rows;
+    expect(rows.map((r) => r.coordinates)).toEqual([point, point]);
+    await expect(posts.publish(created.translationKey, await publishTokens(posts, created.translationKey))).rejects.toThrow('region required: choose the story\'s region');
+    await pool.query('DELETE FROM posts');
+  });
+
   // A dump written before the column existed carries no `featured` key at all.
   // The column is NOT NULL, so restoring it must land the default (false),
   // never a constraint violation that aborts the whole restore.

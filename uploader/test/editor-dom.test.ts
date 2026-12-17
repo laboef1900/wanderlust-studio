@@ -15,6 +15,7 @@ import { analyzeGallerySource } from '../../site/src/lib/gallery-source.js';
 import { readCaptionsVisible } from '../../site/src/lib/gallery-layout.js';
 import { readCaptionOverride, galleryWarnings } from '../public/gallery-photo-line.js';
 import { browserScript, galleryCodecBindings } from './gallery-browser-module.js';
+import * as expeditionDetails from '../public/expedition-details.js';
 import { REGIONS } from '../src/db.js';
 import type { AltAudit } from '../src/alt-audit.js';
 import { publication } from './publication-client-fixture.js';
@@ -445,6 +446,8 @@ async function loadEditor(options: EditorOptions = {}) {
   const richEditors: RichEditor[] = [];
   const ctx: Record<string, unknown> = {
     ...galleryCodecBindings,
+    // editor.html imports the real shared module (#705); the VM runs its classic body.
+    ...expeditionDetails,
     document: dom.document,
     SiteIdentity: { canonicalOrigin: options.canonicalOrigin ?? null },
     location: { search: options.search ?? '', pathname: '/admin/editor.html', href: 'http://localhost/admin/editor.html' + (options.search ?? ''), origin: 'http://localhost', host: 'localhost' },
@@ -9389,5 +9392,211 @@ describe('Draft with AI in the real editor (#579)', () => {
     h.el('translationApply').click();
     expect(h.api.buildPayload().en.title).toBe('EN Erste Reise');
     expect(h.api.buildPayload().en.slug).toBe('');
+  });
+});
+
+// #705: a detail the server generated stays outstanding in the editor until the
+// author affirms a value, through reloads, local copies and revisions.
+describe('expedition details stay outstanding until the author affirms them (#705)', () => {
+  const copy = ui.en;
+  const DETAILS = ['date', 'countryCode', 'region', 'coordinates'] as const;
+  const ALL_MISSING = 'Missing date, country code, region, coordinates';
+  const flush = async () => { for (let i = 0; i < 12; i++) await settle(); };
+  const inputs = (h: { el(id: string): Element }) => ['fmDate', 'fmCountryCode', 'fmRegion', 'fmLat', 'fmLng'].map((id) => h.el(id).value);
+  const summary = (h: { el(id: string): Element }) => h.el('expeditionSummary').textContent;
+  /** An author's edit: the value changes, then `input` and `change` fire. */
+  const enter = (h: { el(id: string): Element }, id: string, value: string) => {
+    const field = h.el(id);
+    field.value = value;
+    field.fire('input');
+    field.fire('change');
+  };
+  const writes = (h: { requests: { url: string; options: RequestInit }[] }) =>
+    h.requests.filter(({ options }) => options.method === 'POST' || options.method === 'PUT');
+  const marker = (pair: { shared: { coordinates: unknown } } | null) => (pair?.shared.coordinates as { generated?: unknown } | undefined)?.generated;
+  /** Complete story text with the given shared fields, saved through the real store. */
+  const stored = async (posts: PostStore, shared: Record<string, unknown> = {}) =>
+    posts.upsertDraft({ ...fullPair(), shared: { categories: [], tags: [], ...shared } });
+  /** The same without country names, so the offline country lookup has nothing to resolve. */
+  const unnamed = async (posts: PostStore) =>
+    posts.upsertDraft({ ...fullPair(), shared: { categories: [], tags: [] }, de: { ...fullPair().de, country: '' }, en: { ...fullPair().en, country: '' } });
+  const open = async (posts: PostStore, extra: Partial<EditorOptions> = {}) => {
+    const h = await loadEditor({ isAdmin: true, search: '?tk=tk1', fetch: storeFetch(posts), ...extra });
+    await flush();
+    return h;
+  };
+  const collectDraft = (h: { ctx: vm.Context }) => vm.runInContext('collectDraft()', h.ctx) as StashPayload & { unfinished?: { coordinates?: unknown } };
+
+  it('reloads generated details blank with the same gaps as before the save, and opens clean', async () => {
+    const posts = memoryPostStore();
+    const h = await loadEditor({ isAdmin: true, fetch: storeFetch(posts) });
+    await flush();
+    enter(h, 'deTitle', 'Nur ein Titel');
+    expect(summary(h)).toBe(ALL_MISSING);
+    expect(await h.api.doSaveDraft()).toBe(true);
+    const sent = JSON.parse(String(writes(h)[0]!.options.body)) as PostPair & { shared: { confirmedDetails: unknown } };
+    expect(sent.shared.confirmedDetails).toEqual([]);
+    const tk = (await posts.list())[0]!.translationKey;
+    expect(marker(await posts.get(tk))).toEqual({ v: 1, details: DETAILS });
+    const reopened = await loadEditor({ isAdmin: true, search: '?tk=' + tk, fetch: storeFetch(posts) });
+    await flush();
+    expect(inputs(reopened)).toEqual(['', '', '', '', '']);
+    expect(summary(reopened)).toBe(ALL_MISSING);
+    expect(reopened.el('localeChip').textContent).toContain('Expedition details missing date, country code, region, coordinates');
+    expect(writes(reopened)).toEqual([]);
+    expect(reopened.el('draftSaveState').textContent).toBe(copy['editor.chrome.saveSaved']);
+  });
+
+  it('saves a typed xx as an ordinary incomplete draft that stays outstanding on reopen', async () => {
+    const posts = memoryPostStore();
+    await unnamed(posts);
+    const h = await open(posts);
+    enter(h, 'fmCountryCode', 'xx');
+    expect(summary(h)).toBe(ALL_MISSING);
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(h.el('actionError').textContent).toBe('');
+    expect((await posts.get('tk1'))!.shared).toMatchObject({ countryCode: 'XX', coordinates: { generated: { v: 1, details: DETAILS } } });
+    const reopened = await open(posts);
+    expect(inputs(reopened)).toEqual(['', '', '', '', '']);
+    expect(summary(reopened)).toBe(ALL_MISSING);
+  });
+
+  it('saves one coordinate as unfinished, keeping it on screen and in the local copy', async () => {
+    const posts = memoryPostStore();
+    await unnamed(posts);
+    const h = await open(posts);
+    enter(h, 'fmLat', '35.5');
+    // An incomplete intent is written, never reported as a complete save.
+    expect(await h.api.doSaveDraft()).toBe(false);
+    expect(writes(h)).toHaveLength(1);
+    expect(h.el('actionError').textContent).toBe('');
+    expect(marker(await posts.get('tk1'))).toEqual({ v: 1, details: DETAILS });
+    expect(h.el('fmLat').value).toBe('35.5');
+    expect(collectDraft(h).unfinished?.coordinates).toEqual({ lat: '35.5', lng: '' });
+    expect(summary(h)).toBe(ALL_MISSING);
+  });
+
+  it('restores a new local copy with its same-value choices affirmed, and the story publishes', async () => {
+    const posts = memoryPostStore();
+    const saved = await stored(posts);
+    const today = saved.shared.date;
+    const h = await open(posts);
+    enter(h, 'fmDate', today);
+    enter(h, 'fmCountryCode', 'GR');
+    enter(h, 'fmRegion', 'europe');
+    enter(h, 'fmLat', '0');
+    enter(h, 'fmLng', '0');
+    expect(h.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+    const local = collectDraft(h);
+    expect(local.shared).toMatchObject({ confirmedDetails: DETAILS });
+    const restored = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: local, recovery: { baseUpdatedAt: saved.updatedAt.toISOString() } } });
+    expect(inputs(restored)).toEqual([today, 'GR', 'europe', '0', '0']);
+    expect(restored.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+    expect(await restored.api.doSaveDraft()).toBe(true);
+    expect((await posts.get('tk1'))!.shared.coordinates).toEqual({ lat: 0, lng: 0 });
+    await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+  });
+
+  it('restores an old local copy over a marked JP story unaffirmed, refuses publication, then publishes a deliberate completion', async () => {
+    const posts = memoryPostStore();
+    const saved = await stored(posts, { countryCode: 'JP', coordinates: { lat: 35.68, lng: 139.69 } });
+    expect(marker(saved)).toEqual({ v: 1, details: ['date', 'region'] });
+    // What the editor before #705 loaded and stashed: every stored value, no confirmedDetails.
+    const old = { ...minimalPair(), de: { ...saved.de, title: 'Lokaler Titel' }, en: saved.en,
+      shared: { date: saved.shared.date, countryCode: 'JP', region: 'europe', coordinates: { lat: 35.68, lng: 139.69 }, categories: [], tags: [], featured: false, commentsEnabled: true } };
+    const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: old, recovery: { baseUpdatedAt: saved.updatedAt.toISOString() } } });
+    expect(h.el('deTitle').value).toBe('Lokaler Titel');
+    expect(inputs(h)).toEqual([saved.shared.date, 'JP', 'europe', '35.68', '139.69']);
+    expect(summary(h)).toBe('Missing date, region');
+    expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['countryCode', 'coordinates'] });
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect((await posts.get('tk1'))!.de.title).toBe('Lokaler Titel');
+    expect(marker(await posts.get('tk1'))).toEqual({ v: 1, details: ['date', 'region'] });
+    await expect(posts.publish('tk1', await publishTokens(posts, 'tk1'))).rejects.toThrow('date required: choose the story\'s date');
+    // Re-entering a visible value affirms it.
+    enter(h, 'fmDate', saved.shared.date);
+    enter(h, 'fmRegion', 'europe');
+    expect(h.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+    expect(await h.api.doSaveDraft()).toBe(true);
+    await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+    expect((await posts.get('tk1'))!.status).toBe('published');
+  });
+
+  it('restores an old copy of a pre-change XX row with only the code edited: the code and date affirmed, the rest outstanding', async () => {
+    const preChange = { ...fullPair(), updatedAt: '2026-10-27T11:25:00.000Z',
+      shared: { ...fullPair().shared, date: '2019-06-01', countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } } };
+    const old = { ...fullPair(), shared: { ...preChange.shared, countryCode: 'PT' } };
+    const h = await loadEditor({ isAdmin: true, search: '?tk=tk1', confirm: true,
+      fetch: async (url) => response(url === '/posts/tk1' ? preChange : url.endsWith('/revisions') ? [] : { images: [] }),
+      stash: { key: 'swl:draft:tk1', payload: old, recovery: { baseUpdatedAt: preChange.updatedAt } } });
+    await flush();
+    expect(inputs(h)).toEqual(['2019-06-01', 'PT', 'europe', '0', '0']);
+    expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['date', 'countryCode'] });
+    expect(summary(h)).toBe('Missing region, coordinates');
+  });
+
+  it('keeps 0/0 and Europe typed before the country, and the lookup affirms only the code it fills', async () => {
+    const posts = memoryPostStore();
+    await unnamed(posts);
+    const h = await open(posts);
+    enter(h, 'fmDate', '2024-03-03');
+    enter(h, 'fmRegion', 'europe');
+    enter(h, 'fmLat', '0');
+    enter(h, 'fmLng', '0');
+    expect(summary(h)).toBe('Missing country code');
+    enter(h, 'deCountry', 'Griechenland');
+    expect(inputs(h)).toEqual(['2024-03-03', 'GR', 'europe', '0', '0']);
+    expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: DETAILS, coordinates: { lat: 0, lng: 0 } });
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect((await posts.get('tk1'))!.shared).toMatchObject({ countryCode: 'GR', region: 'europe', coordinates: { lat: 0, lng: 0 } });
+    expect(marker(await posts.get('tk1'))).toBeUndefined();
+  });
+
+  it('affirms a country-centre fill, withdraws it with its reset, and treats it as authored after a reload', async () => {
+    const posts = memoryPostStore();
+    await unnamed(posts);
+    const h = await open(posts);
+    enter(h, 'deCountry', 'Japan');
+    expect(h.el('fmCountryCode').value).toBe('JP');
+    expect(h.el('fmLat').value).not.toBe('');
+    expect(summary(h)).toBe('Missing date, region');
+    enter(h, 'deCountry', '');
+    expect(inputs(h).slice(1)).toEqual(['', '', '', '']);
+    expect(summary(h)).toBe(ALL_MISSING);
+    enter(h, 'deCountry', 'Japan');
+    const point = [h.el('fmLat').value, h.el('fmLng').value];
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(marker(await posts.get('tk1'))).toEqual({ v: 1, details: ['date', 'region'] });
+    const reopened = await open(posts);
+    expect([reopened.el('fmCountryCode').value, reopened.el('fmLat').value, reopened.el('fmLng').value]).toEqual(['JP', ...point]);
+    // Loaded values are the author's: a changed name no longer releases them.
+    enter(reopened, 'deCountry', 'Atlantis');
+    expect([reopened.el('fmCountryCode').value, reopened.el('fmLat').value]).toEqual(['JP', point[0]]);
+    expect(summary(reopened)).toBe('Missing date, region');
+  });
+
+  it('restores a revision with its outstanding details blank and the live permalinks kept', async () => {
+    const posts = memoryPostStore();
+    // The revision is the draft before the slugs and details were settled.
+    const before = await posts.upsertDraft({ ...fullPair(), shared: { categories: [], tags: [] },
+      de: { ...fullPair().de, slug: 'entwurf' }, en: { ...fullPair().en, slug: 'draft-slug' } });
+    await posts.upsertDraft({ ...fullPair(), shared: { ...fullPair().shared, confirmedDetails: DETAILS } }, before.updatedAt);
+    await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+    const send = storeFetch(posts);
+    const h = await loadEditor({ isAdmin: true, search: '?tk=tk1', confirm: true, fetch: async (url, init) => {
+      if (url === '/posts/tk1/revisions') return response(await posts.listRevisions('tk1'));
+      const revision = /^\/posts\/tk1\/revisions\/(.+)$/.exec(url)?.[1];
+      if (revision) return response(await posts.getRevision('tk1', revision));
+      return send(url, init);
+    } });
+    await flush();
+    expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '44.4', '26.1']);
+    expect([h.el('slugFieldDe').disabled, h.el('slugFieldEn').disabled]).toEqual([true, true]);
+    required(h.el('revisionsList'), 'button').click();
+    await flush();
+    expect(inputs(h)).toEqual(['', '', '', '', '']);
+    expect(summary(h)).toBe(ALL_MISSING);
+    expect([h.el('slugFieldDe').value, h.el('slugFieldEn').value]).toEqual([fullPair().de.slug, fullPair().en.slug]);
+    expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: [] });
   });
 });

@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as geometry from '../public/gpx-geometry.js';
 import { browserScript, galleryCodecBindings } from './gallery-browser-module.js';
+import * as expeditionDetails from '../public/expedition-details.js';
 import * as publicTrack from '../public/gpx-public-track.js';
 import { editorDocument, EditorElement, EditorEvent, publishThroughDialog } from './editor-dom-harness.js';
 import { ui } from '../../site/src/i18n/ui.js';
@@ -261,6 +262,8 @@ function fullEditor(candidate: typeof preview, fetchOverride?: SetupOptions['fet
   ]));
   const context: Record<string, unknown> = {
     ...galleryCodecBindings,
+    // editor.html imports the real shared module; the VM runs its classic body.
+    ...expeditionDetails,
     document: dom.document,
     location: { search: options.tk ? '?tk=' + options.tk : '', pathname: '/admin/editor.html', href: 'http://localhost/admin/editor.html' + (options.tk ? '?tk=' + options.tk : ''), origin: 'http://localhost' },
     history: { replaceState() {} },

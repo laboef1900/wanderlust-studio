@@ -15,6 +15,11 @@ import {
   type PublicStopRoute, type RouteStop, type StoredStopRoute,
 } from '../public/stop-route.js';
 import { stopRouteFingerprintSync } from './stop-route-fingerprint.js';
+import {
+  DEFAULT_POINT, DEFAULT_REGION, PLACEHOLDER_COUNTRY_CODE, detailValueMissing, hasProvenanceKey, isDetailList,
+  isPlaceholderCountryCode, isProvenance, outstandingDetails, provenanceFor, samePoint,
+  type ExpeditionDetail,
+} from '../public/expedition-details.js';
 import { DEFAULT_LANGUAGE, assertLanguageNamespace, memoryLanguageStore, pgLanguageStore, readLanguage, type LanguageConfig, type LanguageState, type LanguageStore } from './language.js';
 import { namespaceOf, reservation } from '../../site/src/lib/reserved-routes.js';
 import { lockContentNamespaces, registerMemoryClaims, memorySlugOwner } from './content-namespace.js';
@@ -63,9 +68,16 @@ export interface PostLocale {
   /** Store-owned publication history; payload values never change it. */
   publishedAt?: Date | null;
 }
+/**
+ * A stored map point. `generated` is #705's server-owned provenance (see
+ * `expedition-details.js`): rewritten on every save, never published, and
+ * validated wherever it is read, because a restore can store anything there.
+ * Other keys are passed through as stored.
+ */
+export interface StoredPoint { lat: number; lng: number; generated?: unknown }
 export interface PostShared {
   date: string; countryCode: string; region: string;
-  coordinates: { lat: number; lng: number };
+  coordinates: StoredPoint;
   /** #513: optional `via`/`profile` routing fields, canonicalized on every save. */
   stops?: RouteStop[]; route?: string;
   categories?: string[];
@@ -97,6 +109,18 @@ export interface PostPair {
   translationKey: string; status: PostStatus;
   shared: PostShared; de: PostLocale; en: PostLocale;
 }
+/**
+ * The shared fields a save may send. The four expedition details may be
+ * omitted (they stay outstanding, #705); `confirmedDetails` is request-only:
+ * the details whose sent values the author affirmed, stripped before the
+ * shared fields are stored, returned or revisioned.
+ */
+export interface DraftShared extends Omit<PostShared, 'date' | 'countryCode' | 'region' | 'coordinates'> {
+  date?: string; countryCode?: string; region?: string; coordinates?: StoredPoint;
+  confirmedDetails?: readonly ExpeditionDetail[];
+}
+/** What `upsertDraft` accepts: a `PostPair` whose expedition details may be omitted. */
+export interface DraftPostPair extends Omit<PostPair, 'shared'> { shared: DraftShared }
 /**
  * A stored pair returns the working copy and observed publication facts.
  * Release membership remains unknown until the server enriches the projection.
@@ -175,7 +199,14 @@ export class PostError extends Error {
 }
 
 export interface PublishTokens { baseUpdatedAt: Date; baseRouteVersion: string | null; baseLanguageUpdatedAt: Date }
-export interface PublishState { pair: StoredPostPair; routeVersion: string | null; language: LanguageState }
+/**
+ * One physical working row's expedition details as stored. PostgreSQL keeps
+ * them on both locale rows, and a restore or the original stub import can
+ * leave the two unequal, so the publish gate checks every requested row (#705).
+ */
+export interface StoredDetailsRow { locale: Locale; date: string; countryCode: string; region: string; coordinates: unknown }
+/** `detailRows`: every physical row when the store has them (pg); absent when the shared fields are the only copy (memory). */
+export interface PublishState { pair: StoredPostPair; routeVersion: string | null; language: LanguageState; detailRows?: readonly StoredDetailsRow[] }
 /** SQL validation must reuse the locked transaction, never borrow another pool connection. */
 export type PublishValidation = (pair: StoredPostPair, language: LanguageState, client?: DbClient) => Promise<void>;
 /**
@@ -231,7 +262,7 @@ export interface PostStore {
    * Route-level slug consent uses this language token; recheck it under the
    * language lock before a newly enabled locale can become writable.
    */
-  upsertDraft(pair: PostPair, baseUpdatedAt?: Date, options?: PostSaveOptions): Promise<SavedPostPair>;
+  upsertDraft(pair: DraftPostPair, baseUpdatedAt?: Date, options?: PostSaveOptions): Promise<SavedPostPair>;
   publish(translationKey: string, tokens: PublishTokens, validate?: PublishValidation): Promise<PublishResult>;
   /** Flip a pair back to draft (the "emergency brake" — the live site drops it on the next build). */
   unpublish(translationKey: string): Promise<{ previousUpdatedAt: Date; updatedAt: Date }>;
@@ -347,7 +378,7 @@ function optStringArray(o: Record<string, unknown>, field: string, path: string)
  * stores (plus the partial unique index in db.ts); validateForPublish still
  * demands a real slug per locale.
  */
-export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_LANGUAGE): asserts pair is PostPair {
+export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_LANGUAGE): asserts pair is DraftPostPair {
   if (!isPlainObject(pair)) throw new PostError('post payload must be an object');
   if (pair.confirmSlugChange !== undefined && typeof pair.confirmSlugChange !== 'boolean') throw new PostError('confirmSlugChange must be a boolean');
   const shared = pair.shared;
@@ -365,6 +396,17 @@ export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_
   if (shared.coordinates !== undefined) {
     const c = shared.coordinates;
     if (!isPlainObject(c) || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) throw new PostError('shared.coordinates must be { lat, lng } numbers');
+    // Reserved (#705): validated for shape, otherwise only a create's own declaration.
+    if (Object.hasOwn(c, 'generated') && !isProvenance(c.generated)) {
+      throw new PostError('shared.coordinates.generated must be exactly { v: 1, details: [distinct expedition details] }');
+    }
+  }
+  if (shared.confirmedDetails !== undefined) {
+    if (!isDetailList(shared.confirmedDetails)) {
+      throw new PostError('shared.confirmedDetails must be an array of distinct expedition details (date, countryCode, region, coordinates)');
+    }
+    const unset = shared.confirmedDetails.find((detail) => detailValueMissing(detail, shared));
+    if (unset) throw new PostError(`shared.confirmedDetails names ${unset}, which has no value to confirm`);
   }
   if (shared.stops !== undefined && !Array.isArray(shared.stops)) throw new PostError('shared.stops must be an array');
   if (shared.stops !== undefined) stopRoutingFieldsOrThrow(shared.stops, 'shared.stops');
@@ -426,11 +468,37 @@ function validatePublishedImage(h: HeroImage, field: string, requireAlt = true):
   if (requireAlt && !h.alt.trim()) throw new PostError(`${field}.alt required`);
 }
 
+/** First outstanding detail → the author's next step (#705). */
+const DETAIL_REQUIRED: Record<ExpeditionDetail, string> = {
+  date: 'date required: choose the story\'s date',
+  countryCode: 'country code required: replace the placeholder XX',
+  region: 'region required: choose the story\'s region',
+  coordinates: 'coordinates required: set the story\'s map position',
+};
+
+/**
+ * #705: publishable only when no detail is outstanding and the stored point
+ * carries no `generated` key at all. An own-property check, not truthiness:
+ * `null`, a malformed object or an empty list still blocks, with fixed
+ * guidance an ordinary save resolves (the server rewrites the key).
+ */
+function assertDetailsSettled(shared: unknown): void {
+  const first = outstandingDetails(shared)[0];
+  if (first) throw new PostError(DETAIL_REQUIRED[first]);
+  if (hasProvenanceKey(shared)) throw new PostError('expedition details need review: check them and save the draft again');
+}
+
 /**
  * Synchronous structural validation only. Full publication eligibility also
  * requires the async rendered-body and image-readiness gates in server.ts.
+ * `detailRows` are the store's physical working rows (see StoredDetailsRow):
+ * every requested one must be settled too, so an unequal secondary row
+ * refuses the whole key.
  */
-export function validateForPublish(pair: PostPair, language: LanguageConfig = DEFAULT_LANGUAGE): void {
+export function validateForPublish(pair: PostPair, language: LanguageConfig = DEFAULT_LANGUAGE, detailRows: readonly StoredDetailsRow[] = []): void {
+  assertDetailsSettled(pair.shared);
+  const requested = requestedLocales(pair, language);
+  for (const row of detailRows) if (requested.includes(row.locale)) assertDetailsSettled(row);
   const s = pair.shared;
   if (s.countryCode.length !== 2) throw new PostError('countryCode must be 2 letters');
   if (!REGION_KEYS.includes(s.region)) throw new PostError(`region must be one of ${REGIONS.join(', ')}`);
@@ -463,13 +531,10 @@ export function validateForPublish(pair: PostPair, language: LanguageConfig = DE
   }
   if (!s.date.trim()) throw new PostError('date required');
   // Rendered-body H1s are refused by the publish gate on the sanitized tree (#375).
-  for (const locale of requestedLocales(pair, language)) validateLocale(pair[locale]);
+  for (const locale of requested) validateLocale(pair[locale]);
 }
 
 const PLACEHOLDER_HERO: HeroImage = { src: '', width: 0, height: 0, alt: '' };
-// The same placeholders wp-import.ts writes for an imported draft (issue #120).
-const PLACEHOLDER_COUNTRY_CODE = 'XX';
-const PLACEHOLDER_REGION = 'europe';
 
 /**
  * Save-time normalization: convert pasted `<BodyImage src="…" width={…} height={…} alt="…" />`
@@ -532,15 +597,61 @@ export async function normalizeBodyImages(
 }
 
 /**
+ * #705's save transition for the four expedition details. Per detail, the
+ * disjoint cases of the spec's table, evaluated in order:
+ * 1. no value (omitted, blank, `XX`) → outstanding; the stored value when it
+ *    was outstanding, else the generated default;
+ * 2. confirmed by the request → authored;
+ * 3. update of an outstanding detail with an equal value → stays outstanding
+ *    (an indistinguishable resubmission: stale tab, GET → PUT echo);
+ * 4. create whose own `coordinates.generated` names it → outstanding;
+ * 5. otherwise → authored.
+ * On update the stored state is authoritative and an echoed marker is ignored;
+ * points compare by numeric lat/lng only. `existing` MUST be the pair read
+ * under the store's pair lock: its presence is what makes this an update.
+ */
+function expeditionDetails(payload: DraftShared, existing: PostShared | undefined): Pick<PostShared, 'date' | 'countryCode' | 'region' | 'coordinates'> {
+  const storedOutstanding = new Set(existing ? outstandingDetails(existing) : []);
+  const confirmed = new Set(payload.confirmedDetails ?? []);
+  const echoed = payload.coordinates?.generated;
+  const declared = new Set(!existing && isProvenance(echoed) ? echoed.details : []);
+  const overlap = [...confirmed].find((detail) => declared.has(detail));
+  if (overlap) throw new PostError(`shared.confirmedDetails names ${overlap}, which shared.coordinates.generated declares unaffirmed`);
+  const outstanding = new Set<ExpeditionDetail>();
+  const generated = { date: new Date().toISOString().slice(0, 10), countryCode: PLACEHOLDER_COUNTRY_CODE, region: DEFAULT_REGION, coordinates: { ...DEFAULT_POINT } };
+  function resolve<K extends ExpeditionDetail>(detail: K): PostShared[K] {
+    const sent = payload[detail] as PostShared[K] | undefined;
+    const stored = existing?.[detail];
+    const wasOutstanding = storedOutstanding.has(detail);
+    if (detailValueMissing(detail, payload) || sent === undefined) {
+      outstanding.add(detail);
+      return wasOutstanding && stored !== undefined ? stored : generated[detail];
+    }
+    if (confirmed.has(detail)) return sent;
+    if (wasOutstanding && stored !== undefined && (detail === 'coordinates' ? samePoint(sent, stored) : sent === stored)) {
+      outstanding.add(detail);
+      return stored;
+    }
+    if (declared.has(detail)) outstanding.add(detail);
+    return sent;
+  }
+  const date = resolve('date'), countryCode = resolve('countryCode'), region = resolve('region'), point = resolve('coordinates');
+  // The point keeps its other keys (the sent point's, else the one stored);
+  // `generated` is server-owned and recomputed, absent when nothing is outstanding.
+  const { generated: _previous, ...rest } = payload.coordinates ?? point;
+  const provenance = provenanceFor(outstanding);
+  return { date, countryCode, region, coordinates: { ...rest, lat: point.lat, lng: point.lng, ...(provenance ? { generated: provenance } : {}) } };
+}
+
+/**
  * Fill the NOT-NULL / CHECKed columns a partial draft save can omit
  * (`date`, `countryCode`, `region`, `coordinates`, `heroImage`, the locale
  * strings) so a draft can never hit Postgres 23502/23514 (issue #120: the
  * documented minimum draft is a DE title alone, and the editor omits the
- * shared fields while blank). The placeholders match the WordPress-import
- * defaults (`wp-import.ts`) and show up in the editor on reload, where the
- * author replaces them; `validateForPublish` only rejects the post for what
- * it still lacks (excerpt, hero, body, EN slug …), not for `XX`/`europe`
- * themselves — same as an imported draft.
+ * shared fields while blank). Generated expedition details are recorded as
+ * outstanding in the point's provenance (`expeditionDetails`, #705): the
+ * editor shows them blank and `validateForPublish` refuses them until the
+ * author affirms a value.
  * Also normalizes pasted `<BodyImage …/>` tags and ```gallery fences, and
  * validates the `images` map — this is the single chokepoint shared by
  * memoryPostStore and pgPostStore (and the WP importer via upsertDraft).
@@ -550,7 +661,7 @@ export async function normalizeBodyImages(
  * post's `images` map unchecked. See body-content.ts `imagesMapError` for why
  * an unchecked map is an XSS vector rather than a tidiness problem.
  */
-async function draftWithDefaults(pair: PostPair, language: LanguageConfig, existing?: PostPair | null): Promise<{ pair: PostPair; galleryWarnings: GalleryWarning[] }> {
+async function draftWithDefaults(pair: DraftPostPair, language: LanguageConfig, existing?: PostPair | null): Promise<{ pair: PostPair; galleryWarnings: GalleryWarning[] }> {
   const galleryWarnings: GalleryWarning[] = [];
   // The locale is passed in rather than read off `l`: a partial draft payload
   // can omit `locale` at runtime despite the TS type, and the error message
@@ -592,17 +703,15 @@ async function draftWithDefaults(pair: PostPair, language: LanguageConfig, exist
     galleryWarnings.push(...n.galleryWarnings.map((warning) => ({ ...warning, locale })));
     return { ...filled, bodyMarkdown: n.bodyMarkdown, images: n.images };
   };
-  const s = pair.shared;
+  // `confirmedDetails` is request-only: never stored, returned or revisioned.
+  const { confirmedDetails: _confirmed, ...s } = pair.shared;
   const normalized: PostPair = {
     translationKey: pair.translationKey,
     status: pair.status,
     shared: {
       ...s,
       ...(s.stops !== undefined ? { stops: normalizeStopRoutingFields(s.stops) as RouteStop[] } : {}),
-      date: s.date || new Date().toISOString().slice(0, 10),
-      countryCode: s.countryCode || PLACEHOLDER_COUNTRY_CODE,
-      region: s.region || PLACEHOLDER_REGION,
-      coordinates: s.coordinates ?? { lat: 0, lng: 0 },
+      ...expeditionDetails(pair.shared, existing?.shared),
       // Absent = not the cover. Normalized here, the one chokepoint both
       // stores and the WXR importer pass through, so every stored pair carries
       // a real boolean and `featured boolean NOT NULL` is never bound undefined.
@@ -756,7 +865,7 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
     async routingCountries() {
       const codes = new Set<string>();
       for (const p of byKey.values()) {
-        if ((p.shared.stops?.length ?? 0) >= 2 && p.shared.countryCode && p.shared.countryCode !== PLACEHOLDER_COUNTRY_CODE) codes.add(p.shared.countryCode.toUpperCase());
+        if ((p.shared.stops?.length ?? 0) >= 2 && p.shared.countryCode && !isPlaceholderCountryCode(p.shared.countryCode)) codes.add(p.shared.countryCode.toUpperCase());
       }
       return [...codes].sort();
     },
@@ -871,16 +980,17 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
         });
       });
     },
-    async upsertDraft(pair, baseUpdatedAt, options = {}) {
+    async upsertDraft(input, baseUpdatedAt, options = {}) {
       const receipt = options.receipt ? { ...options.receipt } : undefined;
-      const key = pair.translationKey || randomUUID();
+      const key = input.translationKey || randomUUID();
       return language.runExclusive((mode) => withPair(key, async () => {
         const existing = byKey.get(key);
         if (options.createOnly && existing) throw new PostError('post already exists', 'already_exists');
         assertDraftLanguage(mode, options.baseLanguageUpdatedAt);
-        validateDraft(pair, mode);
-        const normalized = await draftWithDefaults(pair, mode, existing);
-        pair = normalized.pair;
+        validateDraft(input, mode);
+        // `existing` is read inside this pair's mutation queue: the locked pair.
+        const normalized = await draftWithDefaults(input, mode, existing);
+        const pair = normalized.pair;
         if (!existing && baseUpdatedAt) throw new PostError('post not found', 'not_found');
         if (existing) assertNotStale(existing.updatedAt, baseUpdatedAt);
         for (const locale of ['de', 'en'] as Locale[]) {
@@ -1025,7 +1135,7 @@ import { POST_SNAPSHOT_SQL, REGIONS, type DbClient, type DbPool } from './db.js'
 interface PostRow extends PublicationRow {
   translation_key: string; locale: Locale; slug: string; title: string; date: string;
   country: string; country_code: string; region: string; excerpt: string;
-  hero_image: HeroImage; coordinates: { lat: number; lng: number };
+  hero_image: HeroImage; coordinates: StoredPoint;
   title_image: HeroImage | null;
   stops: PostShared['stops'] | null; route: string | null; key_facts: Record<string, string> | null;
   stop_route: unknown;
@@ -1204,11 +1314,20 @@ function localeParams(tk: string, status: string, shared: PostShared, p: PostLoc
     shared.featured ?? false, shared.commentsEnabled ?? true, p.titleImage ? JSON.stringify(p.titleImage) : null, p.omitted ?? false];
 }
 
-async function readPostPair(client: DbPool | DbClient, tk: string, language: LanguageConfig, lock = false): Promise<StoredPostPair | null> {
+async function readPostRows(client: DbPool | DbClient, tk: string, lock = false): Promise<PostRow[]> {
   const { rows } = await client.query<PostRow>(
     `SELECT *, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key=$1 ORDER BY locale${lock ? ' FOR UPDATE' : ''}`, [tk],
   );
-  return postPairFromRows(tk, rows, language);
+  return rows;
+}
+
+async function readPostPair(client: DbPool | DbClient, tk: string, language: LanguageConfig, lock = false): Promise<StoredPostPair | null> {
+  return postPairFromRows(tk, await readPostRows(client, tk, lock), language);
+}
+
+/** A physical row's own expedition details, not the primary row's projection. */
+function detailsRow(r: PostRow): StoredDetailsRow {
+  return { locale: r.locale, date: dateText(r.date), countryCode: r.country_code, region: r.region, coordinates: r.coordinates };
 }
 
 function postPairFromRows(tk: string, rows: PostRow[], language: LanguageConfig): StoredPostPair | null {
@@ -1233,7 +1352,7 @@ async function readPublishState(client: DbPool | DbClient, tk: string, language:
   );
   const pair = postPairFromRows(tk, rows, language);
   const row = rows[0];
-  return pair && row ? { pair, routeVersion: row.route_version, geometry: row.route_geometry ?? null, language } : null;
+  return pair && row ? { pair, routeVersion: row.route_version, geometry: row.route_geometry ?? null, language, detailRows: rows.map(detailsRow) } : null;
 }
 
 interface PgPostStoreOptions {
@@ -1388,7 +1507,7 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
     async getPublishState(tk) {
       return consistentRead(async (client, language) => {
         const state = await readPublishState(client, tk, language);
-        return state ? { pair: state.pair, routeVersion: state.routeVersion, language } : null;
+        return state ? { pair: state.pair, routeVersion: state.routeVersion, language, detailRows: state.detailRows } : null;
       });
     },
     async getPublishedTrack(tk) {
@@ -1481,9 +1600,9 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
         ...(r.title_image ? { titleImage: r.title_image } : {}),
       }));
     },
-    async upsertDraft(pair, baseUpdatedAt, options = {}) {
+    async upsertDraft(input, baseUpdatedAt, options = {}) {
       const receipt = options.receipt ? { ...options.receipt } : undefined;
-      const tk = pair.translationKey || randomUUID();
+      const tk = input.translationKey || randomUUID();
       writable();
       const client = await pool.connect();
       try {
@@ -1495,12 +1614,12 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
           if (present.rows.length) throw new PostError('post already exists', 'already_exists');
         }
         assertDraftLanguage(language, options.baseLanguageUpdatedAt);
-        validateDraft(pair, language);
+        validateDraft(input, language);
         const existing = await readPostPair(client, tk, language, true);
         await lockContentNamespaces(client);
         // Inside the pair lock: a disabled locale keeps the row read here.
-        const normalized = await draftWithDefaults(pair, language, existing);
-        pair = normalized.pair;
+        const normalized = await draftWithDefaults(input, language, existing);
+        const pair = normalized.pair;
         if (!existing && baseUpdatedAt) throw new PostError('post not found', 'not_found');
         if (existing) assertNotStale(existing.updatedAt, baseUpdatedAt);
         const status = existing?.status ?? 'draft';
@@ -1574,13 +1693,15 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
         await client.query('BEGIN');
         const language = await readLanguage(client, true);
         await lockPostPair(client, tk);
-        const pair = await readPostPair(client, tk, language, true);
+        const rows = await readPostRows(client, tk, true);
+        const pair = postPairFromRows(tk, rows, language);
         if (!pair) throw new PostError('post not found', 'not_found');
         const route = await client.query<{ version: string }>(
           'SELECT version FROM post_routes WHERE translation_key=$1 FOR UPDATE', [tk],
         );
         assertPublishTokens({ pair, routeVersion: route.rows[0]?.version ?? null, language }, tokens);
-        validateForPublish(pair, language);
+        // #705: every requested physical row, re-read under the pair lock.
+        validateForPublish(pair, language, rows.map(detailsRow));
         await validate?.(pair, language, client);
         const updatedAt = await touchPostPair(client, tk);
         const stored = await client.query<{ stop_route: unknown }>(

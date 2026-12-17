@@ -36,6 +36,8 @@ describe('routingCountries', () => {
     await save('d', 'DK', stops.slice(0, 1));
     await save('e', 'NL');
     await save('f', 'XX', stops);
+    // #705: the placeholder in any letter case, as the pg store compares it.
+    await save('g', 'xx', stops);
     expect(await store.routingCountries()).toEqual(['CR', 'MX']);
   });
 });
@@ -1115,7 +1117,8 @@ describe('upsertDraft fills NOT-NULL defaults on a partial draft', () => {
       en: { locale: 'en', slug: 'partial-en', title: 'Y', excerpt: '', bodyMarkdown: '', images: {} },
     } as unknown as PostPair;
     const saved = await store.upsertDraft(partial);
-    expect(saved.shared.coordinates).toEqual({ lat: 0, lng: 0 });
+    // #705: the placeholder code and the omitted point are recorded as outstanding.
+    expect(saved.shared.coordinates).toEqual({ lat: 0, lng: 0, generated: { v: 1, details: ['countryCode', 'coordinates'] } });
     expect(saved.de.heroImage).toEqual({ src: '', width: 0, height: 0, alt: '' });
     expect(saved.en.heroImage).toEqual({ src: '', width: 0, height: 0, alt: '' });
     // country is a required PostLocale column (NOT NULL) — a partial payload

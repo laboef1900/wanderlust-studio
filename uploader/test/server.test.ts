@@ -5568,6 +5568,8 @@ describe('posts editor', () => {
     expect(res.statusCode).toBe(200);
     const got = (await b.app.inject({ method: 'GET', url: `/posts/${res.json().translationKey}`, cookies: cookie })).json();
     expect(got.shared).toMatchObject({ countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } });
+    // #705: every generated detail is recorded as outstanding, so a reopened form shows it blank.
+    expect(got.shared.coordinates.generated).toEqual({ v: 1, details: ['date', 'countryCode', 'region', 'coordinates'] });
     expect(got.shared.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(got.en).toMatchObject({ locale: 'en', slug: '', title: '', excerpt: '', bodyMarkdown: '', images: {} });
   });
@@ -7750,5 +7752,298 @@ describe('absent photo text over HTTP on the memory store (#726)', () => {
     await ensureSchema(pool);
     const b = build({ posts: pgPostStore(pool) });
     return { b, close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
+  });
+});
+
+// #705: a generated expedition detail stays outstanding until the author
+// affirms a value. One contract, two stores; states only Postgres can hold
+// (pre-change rows, a stray `generated` key, unequal locale rows) run on pg.
+const DETAIL_IMG = 'https://img.simonswanderlust.com';
+const DETAILS = ['date', 'countryCode', 'region', 'coordinates'];
+const DETAIL_COMPLETE = { date: '2024-10-03', countryCode: 'JP', region: 'asia', coordinates: { lat: 35.68, lng: 139.69 } };
+type DetailSql = (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+interface DetailHarness { b: Built; builds: () => number; sql?: DetailSql; close: () => Promise<void> }
+
+function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
+  const text = (locale: 'de' | 'en', slug: string) => ({
+    locale, slug: `${locale}-${slug}`, title: locale === 'de' ? 'Titel' : 'Title', excerpt: 'Kurz', country: 'Japan',
+    heroImage: { src: `${DETAIL_IMG}/trips/x/hero`, width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {},
+  });
+  const story = (slug: string, shared: Record<string, unknown> = {}) => ({ translationKey: '', status: 'draft', shared, de: text('de', slug), en: text('en', slug) });
+  const confirmedComplete = { ...DETAIL_COMPLETE, confirmedDetails: DETAILS };
+  const send = (h: DetailHarness, cookie: { sid: string }, body: unknown, tk?: string) => injectAuthoring(h.b.app, {
+    method: tk ? 'PUT' : 'POST', url: tk ? `/posts/${tk}` : '/posts', headers: { 'content-type': 'application/json' }, cookies: cookie, payload: body as Record<string, unknown>,
+  });
+  const create = async (h: DetailHarness, cookie: { sid: string }, body: unknown) => {
+    const res = await send(h, cookie, body);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<PostPair>();
+  };
+  const update = async (h: DetailHarness, cookie: { sid: string }, tk: string, body: Record<string, unknown>) => {
+    const res = await send(h, cookie, { ...body, updatedAt: (await h.b.posts.get(tk))!.updatedAt.toISOString() }, tk);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<PostPair>();
+  };
+  const publish = async (h: DetailHarness, cookie: { sid: string }, tk: string) =>
+    h.b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie, payload: await publishBody(h.b.posts, tk) });
+  const bulkPublish = async (h: DetailHarness, cookie: { sid: string }, keys: string[]) =>
+    h.b.app.inject({ method: 'POST', url: '/posts/bulk', cookies: cookie, payload: { action: 'publish', keys, baseLanguageUpdatedAt: (await h.b.posts.language.get()).updatedAt.toISOString() } });
+  const observed = async (h: DetailHarness, tk: string) => ({ pair: await h.b.posts.get(tk), revisions: await h.b.posts.listRevisions(tk), builds: h.builds() });
+  const marker = (pair: { shared: { coordinates: unknown } } | null) => (pair?.shared.coordinates as { generated?: unknown } | undefined)?.generated;
+  const livePoint = async (h: DetailHarness, tk: string) => (await h.b.posts.mediaImpactCorpus()).find((s) => s.translationKey === tk)!.rows
+    .map((row) => (row.published as unknown as { coordinates?: unknown } | null)?.coordinates);
+  const run = (name: string, body: (h: DetailHarness, cookie: { sid: string }) => Promise<void>, pgOnly = false) =>
+    it(name, async (context) => {
+      const h = await open();
+      try {
+        if (pgOnly && !h.sql) { context.skip(); return; }
+        await body(h, (await authed(h.b)).cookie);
+      } finally { await h.close(); }
+    });
+
+  run('stores all four details outstanding for a title-only single-locale draft', async (h, cookie) => {
+    const saved = await create(h, cookie, { translationKey: '', status: 'draft', shared: {}, de: { locale: 'de', title: 'Nur ein Titel' }, en: { locale: 'en' } });
+    expect(saved.shared).toMatchObject({ countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0, generated: { v: 1, details: DETAILS } } });
+    expect(saved.shared.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(saved.shared).not.toHaveProperty('confirmedDetails');
+    expect(marker(await h.b.posts.get(saved.translationKey))).toEqual({ v: 1, details: DETAILS });
+  });
+
+  run('refuses direct and bulk publish of complete text with outstanding details, mutating nothing (409 precedence kept)', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('gate'))).translationKey;
+    const before = await observed(h, tk);
+    const fresh = await publish(h, cookie, tk);
+    expect(fresh.statusCode).toBe(400);
+    expect(fresh.json().error).toBe('date required: choose the story\'s date');
+    const stale = await h.b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie,
+      payload: { ...await publishBody(h.b.posts, tk), baseUpdatedAt: new Date(before.pair!.updatedAt.getTime() - 1000).toISOString() } });
+    expect(stale.statusCode).toBe(409);
+    const allRefused = (await bulkPublish(h, cookie, [tk])).json();
+    expect(allRefused).toMatchObject({ succeeded: 0, failed: 1, results: [{ key: tk, ok: false, error: 'date required: choose the story\'s date' }] });
+    expect(allRefused.build).toBeUndefined();
+    // The store's own publish refuses under its lock, before any write.
+    await expect(h.b.posts.publish(tk, await publishTokens(h.b.posts, tk))).rejects.toThrow('date required: choose the story\'s date');
+    expect(await observed(h, tk)).toEqual(before);
+    const ready = (await create(h, cookie, story('ready', confirmedComplete))).translationKey;
+    const mixed = (await bulkPublish(h, cookie, [tk, ready])).json();
+    expect(mixed).toMatchObject({ succeeded: 1, failed: 1, build: { ok: true } });
+    expect(mixed.results.map((r: { key: string; ok: boolean }) => [r.key, r.ok])).toEqual([[tk, false], [ready, true]]);
+    expect(h.builds()).toBe(before.builds + 1);
+    expect({ ...await observed(h, tk), builds: before.builds }).toEqual(before);
+  });
+
+  run('publishes confirmed details at the same URL with a provenance-free snapshot', async (h, cookie) => {
+    const created = await create(h, cookie, story('same-url'));
+    const tk = created.translationKey;
+    expect((await publish(h, cookie, tk)).statusCode).toBe(400);
+    const done = await update(h, cookie, tk, { ...story('same-url', confirmedComplete) });
+    expect(done.shared.coordinates).toEqual(DETAIL_COMPLETE.coordinates);
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const live = (await h.b.posts.list()).find((p) => p.translationKey === tk)!;
+    expect(live.publishedLocales.de?.slug).toBe(created.de.slug);
+    expect(live.publishedLocales.en?.slug).toBe(created.en.slug);
+    expect(await livePoint(h, tk)).toEqual([DETAIL_COMPLETE.coordinates, DETAIL_COMPLETE.coordinates]);
+  });
+
+  run('refuses JP with a real point but no region, for the region', async (h, cookie) => {
+    const { region: _region, ...noRegion } = DETAIL_COMPLETE;
+    const tk = (await create(h, cookie, story('no-region', noRegion))).translationKey;
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: ['region'] });
+    const res = await publish(h, cookie, tk);
+    expect([res.statusCode, res.json().error]).toEqual([400, 'region required: choose the story\'s region']);
+  });
+
+  run('refuses a reopened title-only draft whose country was committed but region left blank', async (h, cookie) => {
+    const tk = (await create(h, cookie, { ...story('reopened'), de: { locale: 'de', title: 'Titel' }, en: { locale: 'en' } })).translationKey;
+    await update(h, cookie, tk, story('reopened', { date: '2024-05-01', countryCode: 'JP', coordinates: { lat: 36.2, lng: 138.25 }, confirmedDetails: ['date', 'countryCode', 'coordinates'] }));
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: ['region'] });
+    expect((await publish(h, cookie, tk)).json().error).toBe('region required: choose the story\'s region');
+  });
+
+  run('keeps equal resubmissions outstanding and publishes deliberate Europe, today and 0/0 once confirmed', async (h, cookie) => {
+    const created = await create(h, cookie, story('defaults'));
+    const tk = created.translationKey;
+    const today = created.shared.date;
+    const defaults = { date: today, countryCode: 'GR', region: 'europe', coordinates: { lat: 0, lng: 0 } };
+    await update(h, cookie, tk, story('defaults', defaults));
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: ['date', 'region', 'coordinates'] });
+    expect((await publish(h, cookie, tk)).statusCode).toBe(400);
+    const confirmed = await update(h, cookie, tk, story('defaults', { ...defaults, confirmedDetails: DETAILS }));
+    expect(confirmed.shared).toMatchObject({ date: today, region: 'europe', coordinates: { lat: 0, lng: 0 } });
+    expect(confirmed.shared.coordinates).not.toHaveProperty('generated');
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    expect(await livePoint(h, tk)).toEqual([{ lat: 0, lng: 0 }, { lat: 0, lng: 0 }]);
+  });
+
+  run('treats a stale-tab echo as unchanged, an edit under the echoed marker as authored, and repeats idempotently', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('echo'))).translationKey;
+    const echo = async () => {
+      const got = (await h.b.app.inject({ url: `/posts/${tk}`, cookies: cookie })).json<PostPair & { publication: unknown; updatedAt: string }>();
+      const { publication: _p, ...body } = got;
+      return body;
+    };
+    const first = await echo();
+    await update(h, cookie, tk, first);
+    await update(h, cookie, tk, await echo());
+    const again = await h.b.posts.get(tk);
+    expect(again!.shared).toEqual(first.shared);
+    expect(marker(again)).toEqual({ v: 1, details: DETAILS });
+    const stale = await echo();
+    const edited = await update(h, cookie, tk, { ...stale, shared: { ...stale.shared, region: 'oceania', date: '2023-03-03' } });
+    expect(edited.shared).toMatchObject({ region: 'oceania', date: '2023-03-03', coordinates: { generated: { v: 1, details: ['countryCode', 'coordinates'] } } });
+    // Numeric equality only: key order, `+0` and other keys do not make an edit.
+    const point = await update(h, cookie, tk, { ...stale, shared: { ...edited.shared, coordinates: { zoom: 4, lng: 0.0, lat: 0 } } });
+    expect(point.shared.coordinates).toEqual({ zoom: 4, lat: 0, lng: 0, generated: { v: 1, details: ['countryCode', 'coordinates'] } });
+    for (const [lat, lng] of [[0, 6.5], [6.5, 0]] as const) {
+      const moved = await update(h, cookie, tk, { ...stale, shared: { ...edited.shared, countryCode: 'NZ', coordinates: { lat, lng } } });
+      expect(moved.shared.coordinates).toEqual({ lat, lng });
+    }
+  });
+
+  run('a confirmation outranks the echoed marker on update; a create copies the declared details outstanding', async (h, cookie) => {
+    const copy = await create(h, cookie, story('copy', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, generated: { v: 1, details: ['date', 'region'] } } }));
+    expect(copy.shared).toMatchObject({ date: DETAIL_COMPLETE.date, region: 'asia', coordinates: { ...DETAIL_COMPLETE.coordinates, generated: { v: 1, details: ['date', 'region'] } } });
+    const kept = await update(h, cookie, copy.translationKey, story('copy', { ...DETAIL_COMPLETE, date: undefined }));
+    expect(kept.shared.date).toBe(DETAIL_COMPLETE.date);
+    expect(marker(kept)).toEqual({ v: 1, details: ['date', 'region'] });
+    const authored = await update(h, cookie, copy.translationKey, story('copy', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, generated: { v: 1, details: DETAILS } }, confirmedDetails: ['date', 'region'] }));
+    expect(authored.shared.coordinates).toEqual(DETAIL_COMPLETE.coordinates);
+    const mixed = await create(h, cookie, story('mixed-case', { ...DETAIL_COMPLETE, countryCode: 'xX', confirmedDetails: ['date', 'region', 'coordinates'] }));
+    expect(mixed.shared).toMatchObject({ countryCode: 'XX', coordinates: { generated: { v: 1, details: ['countryCode'] } } });
+    const blank = await update(h, cookie, copy.translationKey, story('copy', { ...DETAIL_COMPLETE, countryCode: '' }));
+    expect(blank.shared).toMatchObject({ countryCode: 'XX', coordinates: { generated: { v: 1, details: ['countryCode'] } } });
+  });
+
+  const RESERVED: [string, Record<string, unknown>, RegExp][] = [
+    ['a non-array confirmation', { ...DETAIL_COMPLETE, confirmedDetails: 'date' }, /^shared\.confirmedDetails must be an array/],
+    ['an unknown detail', { ...DETAIL_COMPLETE, confirmedDetails: ['place'] }, /^shared\.confirmedDetails must be an array/],
+    ['a repeated detail', { ...DETAIL_COMPLETE, confirmedDetails: ['date', 'date'] }, /^shared\.confirmedDetails must be an array/],
+    ['a confirmed omitted value', { countryCode: 'JP', confirmedDetails: ['date'] }, /^shared\.confirmedDetails names date, which has no value/],
+    ['a confirmed blank value', { ...DETAIL_COMPLETE, region: '', confirmedDetails: ['region'] }, /names region/],
+    ['a confirmed XX', { ...DETAIL_COMPLETE, countryCode: 'xx', confirmedDetails: ['countryCode'] }, /names countryCode/],
+    ['a confirmed missing point', { countryCode: 'JP', confirmedDetails: ['coordinates'] }, /names coordinates/],
+    ['a create that confirms what its marker declares', { ...DETAIL_COMPLETE, coordinates: { lat: 1, lng: 2, generated: { v: 1, details: ['region'] } }, confirmedDetails: ['region'] }, /names region, which shared\.coordinates\.generated declares unaffirmed/],
+    ['a null marker', { coordinates: { lat: 1, lng: 2, generated: null } }, /^shared\.coordinates\.generated must be exactly/],
+    ['another marker version', { coordinates: { lat: 1, lng: 2, generated: { v: 2, details: [] } } }, /generated must be exactly/],
+    ['an unknown marked detail', { coordinates: { lat: 1, lng: 2, generated: { v: 1, details: ['place'] } } }, /generated must be exactly/],
+    ['an extra marker key', { coordinates: { lat: 1, lng: 2, generated: { v: 1, details: [], by: 'me' } } }, /generated must be exactly/],
+  ];
+  for (const [name, shared, message] of RESERVED) {
+    run(`refuses ${name} with a 400 and writes nothing`, async (h, cookie) => {
+      const res = await send(h, cookie, story('reserved', shared));
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(message);
+      expect(await h.b.posts.list()).toEqual([]);
+      if (name.startsWith('a create')) return;
+      const tk = (await create(h, cookie, story('reserved'))).translationKey;
+      const before = await observed(h, tk);
+      const refused = await send(h, cookie, { ...story('reserved', shared), updatedAt: before.pair!.updatedAt.toISOString() }, tk);
+      expect(refused.statusCode).toBe(400);
+      expect(await observed(h, tk)).toEqual(before);
+    });
+  }
+
+  run('keeps confirmedDetails out of stored pairs, responses and revisions, and carries the marker through a revision', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('revision'))).translationKey;
+    const saved = await update(h, cookie, tk, story('revision', confirmedComplete));
+    expect(saved.shared).not.toHaveProperty('confirmedDetails');
+    expect((await h.b.posts.get(tk))!.shared).not.toHaveProperty('confirmedDetails');
+    const [latest] = await h.b.posts.listRevisions(tk);
+    const revision = (await h.b.app.inject({ url: `/posts/${tk}/revisions/${latest!.id}`, cookies: cookie })).json();
+    expect(revision.snapshot.shared.coordinates).toEqual({ lat: 0, lng: 0, generated: { v: 1, details: DETAILS } });
+    for (const rev of await h.b.posts.listRevisions(tk)) {
+      expect((await h.b.posts.getRevision(tk, rev.id))!.snapshot.shared).not.toHaveProperty('confirmedDetails');
+    }
+  });
+
+  run('reads a pre-change XX row by the legacy rule and corrects it with a code-only save', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('legacy', { date: '2019-06-01', countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } }))).translationKey;
+    await h.sql!(`UPDATE posts SET coordinates = coordinates - 'generated' WHERE translation_key=$1`, [tk]);
+    expect((await publish(h, cookie, tk)).json().error).toBe('country code required: replace the placeholder XX');
+    const corrected = await update(h, cookie, tk, story('legacy', { date: '2019-06-01', countryCode: 'PT', region: 'europe', coordinates: { lat: 0, lng: 0 }, confirmedDetails: ['countryCode'] }));
+    expect(corrected.shared).toMatchObject({ date: '2019-06-01', countryCode: 'PT', coordinates: { generated: { v: 1, details: ['region', 'coordinates'] } } });
+    expect((await publish(h, cookie, tk)).json().error).toBe('region required: choose the story\'s region');
+  }, true);
+
+  run('blocks publication for a stored stray generated key until an ordinary save rewrites it, keeping authored values', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('stray', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7 } }))).translationKey;
+    for (const stray of ['null', '{}', '{"v":1,"details":[]}', '"yes"']) {
+      await h.sql!(`UPDATE posts SET coordinates = coordinates || jsonb_build_object('generated', $2::jsonb) WHERE translation_key=$1`, [tk, stray]);
+      const before = await observed(h, tk);
+      const direct = await publish(h, cookie, tk);
+      expect([direct.statusCode, direct.json().error]).toEqual([400, 'expedition details need review: check them and save the draft again']);
+      expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1 });
+      expect(await observed(h, tk)).toEqual(before);
+    }
+    const resaved = await update(h, cookie, tk, story('stray', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7 }, confirmedDetails: DETAILS }));
+    expect(resaved.shared.coordinates).toEqual({ ...DETAIL_COMPLETE.coordinates, zoom: 7 });
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+  }, true);
+
+  for (const [what, change, message] of [
+    ['only XX', `country_code = 'XX'`, 'country code required: replace the placeholder XX'],
+    ['only a stray key', `coordinates = coordinates || '{"generated": null}'`, 'expedition details need review: check them and save the draft again'],
+  ] as const) {
+    run(`refuses the whole key when the requested secondary row alone carries ${what}`, async (h, cookie) => {
+      const tk = (await create(h, cookie, story('rows', confirmedComplete))).translationKey;
+      await h.sql!(`UPDATE posts SET ${change} WHERE translation_key=$1 AND locale='en'`, [tk]);
+      const snapshots = async () => (await h.sql!(`SELECT locale, status, published_snapshot, updated_at FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows;
+      const before = { rows: await snapshots(), tokens: await publishBody(h.b.posts, tk), builds: h.builds() };
+      const direct = await publish(h, cookie, tk);
+      expect([direct.statusCode, direct.json().error]).toEqual([400, message]);
+      expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1, results: [{ error: message }] });
+      await expect(h.b.posts.publish(tk, await publishTokens(h.b.posts, tk))).rejects.toThrow(message);
+      expect({ rows: await snapshots(), tokens: await publishBody(h.b.posts, tk), builds: h.builds() }).toEqual(before);
+    }, true);
+  }
+
+  run('leaves a live pre-change XX story live and refuses its republish until corrected', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('live', confirmedComplete))).translationKey;
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    await h.sql!(`UPDATE posts SET country_code='XX', published_snapshot = jsonb_set(published_snapshot, '{country_code}', '"XX"') WHERE translation_key=$1`, [tk]);
+    const live = async () => (await h.sql!(`SELECT status, published_snapshot FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows;
+    const before = await live();
+    expect((await publish(h, cookie, tk)).json().error).toBe('country code required: replace the placeholder XX');
+    expect(await live()).toEqual(before);
+    expect(before.map((row) => row.status)).toEqual(['published', 'published']);
+    await update(h, cookie, tk, story('live', { ...DETAIL_COMPLETE, confirmedDetails: ['countryCode'] }));
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+  }, true);
+
+  run('lists a published pair with incomplete working edits in the rollback inventory', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('inventory', confirmedComplete))).translationKey;
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const { region: _region, ...noRegion } = DETAIL_COMPLETE;
+    await update(h, cookie, tk, story('inventory', { ...noRegion, confirmedDetails: ['date', 'countryCode', 'coordinates'] }));
+    const inventory = await h.sql!(`SELECT translation_key, locale, slug, status, updated_at FROM posts WHERE upper(country_code) = 'XX' OR coordinates ? 'generated'`);
+    expect(inventory.rows.filter((row) => row.translation_key === tk).map((row) => [row.locale, row.status])).toEqual([['de', 'published'], ['en', 'published']]);
+  }, true);
+}
+
+describe('expedition details over HTTP on the memory store (#705)', () => {
+  expeditionDetailsContract(async () => {
+    const s = stubBuilder();
+    const b = build({ builder: s.builder });
+    return { b, builds: () => s.calls.length, close: () => b.app.close() };
+  });
+});
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('expedition details over HTTP on the pg store (#705)', () => {
+  expeditionDetailsContract(async () => {
+    const url = process.env.TEST_DATABASE_URL!;
+    const schema = `exp_${randomUUID().replaceAll('-', '')}`;
+    const owner = new pg.Pool({ connectionString: url });
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const connection = new URL(url);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: connection.href });
+    await ensureSchema(pool);
+    const s = stubBuilder();
+    const b = build({ posts: pgPostStore(pool), builder: s.builder });
+    return {
+      b, builds: () => s.calls.length,
+      sql: (text, values) => pool.query(text, values),
+      close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); },
+    };
   });
 });
