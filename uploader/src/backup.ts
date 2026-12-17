@@ -679,56 +679,75 @@ function manifestFactsOf(dump: Dump): RetainedManifestFacts {
 
 /**
  * In-memory, never persisted: retained dump name → file identity plus validated
- * minimal facts, or the remembered decode failure for that identity. Restore and
- * the CLI never consult it; they keep the authoritative `readDump`.
+ * minimal facts, or the remembered byte-determined decode failure for that
+ * identity. Restore and the CLI never consult it; they keep the authoritative `readDump`.
  */
 export interface RetainedManifestIndex {
+  /** The backup directory this index describes; consumers refuse any other. */
+  readonly dir: string;
+  /** Number of remembered dumps. */
+  readonly size: number;
   /** Facts of retained dump `name`; throws BackupError when it cannot be trusted. */
   facts(name: string): RetainedManifestFacts;
   /** Drop the entries of dumps that are no longer retained. */
   retain(names: readonly string[]): void;
 }
 
-type ManifestEntry = { identity: string; settled: boolean } & ({ facts: RetainedManifestFacts } | { untrusted: string });
+type ManifestEntry = { identity: string } & ({ facts: RetainedManifestFacts } | { untrusted: string });
+
+/** The path is not a regular, single-link, non-symlink file. */
+class NotPlainDumpFileError extends BackupError {
+  constructor() { super('Cannot read backup dump.'); }
+}
+/** The bytes themselves fail decoding: a damaged stream, invalid JSON or a rejected dump. */
+class UntrustedDumpError extends BackupError {}
 
 const isRetainedDumpFile = (stat: BigIntStats): boolean => stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n;
 const fileIdentity = (stat: BigIntStats): string => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-/** Timestamps may be too coarse to show a same-size rewrite in place; reuse only
- * reads observed at least this long after the file's last change. */
+/** Timestamps may be too coarse to show a same-size rewrite in place; remember
+ * only reads observed at least this long after the file's last change. */
 const SETTLED_AFTER_CHANGE_NS = 2_000_000_000n;
 
 /**
  * A hit needs a path `lstat` of a regular single-link file with exactly the
- * identity taken by `fstat` before its bytes were read, and a read observed at
- * least two seconds after that change time. Anything else is read and fully
- * validated again; an I/O failure is never remembered, a decode failure is.
+ * identity taken by `fstat` before its bytes were read. Only reads observed at
+ * least two seconds after that change time are remembered; anything else is read
+ * and fully validated again. I/O and transient failures are never remembered.
  */
 export function createRetainedManifestIndex(dir: string, now: () => number = Date.now): RetainedManifestIndex {
   const entries = new Map<string, ManifestEntry>();
   return {
+    dir,
+    get size() { return entries.size; },
     facts(name) {
       const path = join(dir, name);
+      let stat: BigIntStats;
+      try { stat = lstatSync(path, { bigint: true }); } catch {
+        entries.delete(name);
+        throw new BackupError('Cannot read backup dump.');
+      }
+      if (!isRetainedDumpFile(stat)) { entries.delete(name); throw new NotPlainDumpFileError(); }
       const cached = entries.get(name);
-      if (cached?.settled) {
-        let stat: BigIntStats | undefined;
-        try { stat = lstatSync(path, { bigint: true }); } catch { stat = undefined; }
-        if (stat && isRetainedDumpFile(stat) && fileIdentity(stat) === cached.identity) {
-          if ('facts' in cached) return cached.facts;
-          throw new BackupError(cached.untrusted);
-        }
+      if (cached?.identity === fileIdentity(stat)) {
+        if ('facts' in cached) return cached.facts;
+        throw new UntrustedDumpError(cached.untrusted);
       }
       entries.delete(name);
       const file = readDumpFile(path, now);
       const identity = fileIdentity(file.stat);
       const settled = BigInt(Math.floor(file.observedAtMs)) * 1_000_000n - file.stat.ctimeNs >= SETTLED_AFTER_CHANGE_NS;
       let dump: Dump;
-      try { dump = decodeDump(file.bytes); } catch (error) {
-        const untrusted = error instanceof BackupError || error instanceof RouteBackupError ? error.message : 'Cannot read backup dump.';
-        entries.set(name, { identity, settled, untrusted });
-        throw error instanceof BackupError ? error : new BackupError(untrusted);
+      try {
+        const parsed = parseDump(file.bytes);
+        try { dump = validateDump(parsed); } catch (error) {
+          throw error instanceof BackupError || error instanceof RouteBackupError ? new UntrustedDumpError(error.message) : error;
+        }
+      } catch (error) {
+        if (error instanceof UntrustedDumpError && settled) entries.set(name, { identity, untrusted: error.message });
+        throw error instanceof BackupError ? error : new BackupError('Cannot read backup dump.');
       }
       const facts = manifestFactsOf(dump);
-      entries.set(name, { identity, settled, facts });
+      if (settled) entries.set(name, { identity, facts });
       return facts;
     },
     retain(names) {
@@ -738,12 +757,18 @@ export function createRetainedManifestIndex(dir: string, now: () => number = Dat
   };
 }
 
+/** Runs before anything is read or deleted: another directory's facts must never decide cleanup. */
+function assertIndexFor(dir: string, index: RetainedManifestIndex | undefined): void {
+  if (index && resolve(index.dir) !== resolve(dir)) throw new BackupError('Retained manifest index belongs to another backup directory.');
+}
+
 /** Without an index every call reads and validates the dump, as restore does. */
 function retainedManifestFacts(dir: string, name: string, index?: RetainedManifestIndex): RetainedManifestFacts {
   return index ? index.facts(name) : manifestFactsOf(readDump(join(dir, name)));
 }
 
 export function listRouteArchives(dir: string, index?: RetainedManifestIndex): BackupFileInfo[] {
+  assertIndexFor(dir, index);
   const backups = listBackups(dir);
   index?.retain(backups.map((file) => file.name));
   const referenced = new Set<string>();
@@ -762,6 +787,7 @@ export function listRouteArchives(dir: string, index?: RetainedManifestIndex): B
 /** Only the dump is a completion marker. Preserve all archives if even one
  * retained manifest cannot be trusted; never sweep during a live backup. */
 export function sweepOrphanRouteArchives(dir: string, nowMs = Date.now(), index?: RetainedManifestIndex): string[] {
+  assertIndexFor(dir, index);
   let names: string[];
   try { names = readdirSync(dir); } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
@@ -792,6 +818,7 @@ export function sweepOrphanRouteArchives(dir: string, nowMs = Date.now(), index?
 export function createRouteManifestPinReader(
   dir: string, index: RetainedManifestIndex = createRetainedManifestIndex(dir),
 ): () => Promise<ReadonlySet<string>> {
+  assertIndexFor(dir, index);
   return async () => {
     let names: string[];
     try { names = readdirSync(dir).filter((name) => BACKUP_FILE_RE.test(name)); }
@@ -802,14 +829,18 @@ export function createRouteManifestPinReader(
     index.retain(names);
     const pins = new Set<string>();
     for (const name of names) {
-      if (!isRetainedDumpFile(lstatSync(join(dir, name), { bigint: true }))) throw new BackupError('Invalid private route backup manifest.');
-      for (const sourceId of index.facts(name).pins) pins.add(sourceId);
+      let facts: RetainedManifestFacts;
+      try { facts = index.facts(name); } catch (error) {
+        throw error instanceof NotPlainDumpFileError ? new BackupError('Invalid private route backup manifest.') : error;
+      }
+      for (const sourceId of facts.pins) pins.add(sourceId);
     }
     return pins;
   };
 }
 
 export function pruneBackups(dir: string, keep: number, index?: RetainedManifestIndex): string[] {
+  assertIndexFor(dir, index);
   const backups = listBackups(dir);
   index?.retain(backups.map((file) => file.name));
   const kept = backups.slice(0, keep).map((f) => f.name);
@@ -920,6 +951,7 @@ export function createDbBackup(
     manifests?: RetainedManifestIndex;
   },
 ): DbBackup {
+  assertIndexFor(opts.dir, opts.manifests);
   let running = false;
   let stopped = false;
   let settled = Promise.resolve();
@@ -1293,13 +1325,22 @@ function readDumpFile(filePath: string, now: () => number = Date.now): DumpFile 
 
 /** Decode stage: gunzip, parse and validate bytes read by `readDumpFile`. */
 function decodeDump(bytes: Buffer): Dump {
-  let dump: Dump;
+  return validateDump(parseDump(bytes));
+}
+
+/** A damaged stream or invalid JSON is a property of the bytes; any other failure may be transient. */
+function parseDump(bytes: Buffer): Dump {
   try {
-    dump = JSON.parse(gunzipSync(bytes).toString('utf8')) as Dump;
-  } catch {
+    return JSON.parse(gunzipSync(bytes).toString('utf8')) as Dump;
+  } catch (error) {
     // JSON errors may quote secret-bearing file contents.
-    throw new BackupError('Cannot read backup dump.');
+    const damaged = error instanceof SyntaxError
+      || (error instanceof Error && 'code' in error && (error.code === 'Z_DATA_ERROR' || error.code === 'Z_BUF_ERROR'));
+    throw damaged ? new UntrustedDumpError('Cannot read backup dump.') : new BackupError('Cannot read backup dump.');
   }
+}
+
+function validateDump(dump: Dump): Dump {
   if (!dump || !SUPPORTED_DUMP_VERSIONS.includes(dump.version)) {
     throw new BackupError(`unsupported dump version ${typeof dump?.version === 'number' ? dump.version : '(invalid)'}`);
   }
