@@ -1,6 +1,6 @@
 # Reduce repeated work in the CMS, site builds and backup listings (#734)
 
-Design D2.2 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
+Design D2.3 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
 
 Routine actions must stop processing a whole collection when one item, one batch or one reusable
 snapshot value is enough. Every child keeps its observable results: the same responses, ordering,
@@ -87,7 +87,9 @@ admin route, `POST /media/status` (#723).
   two calls is always observed.
 - One deliberate difference: a malformed row of another story used to fail the whole read, so every
   single-story answer became `unavailable`. A point read does not see that row. The requested
-  story's own answer is unchanged.
+  story's own answer is unchanged. While such a row exists, the Posts list and the summary (full
+  read) can therefore show `unavailable` where the story's own read shows its state; each answer
+  reflects its own read. A PostgreSQL test pins this.
 - Proof: `publication.test.ts` compares `one(key)` with `from(await read(), key)` for present,
   absent, invalid and failing facts under `none`, `unknown` and `known` releases, and asserts the
   full fact read is not used by `one()`; `publication.integration.test.ts` compares point and
@@ -110,6 +112,10 @@ admin route, `POST /media/status` (#723).
   `assertSafeKey`: a stored row with an unsafe key keeps reporting its real status and stops being
   polled once it fails. The marker means "no such photo here". It is not the stored status
   `missing` that media-sync sets on a row whose files are gone; that status is reported in `status`.
+- Accepted residual: a stored key longer than the length limit, or a batch of long non-ASCII keys
+  that exceeds the body limit, still fails its whole chunk (400 or 413) until that row leaves
+  `processing`. Only a restored or hand-edited row can have such a key. The encoder cannot address
+  it and marks it failed, which ends the window.
 - One store read backs it: `MediaStore.encodingStatus(keys)` in both stores. The handler must not
   call the usage corpus, the impact corpus, the publication projection, gallery-pending or the
   variant listing, and must not write.
@@ -201,19 +207,20 @@ admin route, `POST /media/status` (#723).
   recorded identity; this check runs on every call. Because the identity is taken before the bytes
   are read, a replacement during a read can only leave newer facts under an older identity, and the
   next call reads again. A hit never returns facts for content older than its identity.
-- Two-second rule: the entry records the clock reading taken at the `fstat`, before the bytes are
-  read. It is served as a hit only when that reading is at least two seconds after the file's
-  change time; otherwise the file is read again. This covers filesystems whose timestamps are too
-  coarse to show a same-size rewrite in place, however long decoding takes. Reads repeat only
-  inside that window, and a filesystem clock that runs ahead only causes more reads. The clock is
-  injectable so tests stay deterministic.
+- Two-second rule: the clock is read at the `fstat`, before the bytes are read, and a read is
+  stored only when that reading is at least two seconds after the file's change time. A hit is
+  then the identity check alone. This covers filesystems whose timestamps are too coarse to show a
+  same-size rewrite in place, however long decoding takes. Reads repeat only inside that window,
+  and a filesystem clock that runs ahead only causes more reads. The clock is injectable so tests
+  stay deterministic.
 - A new, replaced or touched file is read with the full validation, and a removed file's entry is
   dropped.
 - A dump whose bytes were read and then failed the decode stage in a way that depends only on those
-  bytes (a corrupt or truncated gzip stream, a JSON syntax error, a validation error) is remembered
-  as **untrusted** for that identity, so an unchanged damaged dump is not decoded on every request.
-  Any other decode failure, such as a failed allocation, and any failure in the I/O stage (open,
-  stat, type or link count, read) is never remembered and is retried on the next call.
+  bytes is remembered as **untrusted** for that identity, so an unchanged damaged dump is not
+  decoded on every request. That covers a corrupt or truncated gzip stream, a JSON syntax error
+  and any failure of the dump validator other than a `RangeError`. Any other decode failure, such
+  as a failed allocation, and any failure in the I/O stage (open, stat, type or link count, read)
+  is never remembered and is retried on the next call.
 - Consumers: `listRouteArchives` is tolerant (an untrusted or unreadable dump contributes no
   archive, valid sets stay listed); the pin reader, `sweepOrphanRouteArchives` and `pruneBackups`
   are strict (any untrusted or unreadable retained dump throws `BackupError` before anything is
@@ -230,7 +237,10 @@ admin route, `POST /media/status` (#723).
   rename or with a different size, a removed dump, an unreadable dump (retried every call) and a
   damaged dump (decoded once, never advertised, sweep and prune still throw and delete nothing);
   shared archives stay until their last referring dump is pruned; an empty directory decodes
-  nothing; the index holds no tables.
+  nothing; the index holds no tables. Further cases: undecodable bytes swapped in under a cached
+  entry at the same and at a different size, a cached dump that becomes a hard link or a symlink,
+  a transient failure that is retried, a validator failure of another error class, and an index
+  built for another directory. In each, strict consumers throw and nothing is deleted.
 - **Rollback:** revert the #728 merge. Nothing is persisted and no file format changes, so the
   previous build reads the same backup directory.
 
@@ -309,8 +319,13 @@ Claude Opus 5.5 (high) with eight file-scoped reviewers. Both found that a key c
 `POST /media/status` answer 500. D2.2 and the follow-up commits fix that and apply the other
 accepted findings: only byte-dependent decode failures are remembered, the index is bound to its
 directory and stores only settled reads, fail-closed and focus cases gained tests, over-pinned
-assertions were loosened, and the documentation was corrected. The review of those follow-up
-commits is recorded in PR #741.
+assertions were loosened, and the documentation was corrected.
+
+The Fable reviewer then re-reviewed `4a9a8af0..a6e1826e` and found no blocking defect, and the
+design reviewer **approved D2.2** at `a6e1826e`. D2.3 applies their accepted notes: a validator
+failure of any class except `RangeError` is remembered, the #713 difference has a PostgreSQL test
+and its effect on the list is stated, the over-long-key residual of #723 is named, and the browser
+journey no longer depends on timing margins. Later reviews are recorded in PR #741.
 
 ## Delivery and proof
 
