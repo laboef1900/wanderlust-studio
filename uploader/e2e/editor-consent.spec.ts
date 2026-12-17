@@ -712,6 +712,37 @@ interruption('a held translation cannot inherit a newer single-language draft to
   check('PUT /pages/contact');
 });
 
+interruption('a late Delete preview cannot take the keyboard from a newer Save', async ({ page, instance }) => {
+  const pages = await seedContact(instance, 'keyboard');
+  const check = await openEditor(instance, page, '/admin/about.html?key=contact');
+  const remove = page.locator('#deleteBtn'), save = page.locator('#saveBtn');
+  await expect(remove).toBeVisible();
+  await remove.press('Enter');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+
+  const path = instance.base + '/pages/contact';
+  const release = Promise.withResolvers<void>();
+  await page.route(path, async route => {
+    if (route.request().method() === 'PUT') await release.promise;
+    await route.continue();
+  });
+  try {
+    await whileHeld(page, path + '/deletion', () => remove.press('Enter'), async () => {
+      await title(page).fill('Keep this heading');
+      await Promise.all([page.waitForRequest(r => r.url() === path && r.method() === 'PUT'), save.press('Enter')]);
+    });
+    await expect(remove).toBeEnabled();
+    await expect(save).toBeDisabled();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('body')).toBeFocused();
+  } finally { release.resolve(); }
+  await expect(save).toBeFocused();
+  expect((await pages.get('contact')).de?.title).toBe('Keep this heading');
+  check('PUT /pages/contact');
+});
+
 interruption('a clean revision delivered during Delete does not turn into a new draft', async ({ page, instance }) => {
   await seedContact(instance, 'delete');
   const check = await openEditor(instance, page, '/admin/about.html?key=contact');
@@ -906,6 +937,32 @@ interruption('repeated receipt checks hand off to Visual placement without recla
   await expect(title(page)).toHaveValue('Changed heading');
   expect(await manuscript(page)).toBe(`Latest paragraphX![Coast](${src})`);
   expect([sends, reads]).toEqual([1, 3]);
+  check();
+});
+
+interruption('reselecting the same text during upload does not renew consent to replace it', async ({ page, instance }) => {
+  await seedContact(instance, 'selection');
+  const check = await openEditor(instance, page, '/admin/about.html?key=contact');
+  await expect(title(page)).toHaveValue('Latest selection');
+  await page.locator('#deMarkdownMode').click();
+  const button = await preparePhoto(page, 'coast.png', 'Coast');
+  const selected = () => source(page).evaluate(node =>
+    (node as HTMLElement & { CodeMirror: { getSelection(): string } }).CodeMirror.getSelection());
+  await source(page).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  expect(await selected()).toBe('Latest paragraph');
+  await whileHeld(page, instance.base + '/upload', () => button.press('Enter'), async () => {
+    await source(page).locator('textarea').press('ArrowRight');
+    expect(await selected()).toBe('');
+    await page.keyboard.press('ControlOrMeta+a');
+    expect(await selected()).toBe('Latest paragraph');
+  });
+  await expect(page.getByRole('button', { name: 'Insert uploaded photo' })).toBeVisible();
+  expect(await selected()).toBe('Latest paragraph');
+  await page.getByRole('button', { name: 'Dismiss', exact: true }).press('Enter');
+  await expect(button).toBeEnabled();
+  expect(await manuscript(page)).toBe('Latest paragraph');
+  expect(await records(page, 'page:contact')).toEqual([]);
   check();
 });
 

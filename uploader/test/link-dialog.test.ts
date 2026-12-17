@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { ui } from '../../site/src/i18n/ui.js';
@@ -39,6 +39,7 @@ function setup(fetcher?: (url: string, init: RequestInit) => Promise<Response>) 
     document: dom.document,
     location: { origin: 'https://admin.test' },
     URL,
+    AbortController, setTimeout, clearTimeout,
     console,
     RichTextEditor: {
       safeLink: (value: string) => {
@@ -257,6 +258,45 @@ describe('internal link dialog', () => {
     expect(cm.getValue()).toBe('𐐀 [x](/new/)');
     expect(other.history).toEqual([]);
     expect(h.requests).toEqual(['/internal-links/analyze', '/internal-links?locale=de']);
+  });
+
+  it.each(['headers', 'body'])('releases both locales after a stalled analysis (%s), not during the dialog', async phase => {
+    vi.useFakeTimers();
+    try {
+      let first = true;
+      const h = setup(async (url, init) => {
+        if (url !== '/internal-links/analyze') return response(catalog);
+        if (!first) return response(linkAnalysis);
+        first = false;
+        const stalled = new Promise<never>((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        });
+        if (phase === 'headers') return stalled;
+        const res = response({});
+        res.json = () => stalled;
+        return res;
+      });
+      const cm = editor('𐐀 [x](/a/)', 4, 5);
+      const pending = h.api.markdown(cm, 'de', message => h.notices.push(message));
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(h.notices).toEqual([copy.linkTimeout]);
+      await pending;
+      expect(cm.history).toEqual([]);
+      expect(cm.listeners.size).toBe(0);
+      expect(h.requests).toEqual(['/internal-links/analyze']);
+      const other = h.api.open({ locale: 'en' });
+      await untilOpen(h);
+      await h.finish('', 'cancel');
+      await expect(other).resolves.toBeNull();
+      const retry = h.api.markdown(cm, 'de');
+      await untilOpen(h);
+      await vi.advanceTimersByTimeAsync(30000);
+      await expect(h.api.open({ locale: 'en' })).resolves.toBeNull();
+      await h.finish('/new/');
+      await retry;
+      expect(cm.getValue()).toBe('𐐀 [x](/new/)');
+      expect(cm.history).toEqual(['𐐀 [x](/a/)']);
+    } finally { vi.useRealTimers(); }
   });
 
   it('releases the editor after failed analysis and cancellation', async () => {

@@ -709,11 +709,17 @@
         if (hasUnsaved()) { showErr(PagesUI.text('SaveFirst')); return; }
         const current = pageDecision();
         if (!current()) { showErr(PagesUI.text('Changed')); return; }
-        const restoreFocus = AdminFocus.hold($('deleteBtn'));
+        let confirmingDelete = false;
+        const restoreFocus = AdminFocus.holdAction($('deleteBtn'), () => confirmingDelete ? $('adminConfirm') : null);
+        async function ask(question) {
+          confirmingDelete = true;
+          try { return await AdminConfirm.ask(question); }
+          finally { confirmingDelete = false; }
+        }
         $('deleteBtn').disabled = true; showErr('');
         let dispatched = false;
         try {
-          await PagesUI.remove(KEY, current, pausePage, send => writeRecovery.runPageAction(async () => {
+          const dispatch = send => writeRecovery.runPageAction(async () => {
             const context = beginLifecycle(), generation = guard.snapshot();
             dispatched = true;
             const result = await send();
@@ -730,7 +736,8 @@
             }
             AdminFlash.set(BuildReporting.describeOutcome('delete', result, { title: PagesUI.kind(KEY) }));
             location.href = $('pagesBack').getAttribute('href');
-          }));
+          });
+          await PagesUI.remove(KEY, current, pausePage, { ask, dispatch });
         } catch (error) {
           if (error.status === 401) return;
           if (dispatched) showErr(error.message);
@@ -928,8 +935,10 @@
       async function loadPage(read) {
         const context = pageContext(read);
         let current;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
         try {
-          const res = await fetch('/pages/' + KEY, { cache: 'no-store' });
+          const res = await fetch('/pages/' + KEY, { cache: 'no-store', signal: controller.signal });
           if (res.status === 401) { pausePage(); return; }
           if (!context()) return;
           if (!res.ok) throw new Error('Could not load the page (HTTP ' + res.status + '). Reload to try again.');
@@ -965,10 +974,11 @@
             if (read.report) {
               showErr('');
               read.report(editorCopy.pagesReadRetry);
-            } else setStatus(error?.message || PagesUI.text('Failed'));
+            } else setStatus(!controller.signal.aborted && error?.message || PagesUI.text('Failed'));
           }
           return;
         } finally {
+          clearTimeout(timer);
           // Release before opening a draft decision, never on behalf of a
           // newer Continue that superseded this read.
           if (pageRead === read) {

@@ -75,15 +75,18 @@ window.InternalLinkDialog = (function () {
       return request;
     }
 
-    function analyze(bodyMarkdown, from, to) {
-      return fetch('/internal-links/analyze', {
-        method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ bodyMarkdown, from, to }),
-      }).then(async (response) => {
+    async function analyze(bodyMarkdown, from, to) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch('/internal-links/analyze', {
+          method: 'POST', cache: 'no-store', signal: controller.signal, headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ bodyMarkdown, from, to }),
+        });
         if (response.status === 401) { onUnauthed?.(); throw new Error('unauthenticated'); }
         if (!response.ok) throw new Error('link analysis failed');
-        return response.json();
-      });
+        return await response.json();
+      } finally { clearTimeout(timer); }
     }
 
     function ensure() {
@@ -322,8 +325,8 @@ window.InternalLinkDialog = (function () {
         } else {
           cm.replaceRange(destination, cm.posFromIndex(link.destinationStart), cm.posFromIndex(link.destinationEnd));
         }
-      } catch {
-        notice?.(copy.linkEditInSource);
+      } catch (error) {
+        notice?.(error?.name === 'AbortError' ? copy.linkTimeout : copy.linkEditInSource);
       } finally {
         cm.off('change', invalidate);
         cm.off('swapDoc', invalidate);

@@ -30,8 +30,16 @@ window.BodyPhoto = (function () {
       const ranges = cm.listSelections();
       let changed = false;
       const invalidate = () => { changed = true; };
+      function sameSelection() {
+        const now = cm.listSelections();
+        return ranges.length === 1 && now.length === 1 && samePosition(ranges[0].anchor, now[0].anchor)
+          && samePosition(ranges[0].head, now[0].head);
+      }
+      // Moving back to the same range is not renewed consent to replace it.
+      function checkSelection() { if (!changed && !sameSelection()) invalidate(); }
       cm.on('change', invalidate);
       cm.on('swapDoc', invalidate);
+      cm.on('cursorActivity', checkSelection);
       try {
         if (initial) {
           const name = filename.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase();
@@ -53,15 +61,13 @@ window.BodyPhoto = (function () {
         // any further wait (Story's gallery analysis) from this point on.
         const epoch = recovery.ownerEpoch();
         function current() {
-          if (changed || !recovery.canAdopt(ownerId) || recovery.ownerEpoch() !== epoch) return false;
-          const now = cm.listSelections();
-          return ranges.length === 1 && now.length === 1 && samePosition(ranges[0].anchor, now[0].anchor)
-            && samePosition(ranges[0].head, now[0].head);
+          return !changed && recovery.canAdopt(ownerId) && recovery.ownerEpoch() === epoch && sameSelection();
         }
         return current() && await insert(photo, alt, current);
       } finally {
         cm.off('change', invalidate);
         cm.off('swapDoc', invalidate);
+        cm.off('cursorActivity', checkSelection);
       }
     }
 

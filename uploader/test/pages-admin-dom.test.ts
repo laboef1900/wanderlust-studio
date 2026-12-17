@@ -1047,6 +1047,46 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.requests.filter(r => r.url.endsWith('/revisions'))).toHaveLength(1);
   });
 
+  it('suggests reload after the initial page read times out without offering or overwriting a draft', async () => {
+    const storage = await localDraft(), original = [...storage];
+    const h = await editor('contact', 'draft', false, { storage, intercept(url, init) {
+      if (url === '/pages/contact') return new Promise<never>((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    } });
+    h.flushStash(); await settle();
+    expect(h.el('actionStatus').textContent).toBe(copy.en.pagesFailed);
+    expect(h.el('saveBtn').disabled).toBe(true);
+    expect(h.questions).toEqual([]);
+    expect(h.reads()).toBe(1);
+    expect([...storage]).toEqual(original);
+  });
+
+  it.each(['headers', 'body'])('bounds a stalled page restart (%s) and retries only on Check again', async phase => {
+    const { h, held, original } = await restartOffer();
+    const signal = h.requests.findLast(r => r.url === '/pages/contact')!.init.signal;
+    const stalled = new Promise<never>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    held.resolve(phase === 'headers' ? stalled : { ok: true, status: 200, json: () => stalled });
+    await settle();
+    h.flushStash(); await settle();
+    h.expectPageRetry();
+    expect(h.reads()).toBe(2);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(h.session.size).toBe(0);
+    expect([...h.storage]).toEqual(original);
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.el('deTitle').value).toBe('Stored B');
+    expect(h.el('adminConfirm').open).toBe(true);
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe('Local heading');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it.each(['HTTP', 'network', 'decode'])('releases a restarted GET after %s failure without replacing independent identity edits', async failure => {
     const { h, held, original } = await restartOffer('about');
     h.el('deGear').value = 'New camera'; h.el('deGear').fire('input');
@@ -1689,6 +1729,8 @@ describe('inline page upload owner checks', () => {
     } });
     Reflect.set(h.el('deBodyImgFile'), 'files', [new File(['coast'], 'coast.jpg')]);
     h.el('deBodyImgUpload').click(); await settle();
+    // A cursor notification at the unchanged position must not force manual placement.
+    h.editors[0]!.codemirror.setCursor({ line: 0, ch: 0 });
     const manual = h.dom.created.find(b => b.tagName === 'BUTTON' && b.closest('.form-actions')
       && b.textContent === (action === 'retry' ? copy.en.uploadRetry : copy.en.uploadCheckAgain))!;
     manual.click(); await settle();

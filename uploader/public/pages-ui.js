@@ -18,7 +18,7 @@
     // Only the 24-character ISO form has the server's four-digit year.
     return typeof value === 'string' && value.length === 24 && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
   }
-  async function remove(key, current, onUnauthed, dispatch = send => send()) {
+  async function remove(key, current, onUnauthed, { ask = root.AdminConfirm.ask, dispatch = send => send() } = {}) {
     const path = '/' + encodeURIComponent(key);
     const info = await request(path + '/deletion', { cache: 'no-store' }, onUnauthed);
     if (info?.key !== key || !timestamp(info.updatedAt) || !timestamp(info.navigationUpdatedAt) || !timestamp(info.languageUpdatedAt)) {
@@ -29,7 +29,7 @@
     const scope = text('DeleteScope', { kind: kind(key), de: info.titles.de, en: info.titles.en,
       paths: info.paths.join(' · ') || text('None'), revisions: info.revisions,
       navigation: info.navigation.map((item) => item.slot + ': ' + (item.label?.en || item.label?.de || kind(key))).join(', ') || text('None'), references: info.bodyReferences });
-    if (!await root.AdminConfirm.ask({ title: text('Delete'), body: scope, confirmLabel: text('Delete'), danger: true })) return null;
+    if (!await ask({ title: text('Delete'), body: scope, confirmLabel: text('Delete'), danger: true })) return null;
     if (!current()) throw new Error(text('Changed'));
     try {
       return await dispatch(() => request(path, { method: 'DELETE', headers: { 'content-type': 'application/json' },
