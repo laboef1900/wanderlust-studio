@@ -2,7 +2,8 @@ import rss from '@astrojs/rss';
 import { getCollection } from 'astro:content';
 import type { APIContext } from 'astro';
 import { identitySiteName, identityTagline } from '../../lib/build-identity';
-import { byLocale, pathOf } from '../../lib/trips';
+import { byLocale } from '../../lib/trips';
+import { feedItems } from '../../lib/feed';
 import { homePath, localePrefix } from '../../lib/paths';
 import { siteLanguage } from '../../lib/site-language';
 
@@ -25,11 +26,6 @@ export async function GET(context: Pick<APIContext, 'site' | 'currentLocale'>) {
     description: identityTagline(locale),
     site: new URL(homePath(locale, language), context.site).href,
     customData: `<language>${locale}</language>`,
-    items: trips.map((trip) => ({
-      title: trip.data.title,
-      pubDate: trip.data.date,
-      description: trip.data.excerpt,
-      link: pathOf(trip, language),
-    })),
+    items: feedItems(trips, language),
   });
 }

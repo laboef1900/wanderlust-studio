@@ -100,6 +100,11 @@ describe('actual built four-mode route and SEO contract', () => {
       const feed = documentOf(await readFile(join(dir, file), 'utf8'), true);
       expect(feed.querySelector('channel > language')?.textContent).toBe(locale);
       expect(feed.querySelectorAll('item')).toHaveLength(2);
+      for (const pubDate of feed.querySelectorAll('item > pubDate')) {
+        // Midnight UTC of the authored day, whatever zone built the site (#710).
+        expect(pubDate.textContent).toMatch(/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} 00:00:00 GMT$/);
+      }
+      expect(feed.querySelectorAll('item > pubDate')).toHaveLength(2);
       for (const item of feed.querySelectorAll('item > link')) expect(urls.has(new URL(item.textContent!).pathname)).toBe(true);
     }
   });

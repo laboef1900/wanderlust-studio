@@ -78,6 +78,20 @@ describe('isoDate', () => {
   it('zero-pads single-digit months and days', () => {
     expect(isoDate(new Date(2025, 0, 7))).toBe('2025-01-07');
   });
+
+  it('zero-pads years below 1000 and keeps years 0-99 exact', () => {
+    // new Date(y, m, d) remaps years 0-99 to 1900-1999, so set the year explicitly.
+    const at = (year: number, month: number, day: number) => {
+      const date = new Date(2000, 0, 1);
+      date.setFullYear(year, month, day);
+      return date;
+    };
+    expect(isoDate(at(1, 0, 1))).toBe('0001-01-01');
+    expect(isoDate(at(4, 1, 29))).toBe('0004-02-29');
+    expect(isoDate(at(99, 11, 31))).toBe('0099-12-31');
+    expect(isoDate(at(999, 5, 15))).toBe('0999-06-15');
+    expect(isoDate(at(9999, 11, 31))).toBe('9999-12-31');
+  });
 });
 
 describe('serializeJsonLd', () => {
