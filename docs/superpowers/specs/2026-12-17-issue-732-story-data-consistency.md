@@ -1,21 +1,21 @@
 # #732 — Keep story data consistent through validation, translation and export
 
-Design D2, based on `dev` 641d9c2. One integration PR, `feature/issue-732-story-data-consistency` → `dev`.
+Design D3, based on `dev` 641d9c2. One integration PR, `feature/issue-732-story-data-consistency` → `dev`.
 Children: #705, #706, #725, #726, #707, #710 (all open, no nested sub-issues, no external
 prerequisites). #705 and #726 are high risk under `CLAUDE.md` (publish gate; `images` map on the
 body-HTML render path); the others are normal risk.
 
 **Not changed by any child:** the `posts` columns and constraints, the dump format and version,
 published snapshots, slugs and routes, authentication, rate limits, provider transports. No runtime
-dependency is added.
+dependency is added. The site content schema gains one optional field (#710).
 
 ## Shared guardrails
 
 1. An incomplete draft stays saveable: no child may turn a draft save that succeeds today into a
-   refusal, except #706's impossible dates and malformed use of the two request fields #705
-   reserves.
+   refusal, except #706's impossible dates and a malformed or self-contradictory use of the two
+   request fields #705 reserves. Nothing the editor itself can produce is refused.
 2. Meaningful empty values survive: an explicit `''` image `alt`/`caption` override, a real `0`
-   coordinate, a blank optional field.
+   coordinate, a blank optional field. A successful save never discards a value the author changed.
 3. Published routes are preserved: nothing rewrites a slug or a published snapshot, and no stored
    row is rewritten except by an author's own save.
 4. A refused validation neither contacts a translation provider nor edits source text to pass.
@@ -31,12 +31,14 @@ March; PostgreSQL then fails the `date` column (sanitized 500) while the memory 
 * **Supported calendar:** `YYYY-MM-DD` naming a date that exists in the proleptic Gregorian
   calendar, year `0001`–`9999`. One pure exported predicate decides; no `Date.parse` leniency, no
   normalization.
-* **The contract is end to end.** The same ten characters survive create → read → unchanged
-  update → published snapshot → site loader → structured data and feed:
-  * pg readback (`dateText` in `posts.ts`) pads the year to four digits; today `0099` reads back
-    as `99-…`, which the next save refuses.
-  * the site loader's `parseRowDate` and #710's feed helper build dates without JavaScript's
-    two-digit-year remapping (`new Date(99, …)` and `Date.UTC(99, …)` mean 1999).
+* **Persisted dates are text end to end in the uploader.** Every working read of `posts.date` in
+  `posts.ts` (pair, publish state, list, export and any other) takes PostgreSQL's own
+  `to_char(date, 'YYYY-MM-DD')`, as `backup.ts` and `POST_SNAPSHOT_SQL` already do, instead of a
+  driver-built local `Date`. The same ten characters therefore survive create → read → unchanged
+  update → published snapshot in any server time zone, including a zone that skipped that civil
+  day and years below 1000 (today `0099` reads back as `99-…`, which the next save refuses).
+* The site half of the contract is #710's: the loader keeps the exact year and carries the
+  authored text to the feed.
 * `shared.scheduledAt` (stored, unconsumed, bound as `new Date(value)`, which silently rolls
   `2026-02-30T…` forward): when the string starts with `YYYY-MM-DD`, that date part MUST satisfy
   the predicate. Other accepted forms are unchanged.
@@ -48,11 +50,13 @@ March; PostgreSQL then fails the `date` column (sanitized 500) while the memory 
 
 Tests: `2025-02-29`, `1900-02-29`, `2026-02-30`, `2026-04-31`, `0000-01-01` refused and
 `2024-02-29`, `2000-02-29` accepted, on create and on update, through HTTP on the memory store and
-through the pg store; omitted and blank dates still save. A refused update leaves the stored
-pair, `updatedAt`, revision list and publication state untouched; a refused create leaves no row.
-`0001-01-01`, `0004-02-29`, `0099-12-31`, `0100-01-01`, `0999-06-15` and `9999-12-31` round-trip
-create → read → unchanged update in both stores and keep their text in the published snapshot.
-`scheduledAt` with an impossible and a valid date prefix, and one accepted non-prefix form.
+through HTTP on the pg store; omitted and blank dates still save. A refused update leaves the
+stored pair, `updatedAt`, revision list and publication state untouched; a refused create leaves
+no row. `0001-01-01`, `0004-02-29`, `0099-12-31`, `0100-01-01`, `0999-06-15` and `9999-12-31`
+round-trip create → read → unchanged update in both stores and keep their text in the published
+snapshot. With the uploader process in `Pacific/Apia`, `2011-12-30` survives pg create → read →
+unchanged update → snapshot. `scheduledAt` with an impossible and a valid date prefix, and one
+accepted non-prefix form.
 
 ## #705 — generated expedition details after reopening
 
@@ -61,92 +65,116 @@ create → read → unchanged update in both stores and keep their text in the p
 geography. The editor reloads those values into its inputs, its blank checks pass, it sends them
 back as authored values, and `validateForPublish` (direct and bulk) accepts them.
 
-### Provenance (server-owned, in the working `coordinates` JSON)
+A detail is **outstanding** until the author has affirmed a value for it. The four expedition
+details are `date`, `countryCode`, `region`, `coordinates`.
 
-The working row records which expedition details the server generated:
+### Provenance (server-owned, in the working `coordinates` JSON)
 
 ```json
 { "lat": 0, "lng": 0, "generated": { "v": 1, "details": ["countryCode", "region", "coordinates"] } }
 ```
 
-* `details` is a subset of `date`, `countryCode`, `region`, `coordinates`, in that order. It is
-  independent of the point: real coordinates with a generated region carry
-  `"details": ["region"]`. An empty set stores no `generated` key at all.
+* `details` is a subset of the four names, in the order above, independent of the point: real
+  coordinates with an outstanding region carry `"details": ["region"]`. An empty set stores no
+  `generated` key; an empty object is never written.
 * The jsonb column, revisions, dumps and restores carry the object unchanged; no column, dump
-  version or migration is needed. Readers that predate it ignore it. Other keys of the object are
-  passed through as today; only `generated` is reserved.
-* Publishing requires an empty set, so a published snapshot never contains the key.
+  version or migration is needed. Readers that predate it ignore it. Other keys of the point are
+  passed through as today; only `generated` is reserved and the server rewrites it on every save.
+* Publishing requires that the stored point has **no** `generated` key, so a published snapshot
+  (which copies the whole point) never contains one, protocol-shaped or not.
 
 ### Recognition rule (one implementation, shared by server and editor)
 
 New dependency-free module `uploader/public/expedition-details.js` (+ `.d.ts`), consumed by
 `posts.ts`, `wp-import.ts`, `preview.ts` and the editor like `stop-route.js`.
-`outstandingDetails(shared, source)`:
+`outstandingDetails(stored)` for a stored pair or revision:
 
 1. A valid `coordinates.generated` object is authoritative: its `details` are outstanding.
-2. Without one, and only for `source: 'stored'` (a server pair or revision), a row whose
-   `countryCode` equals `XX` ignoring case is a pre-change generated row: `countryCode` is
-   outstanding; `coordinates` when exactly `0/0`; `region` when `europe`. Date is never inferred.
+2. Without one, a row whose `countryCode` equals `XX` ignoring case is a pre-change generated row:
+   `countryCode` is outstanding; `coordinates` when exactly `0/0`; `region` when `europe`. Date is
+   never inferred.
 3. `countryCode` equal to `XX` is always outstanding. `XX` is ISO 3166-1 user-assigned, never a
    country.
-4. Anything else is authored. A local recovery stash or unfinished-field record (`source:
-   'local'`) is never subject to rule 2: values it holds were typed, a missing value is simply
-   blank, and a lone zero or `0/0` entered before a country is kept.
+4. Anything else is authored.
 
 Every row saved after this change with `XX` carries a `generated` object, so rule 2 identifies
-pre-change rows only.
+pre-change rows only. The rule is never applied to a local payload (see Editor).
 
 ### Save transition (both stores, under the pair lock, in `draftWithDefaults`)
 
-For each detail, given the payload and the existing stored pair (if any):
+Inputs per detail: the payload value `v`; whether the payload names it in `shared.confirmedDetails`
+(`c`); the existing stored value `s` and whether it is outstanding (`o`, by the rule above; false
+with no existing pair); on create only, whether the payload's own `coordinates.generated.details`
+names it (`m`). Coordinates compare by numeric `lat`/`lng` only, never by other keys or key order.
+The cases are disjoint and evaluated in this order:
 
-| Payload | Result |
-| --- | --- |
-| omitted, blank, `countryCode` = `XX`, or listed in the payload's own `coordinates.generated.details` | outstanding. Keeps the existing stored value when that was already outstanding, otherwise the generated default. |
-| supplied, existing detail outstanding, value equal to the stored value, and not named in `shared.confirmedDetails` | **stays outstanding** — an indistinguishable resubmission (stale tab, `GET` → `PUT` echo, a client that never knew the marker). |
-| supplied otherwise (different value, or named in `confirmedDetails`, or no existing pair) | authored. |
+| # | Condition | Result |
+| --- | --- | --- |
+| 1 | `v` omitted or blank, or `countryCode` is `XX` | outstanding; stores `s` when `o`, else the generated default |
+| 2 | `c` | authored `v` |
+| 3 | update, `o`, and `v` equals `s` | **stays outstanding**, stores `s` — an indistinguishable resubmission (stale tab, `GET` → `PUT` echo, a client that never knew the marker) |
+| 4 | create and `m` | outstanding, stores `v` — a copy of a pair that declares the value unaffirmed |
+| 5 | otherwise | authored `v` |
 
-* `shared.confirmedDetails` is a request-only array of detail names by which a current client
-  affirms values the author chose, including one equal to a generated default (Europe, today's
-  date, `0/0`). It is never stored. The editor sends it for every expedition detail whose input
-  is non-blank, which is sound because it loads outstanding details as blanks.
-* Reserved-input validation, before any write: `confirmedDetails` must be an array of known
-  names, each supplied with a valid value, never `countryCode` = `XX`; `coordinates.generated`
-  must be exactly `{ v: 1, details: <subset> }`, and when it lists `coordinates` the point must
-  be `0/0`. Violations are 400s naming the field. These are the only new refusals of a draft
-  save; no client or stored row is known to use either name today.
-* The importer supplies the post date (authored) and omits geography (generated, recorded). Its
-  re-import path, which reuses the stored shared fields, falls under the echo row.
-* A new, explicitly supplied `0/0` with an authored country code is authored.
+* On update the stored state is authoritative: an echoed `coordinates.generated` is validated for
+  shape and otherwise ignored, so a changed value under a stale echo is an authored edit (row 5)
+  and a marked point is replaced simply by sending different coordinates.
+* `shared.confirmedDetails` is a request-only array by which a current client affirms values the
+  author chose, including one equal to a default (Europe, today's date, `0/0`). It is stripped
+  before the shared fields are stored, returned or revisioned.
+* Reserved-input validation, before any write, each a 400 naming the field: `confirmedDetails`
+  not an array of distinct known names; a confirmed detail whose value is omitted, blank or `XX`;
+  on create, a detail both confirmed and named in the echoed marker; `coordinates.generated` not
+  exactly `{ v: 1, details: <subset> }`. The editor never sends any of these (see Editor); no
+  stored row or client is known to use either name today. Draft-level value checks are unchanged
+  (finite numbers); range checks remain publish-only.
+* Stored result: the point keeps its other keys, takes the resulting `lat`/`lng` and the
+  recomputed `generated` object, or none when nothing is outstanding.
+* Importer: a typed input lets it omit geography without casts. It confirms the date it read from
+  the export (never a blank one); geography stays outstanding. Its default merge reuses the stored
+  shared fields (row 3 keeps provenance); `overwriteDrafts` rebuilds from the export under the
+  same rules, so an imported date equal to a previously generated one becomes authored.
 
 ### Publish gate (server)
 
-`validateForPublish` refuses a pair whose `outstandingDetails(shared, 'stored')` is non-empty,
-before its other checks, with a `PostError` naming the first detail (`date required: choose the
-story's date`, `country code required: replace the placeholder XX`, `region required: choose the
-story's region`, `coordinates required: set the story's map position`). The direct route's
-preflight, the bulk route and both stores' `publish` (under their locks, before any publication
-write) pass through it. Direct publish answers 400; bulk answers 200 with a per-key failure,
-continues with the other keys and builds only when at least one key succeeded. A refusal changes
-no status, token, snapshot, revision, export or build for that key.
+`validateForPublish` refuses a pair whose stored point carries a `generated` key or whose
+`outstandingDetails` is non-empty, before its other checks, with a `PostError` naming the first
+detail (`date required: choose the story's date`, `country code required: replace the placeholder
+XX`, `region required: choose the story's region`, `coordinates required: set the story's map
+position`). The direct route's preflight, the bulk route and both stores' `publish` (under their
+locks, before any publication write) pass through it. The direct route's stale-token 409 still
+precedes validation; otherwise direct publish answers 400. Bulk answers 200 with a per-key
+failure, continues with the other keys and builds only when at least one key succeeded. A refusal
+changes no status, token, snapshot, revision, export or build for that key.
 
 A story published before this change with `XX` stays live and untouched at the same URL; its next
 publish requires completed details.
 
 ### Editor
 
-* Loading a server pair or a revision populates outstanding details as blank inputs (date,
-  country code, region, latitude, longitude). A recovered local draft restores exactly what it
-  holds, including `unfinished.coordinates`.
-* Blank inputs are omitted from the payload as today. Reopening without edits leaves the form
-  clean and issues no save. An author's save still creates a revision and a new token as today,
-  and may record provenance on a pre-change row.
-* Live readiness (`tripGaps`, the Publish gating and its confirmation) uses the shared rule:
-  `XX` typed into the country-code input is a gap, an authored zero is not. The Expedition-details
-  gaps and their checklist jump targets therefore report the same set before and after a reload.
-  No new control or copy.
-* Country-name lookup treats blank loaded inputs like a new draft's and never overwrites authored
-  values; its "use country centre" reset keeps working.
+The form keeps a set of **affirmed** details next to the inputs.
+
+* Server pair or revision: an authored detail populates its input and is affirmed; an outstanding
+  detail populates as blank and is not.
+* The author changing a detail's input affirms it while the input holds a complete value (both
+  coordinates present; a two-letter code other than `XX`), and un-affirms it otherwise.
+* Payload: values as today (blank inputs omitted), plus `confirmedDetails` = the affirmed details
+  whose value is present and complete. Typing `xx`, a single coordinate or nothing therefore
+  saves as an ordinary incomplete draft, never as a refusal.
+* Local recovery stash: it is the payload, so a stash written by this editor records
+  `confirmedDetails` and restores inputs and affirmations exactly, including a deliberate Europe
+  or `0/0` and `unfinished.coordinates`. A stash without the key predates this change: its values
+  are restored visibly and never discarded, but a detail whose stashed value equals the stored
+  value of a detail the server reports outstanding is restored **unaffirmed** — recovering prose
+  is not consent to a map point. With no stored pair, or a different value, it is affirmed.
+* Live readiness (`tripGaps`, Publish gating and its confirmation) reports a detail as a gap when
+  its input is blank, incomplete, `XX` or unaffirmed. The Expedition-details gaps and checklist
+  jump targets therefore report the same set before and after a reload. An authored zero is not a
+  gap. No new control or copy; an unaffirmed visible value is affirmed by re-entering it.
+* Reopening without edits leaves the form clean and issues no save. An author's save still
+  creates a revision and a new token as today and may record provenance on a pre-change row.
+* Country-name lookup treats blank loaded inputs like a new draft's, affirms what it fills (the
+  author chose the country), never overwrites authored values, and its reset keeps working.
 * `describeShared` and the draft-details summary take geography and marker-recorded dates from
   the shared rule; their existing treatment of a pre-change `XX` row's date is unchanged.
 * The shared module is loaded by the real page and by the editor DOM test harness (which strips
@@ -164,34 +192,49 @@ The MDX export writes numbers only and is a reference copy, not a recovery sourc
 * Rows saved before this change with an authored country code carry no provenance: a generated
   `0/0`, `europe` or save-day date on them is indistinguishable from an authored one and is not
   guessed.
-* A client that predates the marker and changes a value to something other than the stored
-  default authors it; that is its author's edit.
+* A client that predates the marker and changes a value to something other than the stored one
+  authors it; that is its author's edit.
 
 ### Failure handling and rollback
 
 Refusals are 400s (or per-key bulk failures) with field-specific messages; a refused operation
-writes nothing. Rollback is a revert and is data-compatible, but **not enforcement-compatible**:
-a build without the gate can publish outstanding details, and its editor rewrites the point
-without the marker. Containment for a rollback: list affected drafts first with
-`SELECT translation_key, locale, slug FROM posts WHERE status = 'draft' AND (upper(country_code) = 'XX' OR coordinates ? 'generated')`,
-hold direct and bulk publishing of those stories until a gated build is active again, and review
-stories saved during the rollback window before publishing them.
+writes nothing. Rollback is a revert and is data-compatible but **not enforcement-compatible**: a
+build without the gate can publish outstanding details and its editor rewrites the point without
+the marker. Containment, in order:
 
-Tests — rule: every row of the rule and of the transition table, mixed-case `XX`, authored `0/0`,
-`0/6.5`, `6.5/0`, local-source values. Server (memory and pg): title-only single-locale draft
-stores all four details as generated; complete locale fields without details → direct and bulk
-publish refused with no mutation, fresh and stale tokens, all-refused and mixed batches; details
-supplied with `confirmedDetails` → publishes at the same URL; `JP` + real point + omitted region
-→ refused for region; reopened title-only draft + country committed, saved without region →
-refused; deliberate Europe and deliberate `0/0` with confirmation publish; exact echo, stale-tab
-payload (no marker, no confirmation), code-only correction of a pre-change row, repeated saves;
-malformed reserved input → 400, nothing written; revision round trip; an already-live `XX` story
-stays live and its republish is refused until corrected. Importer: real imported date authored,
-geography generated, re-import keeps provenance. Dump → restore keeps the object. Editor: blanks
-after reload and identical gaps before and after; clean untouched form; `xx` typed is a gap;
-recovery keeps `0/0` + Europe typed before a country and a lone zero; country-centre fill and
-reset; revision restore with locked slugs; payload carries `confirmedDetails` and no marker.
-Preview and routing-country cases above.
+1. Before exposing the older build, stop publishing: no direct or bulk publish for the whole
+   rollback window.
+2. Inventory working pairs irrespective of status (a published story with incomplete working
+   edits keeps `status = 'published'`):
+   `SELECT translation_key, locale, slug, status, updated_at FROM posts WHERE upper(country_code) = 'XX' OR coordinates ? 'generated'`.
+3. After a gated build is active again, review every story in that inventory and every story
+   saved or imported during the window (`updated_at` at or after its start) before publishing it,
+   then lift the hold.
+
+Tests — rule and transition: every row of both, in both stores, mixed-case `XX`, authored `0/0`,
+`0/6.5`, `6.5/0`, extra point keys, numeric equality, idempotent exact echoes, an edited region
+or date under a retained marker (authored), overlapping declarations and each reserved-input 400
+with nothing written, no empty `generated` object, `confirmedDetails` absent from stored pairs,
+responses and revisions. Server (memory and pg): title-only single-locale draft stores all four
+details outstanding; complete locale fields without details → direct and bulk publish refused
+with no mutation, fresh and stale tokens (409 precedence kept), all-refused and mixed batches;
+confirmed details → publishes at the same URL; `JP` + real point + omitted region → refused for
+region; reopened title-only draft + country committed, saved without region → refused; deliberate
+Europe, today and `0/0` with confirmation publish; stale-tab payload, code-only correction of a
+pre-change row, repeated saves; a stored non-protocol `generated` key blocks publish and is
+replaced by the next save; revision round trip; an already-live `XX` story stays live and its
+republish is refused until corrected; a published pair with incomplete working edits appears in
+the rollback inventory query. Importer: default and overwrite modes, imported date authored
+(including one equal to the previous default), blank date not confirmed, geography outstanding,
+publish refused until geography is completed and confirmed. Dump → restore keeps the object.
+Editor: blanks after reload and identical gaps before and after; clean untouched form; `xx` typed
+→ Save succeeds → gap → still outstanding on reopen; one-sided coordinates save with unfinished
+state kept; new stash with same-value choices restores affirmed; old stash (no key) loaded over a
+marked `JP` story, unrelated edit, save → direct and bulk publish refused, then deliberate
+completion publishes; pre-change `XX` stash with only the code edited; `0/0` + Europe typed
+before a country; country-centre fill and reset; revision restore with locked slugs. Preview and
+routing-country cases above. Fixtures that publish after completing a form supply and confirm
+their details individually; shared fixtures are not blanket-confirmed.
 
 ## #725 — source rejection versus link-map rejection
 
@@ -206,8 +249,12 @@ the request carried a `links` array — which it always does, empty included.
   Input validation is source-first: title, excerpt, body, images and `details` (moved ahead of
   `links`, keeping `translation_details_invalid` and the limit codes) are validated before the
   map. This ordering covers input validation only, not later Markdown analysis.
-* **The editor tracks six stages**: `flush`, `links`, `prepare`, `config`, `inference`,
-  `validate`. Today `links` also covers a failed gallery flush.
+* **The editor tracks six stages** — `flush`, `links`, `prepare`, `config`, `inference`,
+  `validate` (today `links` also covers a failed gallery flush) — and separately whether a
+  provider request was actually issued (none is for a story with no translatable slots).
+* **Disclosure rule:** a message that says nothing was sent to a model is shown only while no
+  provider request has been issued and the stage is before `inference`. No message claims that
+  text was sent unless a request was issued.
 
   | Stage | Failure | Message |
   | --- | --- | --- |
@@ -215,29 +262,32 @@ the request carried a `links` array — which it always does, empty included.
   | `links` | catalog request failed | `translationLinksFailed` (existing) |
   | `prepare` | `translation_links_invalid` | `translationLinksInvalid` (existing reload advice) |
   | `prepare` | `translation_invalid_input` | new `translationSourceInvalid` |
-  | `validate` | `translation_invalid_input` or `translation_links_invalid` | new `translationResultUnchecked` |
+  | `validate` | any input-class code: `translation_invalid_input`, `translation_links_invalid`, `translation_input_limit`, `translation_details_invalid`, `translation_unsupported_source` | new `translationResultUnchecked` |
 
   `translationSourceInvalid` says the story could not be prepared, that title, excerpt, body or
   photo text may contain characters that cannot be processed such as invisible control
-  characters, that nothing was sent to a model and that the draft is unchanged — true because it
-  is only shown before `inference`. `translationResultUnchecked` says the result could not be
-  checked, nothing was applied, the story text was sent to the model for this attempt and there is
-  no automatic retry. Both exist in DE and EN. The `withLinks` presence test is removed; the
-  distinction comes from the compiler's code. Any other message found asserting that nothing was
-  sent while reachable after `inference` is reported, not silently changed.
+  characters, that nothing was sent to a model and that the draft is unchanged.
+  `translationResultUnchecked` is neutral about sending: the result could not be checked, nothing
+  was applied, there is no automatic retry. Both exist in DE and EN. Output-class codes at
+  `validate` keep `translationIncomplete`. The `withLinks` presence test is removed; the
+  distinction comes from the compiler's code.
 * The #633 spec (§1, §4 and the error contract in §5) and `SECURITY.md` wording that lists the
   codes or the old rule are updated.
-* Diagnostics stay code-only. Preparation completes before `/ai-config` is read.
+* Diagnostics stay code-only and unlogged. Preparation completes before `/ai-config` is read.
+  "Manuscript unchanged" is relative to the author's own pending gallery edits, which the flush
+  may already have settled; a refusal never undoes those or alters source to pass.
 
 Tests — compiler: U+0085 in the body with a valid map, an empty map and no map →
 `translation_invalid_input`; an invalid map (bad path, duplicate `from`, non-array, over the cap,
 forbidden control in `from` and in `to`) → `translation_links_invalid`; invalid source or invalid
 details plus invalid map → the source/details code; the existing assertion for a rejected map is
 migrated. Route: both actions, status, code, `no-store`, JSON content type, body free of
-submitted text, no store writes. Editor: each table row; on `flush`, `links` and `prepare`
-refusals zero `/ai-config` and provider requests; a `validate`-stage 400 after exactly one
-provider call shows `translationResultUnchecked`, applies nothing and does not retry; manuscript
-and dirty state unchanged throughout; DE and EN copy present.
+submitted text, no store writes, existing no-log assertions kept. Editor: each table row; on
+`flush`, `links` and `prepare` refusals zero `/ai-config` and provider requests; at `validate`,
+a 400 after exactly one provider call, a 413 after one call, a details and an unsupported-source
+rejection after one call, and a 400 for a zero-slot story with no provider call each show
+`translationResultUnchecked`, apply nothing and do not retry; manuscript and dirty state
+unchanged; DE and EN copy present.
 
 ## #726 — absent image text
 
@@ -262,7 +312,8 @@ translation compiler sends any present key through a string-only validator.
 * High-risk containment: the change only removes nullish keys. It adds no value to the map,
   loosens no validator, and leaves origin-equality URL checks, positive dimensions, `format`
   checks and the `String(value ?? '')` coercion on the post-sanitize path untouched.
-  `SECURITY.md` sections describing the `images` map are reconfirmed or updated.
+  `SECURITY.md` sections describing the `images` map and the publish gate are reconfirmed or
+  updated.
 
 Failure handling: malformed values are still 400 at save and `translation_invalid_input` at
 prepare; a failed normalization leaves source, target, revisions and snapshots intact. Rollback is
@@ -273,9 +324,10 @@ independently, on an image the body references (inline and in a gallery, bare an
 dimensions-only lines), with dimensions and `format: 'jpeg'` preserved; slots exist for the
 non-empty value only; the validated target keeps `''`, adds no key the source lacked and survives
 Apply and Undo in the editor; a stored legacy row holding `null` prepares, exports and reloads;
-library fallback for absent text versus an explicit empty override renders as before; numeric,
-object and node-shaped text and a wrong-origin URL are still refused; a page save with `null`
-text and with an absent map.
+library fallback for absent text, a hidden occurrence caption and an explicit empty override stay
+distinct and render as before; numeric, object and node-shaped text are still refused at save and
+prepare; a wrong-origin image URL still does not render and still blocks publishing (it is not a
+draft or prepare refusal); a page save with `null` text and with an absent map.
 
 ## #707 — multiline metadata in exported MDX
 
@@ -289,8 +341,9 @@ folded by YAML, and a line consisting of `---` ends the front matter for delimit
   an unpaired surrogate is written as a double-quoted scalar on one physical line, escaping
   double quotes, backslashes and those characters (a literal backslash-n stays distinct from a
   newline).
-* A key-fact label that is not single-quoted-safe or exceeds 1000 characters is written with
-  YAML explicit-key syntax, since implicit keys are limited to 1024 characters.
+* A key-fact label whose **emitted** key text (after quoting and escaping) exceeds 1024
+  characters is written with YAML explicit-key syntax, since an implicit key may not be longer;
+  shorter labels keep today's bytes.
 * The JSON lines (`stops`, `track`, `stopRoute`) escape U+0085, U+2028 and U+2029 as `\u` escapes
   so every line break in the front matter is one this exporter wrote. `date` stays bare.
 * The Markdown body, its trimming rule and the invalid-gallery whitespace exception are untouched.
@@ -302,40 +355,46 @@ folded by YAML, and a line consisting of `---` ends the front matter for delimit
 Tests: for both locales, extract the first bounded block from the real artifact, parse and compare
 an excerpt with two lines, blank lines, apostrophes, double quotes and backslashes, a literal
 backslash-n, a standalone `---` followed by an injected-looking `title:` line, a standalone
-`...`, CRLF, U+0085 and U+2028; a multiline hero `alt`; a long multiline key-fact label; a stop
-name containing U+2028. In each case the next field parses to its source value and the remainder
-after the closing delimiter equals the body exactly, including a body that contains its own `---`
-line and the invalid-gallery case. A single-line fixture is byte-identical to the current output.
+`...`, CRLF, U+0085 and U+2028; a multiline hero `alt`; key-fact labels that are multiline,
+apostrophe-heavy (600 apostrophes) and at the 1024-character emitted boundary on both sides; a
+stop name containing U+2028. In each case the next field parses to its source value and the
+remainder after the closing delimiter equals the body exactly, including a body that contains its
+own `---` line and the invalid-gallery case. A single-line fixture is byte-identical to the
+current output.
 
 ## #710 — RSS publication dates
 
 The loader builds `data.date` as local midnight of the authored day; `@astrojs/rss` serializes the
 instant in UTC, so a build east of UTC emits the previous day.
 
-* `feedDate(date)` in `site/src/lib/` returns midnight UTC of the date's **local** year, month and
-  day — the convention `seo.ts` `isoDate` uses for `datePublished` — with the exact year for
-  years below 100. The feed endpoint uses it for `pubDate`. Page-side date formats are unchanged.
-* `parseRowDate` keeps the exact year for snapshot text below year 100 (see #706).
+* The loader projects the authored day as text: `rowToEntryInput` adds `dateText`
+  (`YYYY-MM-DD`, taken verbatim from the snapshot's date text; for a driver `Date` input, its
+  local components with a four-digit year). `site/src/content.config.ts` declares it as an
+  optional string of that shape, so entries without it stay valid. No table, snapshot or dump
+  changes.
+* `feedDate(data)` in `site/src/lib/` returns midnight UTC of `dateText`, with the exact year for
+  years below 100; without `dateText` it falls back to the local year, month and day of
+  `data.date`. The feed endpoint uses it for `pubDate`, so two builds of the same content agree
+  in every zone, including one that skipped that civil day.
+* `parseRowDate` keeps the exact year for text below year 100. `data.date` and every page-side
+  date format are otherwise unchanged; a page built in a zone that skipped the authored day keeps
+  today's local-date behavior, which this epic does not alter.
 * The item mapping moves to a pure function so links and order can be asserted without Astro.
-* **Recorded limit:** the feed follows the same local calendar day as the story page and its
-  structured data. In a build zone that skipped a civil day (e.g. `Pacific/Apia`, 2011-12-30),
-  local midnight of that day does not exist and all three show the adjacent day together.
-  Removing that needs the authored text in the content schema, which this epic does not change.
 
 Tests: in isolated effective zones (`UTC`, `Europe/Berlin`, `America/New_York`,
 `Pacific/Kiritimati`), each proven to have applied, `2024-10-03` yields exactly
-`Thu, 03 Oct 2024 00:00:00 GMT` for both loader inputs (snapshot text and a pg local-midnight
-`Date`), across both daylight-saving transitions of each zone and a zone whose transition falls
-on local midnight; `0001-01-01`, `0004-02-29`, `0099-12-31`, `0100-01-01` and `9999-12-31` keep
-their day and year through loader → `isoDate` → `feedDate`; actual `@astrojs/rss` serialization
-for both locales and both locale path modes, with same-day ties, links and order equal to
-`byLocale` + `pathOf`; the skipped-day limit is pinned by a test. The built-routes check asserts
-midnight-UTC `pubDate`s.
+`Thu, 03 Oct 2024 00:00:00 GMT` through loader → `feedDate`, across both daylight-saving
+transitions of each zone and a zone whose transition falls on local midnight; `Pacific/Apia`
+`2011-12-30` yields `Fri, 30 Dec 2011 00:00:00 GMT`, equal to the UTC build; `0001-01-01`,
+`0004-02-29`, `0099-12-31`, `0100-01-01`, `0999-06-15` and `9999-12-31` keep day and year through
+loader → `isoDate` and → `feedDate`; the fallback path for an entry without `dateText`; actual
+`@astrojs/rss` serialization for both locales and both locale path modes, with same-day ties,
+links and order equal to `byLocale` + `pathOf`; existing entries without the field still validate.
+The built-routes check asserts midnight-UTC `pubDate`s.
 
 ## Interactions
 
-* #706 and #710 share the calendar contract above; each owns its tree (`posts.ts` readback;
-  loader and feed).
+* #706 and #710 share the calendar contract: text in the uploader, text carried to the feed.
 * #725 → #726 share `inputOf`; after both, a `null` caption prepares, and a control character
   reports `translation_invalid_input` with the new copy.
 * #726 and #705 both touch `fillLocale`/`draftWithDefaults`; canonical images and detail
@@ -376,20 +435,32 @@ three time zones.
 
 ## Design history
 
+Independent reviewer for every revision: omp, `openai-codex/gpt-6.3-astra`, effort high.
+
 **D1** (commit `b740133`, SHA-256 `8814c850fb711dbc7d56cf3b1cb08acf44d758da8f6e27a5d4520820a7c34af1`)
-was blocked by independent review (omp, `openai-codex/gpt-6.3-astra`, effort high) with five
-blocking findings, all accepted in D2:
+— blocked, five findings, all accepted: independent provenance for region (and date); a save
+transition that resists stale clients; no blanking of typed local values and live readiness on
+the shared rule; stage-accurate translation messages; a calendar contract beyond four-digit years.
 
-1. #705 — a generated region could publish once a country code was authored. D2 records
-   provenance for all four details, independent of the point.
-2. #705 — a stale tab or lossy client could launder a generated value. D2 adds the save
-   transition under the pair lock and the affirmative `confirmedDetails`.
-3. #705 — load-time blanking could discard typed values, and live readiness accepted `XX`. D2
-   limits the pre-change signature to stored rows and puts live readiness on the shared rule.
-4. #725 — "nothing was sent" could be shown after inference. D2 makes the message stage-accurate.
-5. #706/#710 — years below 1000 did not survive the pipeline. D2 makes the calendar contract end
-   to end and records the skipped-civil-day limit.
+**D2** (commit `90921a0`, SHA-256 `71faf7f9974dda8f5c2a546d2a18c87c19e40fa306682aad4a250eb2eeefc8d2`)
+— blocked, six findings, all accepted in D3:
 
-Its non-blocking findings (reader claims, preview and routing rules, observable no-mutation tests,
-details-before-links ordering, validation-before-normalization, delimiter-accurate export tests,
-JSON line escapes, long key-fact labels, rollback containment) are folded into the sections above.
+1. #705 — a pre-change local stash restored into the new editor would have confirmed generated
+   values. D3 keeps an affirmed set in the form, records it in new stashes and restores matching
+   outstanding values from old stashes unaffirmed.
+2. #705 — the editor could trigger a save refusal by confirming `XX` or a half point. D3 confirms
+   only complete affirmed values and strips the request field before storage.
+3. #705 — an echoed marker could override an authored edit. D3 orders five disjoint transition
+   cases with the stored state authoritative on update and numeric point equality.
+4. #705 — the rollback inventory missed published pairs with incomplete working copies and saves
+   during the window. D3 holds all publishing for the window and inventories every status.
+5. #725 — stage alone misreported disclosure (zero-slot stories; other input codes after
+   inference). D3 tracks whether a request was issued and uses neutral copy at `validate`.
+6. #706/#710 — a recorded skipped-day limit contradicted the end-to-end promise. D3 reads
+   persisted dates as text in the uploader and carries the authored day to the feed.
+
+Non-blocking findings of both reviews (reader claims, preview and routing rules, observable
+no-mutation tests, details-before-links ordering, validation before normalization, boundary of
+the wrong-origin check, delimiter-accurate export tests, JSON line escapes, emitted key length,
+importer overwrite mode and typed input, fixture migration without blanket confirmation, 409
+precedence) are folded into the sections above.
