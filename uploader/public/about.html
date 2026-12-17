@@ -335,11 +335,14 @@
       writeRecovery = WriteRecovery.create({
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
-        languageUpdatedAt: () => language.updatedAt,
+        languageUpdatedAt: () => language.updatedAt, editableLocales: () => editableLocales,
         validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
         onPageAbsent: clearRevisions,
         onAvailabilityChange() {
-          if (pendingDraft && pendingDraft.epoch !== writeRecovery.ownerEpoch()) $('reviewDraftBtn').hidden = true;
+          if (!pendingDraft) return;
+          const button = $('reviewDraftBtn');
+          if (pendingDraft.epoch !== writeRecovery.ownerEpoch()) button.hidden = true;
+          button.disabled = !writeRecovery.pageDecisionReady();
         },
         collect: () => ({ de: localeObj('de'), en: localeObj('en') }),
         // A conflict is compared field by field, in words; only the fields that differ are shown.
@@ -592,7 +595,7 @@
           ...Object.fromEntries(editableLocales.map((locale) => [locale, localeObj(locale)])),
           ...(prepareLocale ? { prepareLocale } : {}) };
         const btn = $('saveBtn');
-        const restoreFocus = AdminFocus.hold(btn);
+        const restoreFocus = AdminFocus.holdAction(btn);
         btn.disabled = true;
         let adopted = false;
         try {
@@ -685,22 +688,26 @@
         const restoreFocus = AdminFocus.hold($('deleteBtn'));
         $('deleteBtn').disabled = true; showErr('');
         try {
-          const result = await PagesUI.remove(KEY, current, pausePage);
-          if (!result) return;
-          const unchanged = current();
-          loadBlocked = true;
-          pageDeleted = true;
-          clearRevisions();
-          if (!unchanged) {
-            // A committed deletion cannot be retried or saved over. Keep the
-            // newer form, its unload warning and its recovery records intact.
-            for (const id of ['saveBtn', 'publishBtn', 'unpublishBtn', 'previewBtn']) $(id).disabled = true;
-            BuildReporting.renderOutcome($('actionStatus'), 'delete', result, { title: PagesUI.kind(KEY) });
-            showErr(PagesUI.text('DeletedWithEdits'));
-            return;
-          }
-          AdminFlash.set(BuildReporting.describeOutcome('delete', result, { title: PagesUI.kind(KEY) }));
-          location.href = $('pagesBack').getAttribute('href');
+          await PagesUI.remove(KEY, current, pausePage, send => writeRecovery.runPageAction(async () => {
+            // Only confirmed dispatch reserves the page. Invalidate earlier
+            // reads even on failure, but keep genuine typing during deletion.
+            lifecycleEpoch++;
+            const context = pageContext(), generation = guard.snapshot();
+            const result = await send();
+            loadBlocked = true;
+            pageDeleted = true;
+            pendingDraft = null;
+            $('reviewDraftBtn').hidden = true;
+            clearRevisions();
+            if (!context() || guard.snapshot() !== generation) {
+              for (const id of ['saveBtn', 'publishBtn', 'unpublishBtn', 'previewBtn']) $(id).disabled = true;
+              BuildReporting.renderOutcome($('actionStatus'), 'delete', result, { title: PagesUI.kind(KEY) });
+              showErr(PagesUI.text('DeletedWithEdits'));
+              return;
+            }
+            AdminFlash.set(BuildReporting.describeOutcome('delete', result, { title: PagesUI.kind(KEY) }));
+            location.href = $('pagesBack').getAttribute('href');
+          }));
         } catch (error) {
           if (error.status !== 401) showErr(error.message);
         } finally {
@@ -839,7 +846,9 @@
 
       function eligibleDraft({ payload, recovery }) {
         const scope = recovery?.editableLocales;
-        if (scope !== undefined && !sameLocales(scope, editableLocales)) return false;
+        const expanding = editableLocales.length === 2 && Array.isArray(scope)
+          && scope.length === 1 && editableLocales.includes(scope[0]);
+        if (scope !== undefined && !expanding && !sameLocales(scope, editableLocales)) return false;
         // Preparation already has a separate, locale-specific resource key.
         if (prepareLocale) return true;
         if (scope === undefined && editableLocales.length === 1) {
@@ -851,14 +860,26 @@
           const { locale, title, slug, bodyMarkdown, images } = storedPage[hidden];
           if (!WriteRecovery.sameJSON(payload[hidden], { locale, title, slug, bodyMarkdown, images })) return false;
         }
-        // A receipt for another scope must never clean this form, even if
-        // the hidden row was edited back to the stored value after sending.
+        // A wider stash can contain both the original single-language
+        // attempts and later bilingual saves. Never infer a scope for legacy
+        // evidence or widen a PUT that might still pass the language lock.
         const attempts = recovery?.attempts;
-        return attempts === undefined || Array.isArray(attempts) && attempts.every(attempt => {
+        if (attempts !== undefined && !Array.isArray(attempts)) return false;
+        let narrow = expanding ? scope[0] : null;
+        for (const attempt of attempts ?? []) {
           const sent = attempt?.sentPayload;
-          return sent && !Object.hasOwn(sent, 'prepareLocale')
-            && ['de', 'en'].every(locale => Object.hasOwn(sent, locale) === editableLocales.includes(locale));
-        });
+          if (!sent || Object.hasOwn(sent, 'prepareLocale')) return false;
+          const submitted = ['de', 'en'].filter(locale => Object.hasOwn(sent, locale));
+          if (!expanding && sameLocales(submitted, editableLocales)) continue;
+          if (!scope || editableLocales.length !== 2 || submitted.length !== 1) return false;
+          const [locale] = submitted;
+          if (narrow && narrow !== locale || !validPageRow(sent[locale], locale)
+            || !Object.keys(sent).every(key => key === locale || key === 'updatedAt' || key === 'languageUpdatedAt')
+            || sent.updatedAt !== attempt.baseUpdatedAt || !WriteRecovery.pageVersion(sent.languageUpdatedAt)
+            || sent.languageUpdatedAt >= language.updatedAt) return false;
+          narrow = locale;
+        }
+        return !narrow || writeRecovery.validEvidence(recovery) && scope.every(locale => validPageRow(payload[locale], locale));
       }
 
       // Only the page GET is restarted. Identity controls and their unsaved
@@ -866,7 +887,7 @@
       function resumeInitial(report) {
         // Claim Check again even if typing has since made the form dirty:
         // a probe must not race the current owner's replacement read.
-        if (currentRead()) return true;
+        if (pageDeleted || currentRead()) return true;
         if (storedPage && (!pendingDraft || pendingDraft.page !== storedPage
           || pendingDraft.generation !== guard.snapshot() || guard.isDirty())) return false;
         const epoch = writeRecovery.ownerEpoch();
@@ -940,7 +961,7 @@
       $('reviewDraftBtn').addEventListener('click', reviewDraft);
       async function reviewDraft() {
         const offer = pendingDraft;
-        if (!offer) return;
+        if (!offer || !writeRecovery.pageDecisionReady()) return;
         const { stash, generation, current } = offer;
         const button = $('reviewDraftBtn');
         // On explicit retry, check the exact candidate before showing a
@@ -954,21 +975,31 @@
           button.hidden = false;
           return;
         }
+        const locales = stash.recovery?.editableLocales ?? editableLocales;
+        const expanding = locales.length < editableLocales.length;
+        const retainEvidence = expanding && stash.recovery.attempts.length > 0;
+        const time = AdminFormat.dateTime(stash.savedAt);
+        const body = expanding
+          ? PagesUI.text('RestoreLocale', { locale: locales[0].toUpperCase(), time })
+          : 'Found unsaved changes from ' + time + '.';
         const restore = await AdminConfirm.ask({
           title: PagesUI.text('Restore'),
-          body: 'Found unsaved changes from ' + AdminFormat.dateTime(stash.savedAt) + '.',
+          body: retainEvidence ? body + '\n\n' + PagesUI.text('RetainEvidence') : body,
           confirmLabel: 'Restore',
         });
         if (offer !== pendingDraft || offer.epoch !== writeRecovery.ownerEpoch()) return;
         pendingDraft = null;
         if (document.activeElement === button) $('saveBtn').focus({ preventScroll: true });
         button.hidden = true;
-        if (!current() || !guard.decideRestore(stash, restore ? 'restore' : 'keep', generation)) {
+        // A later bilingual save must not retire the separate narrow evidence.
+        if (!current() || !guard.decideRestore(stash, restore && !retainEvidence ? 'restore' : 'keep', generation)) {
           showErr(PagesUI.text('Changed')); return;
         }
         if (!restore) return;
-        for (const locale of editableLocales) fillCopy(locale, stash.payload[locale]);
-        enMDE.codemirror.refresh();
+        for (const locale of locales) {
+          fillCopy(locale, stash.payload[locale]);
+          mdeFor(locale).codemirror.refresh();
+        }
         guard.restoreGeneration(stash.generation);
         if (!writeRecovery.restore(stash.recovery)) {
           loadBlocked = true;

@@ -113,6 +113,22 @@
       }
     };
   }
+  // Unlike modal decisions, direct editor actions never intentionally move
+  // focus away and back. A later action may itself disable its control, so
+  // seeing <body> at completion does not prove the first action still owns it.
+  let focusEpoch = 0;
+  function holdAction(control) {
+    if (!focusEpoch) {
+      focusEpoch++;
+      document.addEventListener('focusin', () => { focusEpoch++; }, true);
+    }
+    const epoch = focusEpoch, restore = hold(control);
+    function finish(...fallbacks) {
+      if (finish.current()) restore(...fallbacks);
+    }
+    finish.current = () => focusEpoch === epoch;
+    return finish;
+  }
   /**
    * The first usable candidate whose box lies fully inside `container`'s
    * visible rect (and the viewport), or null. A focus hand-off that must not
@@ -181,7 +197,7 @@
 
   root.AdminFormat = { date, dateTime, time, count, region };
   root.AdminField = { invalid, valid };
-  root.AdminFocus = { hold, firstInView };
+  root.AdminFocus = { hold, holdAction, firstInView };
   root.AdminFlash = { set: setFlash, take: takeFlash };
   root.AdminIcons = { ai, close };
   if (typeof module !== 'undefined' && module.exports) {

@@ -47,6 +47,7 @@ function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?:
   const adoptions: unknown[] = [];
   recovery = (context.WriteRecovery as { create(options: object): Recovery }).create({ kind, guard,
     copy: new Proxy({}, { get: (_target, key) => String(key) }), resourceId: () => resource, base: () => base,
+    editableLocales: () => ['de', 'en'],
     collect: () => payload, restoreBase: (value: string | null) => { base = value; }, error() {},
     adopt: async (saved: { translationKey?: string; updatedAt: string }) => { adoptions.push(saved); resource = saved.translationKey ?? resource; base = saved.updatedAt; },
     useStored: async () => {},
@@ -248,6 +249,33 @@ describe('write outcome reconciliation', () => {
     f.dom.document.querySelector('main')!.fire('input');
     expect(table.querySelector('tbody')!.querySelectorAll('tr').map(row => row.children[0]!.textContent)).toEqual(['Body (DE)']);
   });
+  it('compares an older narrow receipt even after accepting a subsequent bilingual Save', async () => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    const base = '2026-10-01T00:00:00.000Z';
+    const page = { key: 'contact', ownerUserId: f.owner, de: { title: 'Local' }, en: { title: 'English' } };
+    const earlier = {
+      resource: page.key, expectedOwnerId: f.owner, generation: 0, saveId: randomUUID(), baseUpdatedAt: base,
+      sentPayload: { de: page.de, updatedAt: base, languageUpdatedAt: '2026-10-01T00:01:00.000Z' },
+    };
+    expect(f.recovery.restore({ ...f.recovery.exportState(), attempts: [earlier] })).toBe(true);
+    f.handle(async () => response({ ...page, updatedAt: base, lastSaveId: null }));
+    await f.recovery.probe();
+    f.edit('Bilingual');
+    f.handle(async (_url, init) => response({ saveId: JSON.parse(String(init?.body)).saveId, ownerUserId: f.owner,
+      saved: { ...page, de: { title: 'Bilingual' }, updatedAt: '2026-10-01T00:06:00.000Z' } }));
+    expect(await f.save()).toBe(true);
+    expect(f.guard.isDirty()).toBe(false);
+    f.edit('Keep this edit');
+    f.handle(async () => response({ ...page, lastSaveId: earlier.saveId, updatedAt: '2026-10-01T00:04:00.000Z' }));
+    expect(await f.recovery.probe()).toBe(false);
+    expect(f.adoptions).toHaveLength(1);
+    expect(f.recovery.exportState()).toMatchObject({ attempts: [earlier], baseUpdatedAt: '2026-10-01T00:06:00.000Z' });
+    expect(f.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+    expect(f.guard.isDirty()).toBe(true);
+    expect(await f.save()).toBe(false);
+    expect(f.calls.map(c => c.init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET']);
+  });
+
   describe.each(['direct', 'probe'])('legacy page coverage on %s receipt', mode => {
     const sent = {
       de: { title: 'Kontakt', slug: 'kontakt', bodyMarkdown: 'Hallo', images: {} },

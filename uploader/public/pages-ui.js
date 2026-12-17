@@ -18,7 +18,7 @@
     // Only the 24-character ISO form has the server's four-digit year.
     return typeof value === 'string' && value.length === 24 && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
   }
-  async function remove(key, current, onUnauthed) {
+  async function remove(key, current, onUnauthed, dispatch = send => send()) {
     const path = '/' + encodeURIComponent(key);
     const info = await request(path + '/deletion', { cache: 'no-store' }, onUnauthed);
     if (info?.key !== key || !timestamp(info.updatedAt) || !timestamp(info.navigationUpdatedAt) || !timestamp(info.languageUpdatedAt)) {
@@ -32,8 +32,8 @@
     if (!await root.AdminConfirm.ask({ title: text('Delete'), body: scope, confirmLabel: text('Delete'), danger: true })) return null;
     if (!current()) throw new Error(text('Changed'));
     try {
-      return await request(path, { method: 'DELETE', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ updatedAt, navigationUpdatedAt, languageUpdatedAt }) }, onUnauthed);
+      return await dispatch(() => request(path, { method: 'DELETE', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ updatedAt, navigationUpdatedAt, languageUpdatedAt }) }, onUnauthed));
     } catch (error) {
       if (error.status === 409 && error.body.code === 'conflict') throw new Error(text('DeleteChanged'));
       throw error;

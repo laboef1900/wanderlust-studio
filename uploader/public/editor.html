@@ -2882,7 +2882,7 @@
           return;
         }
         if (button.disabled) return;
-        const focused = document.activeElement === button;
+        const restoreFocus = AdminFocus.holdAction(button);
         manualSaving = true;
         renderSaveButton();
         try {
@@ -2890,7 +2890,7 @@
         } finally {
           manualSaving = false;
           renderSaveButton();
-          if (focused && document.activeElement === document.body) button.focus({ preventScroll: true });
+          restoreFocus();
         }
       }
       $('saveDraft').addEventListener('click', manualSave);

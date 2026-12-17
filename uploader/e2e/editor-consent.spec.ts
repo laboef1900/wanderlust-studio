@@ -3,6 +3,8 @@ import { expect, test, type APIResponse, type Locator, type Page } from '@playwr
 import sharp from 'sharp';
 import { ui } from '../../site/src/i18n/ui.js';
 import { pgPageStore } from '../src/pages.js';
+import { pgPostStore } from '../src/posts.js';
+import { publishBody } from '../test/publish-tokens.js';
 import { startStudio, type StudioFixture } from './fixture.js';
 
 let studio: StudioFixture;
@@ -534,6 +536,82 @@ async function seedContact(studio: StudioFixture, scenario: string) {
   return pages;
 }
 
+interruption('a DE-only draft stays recoverable when published URLs prevent returning to DE-only', async ({ page, context, instance }) => {
+  const pages = await seedContact(instance, 'single');
+  const path = '/admin/about.html?key=contact';
+  const check = await openEditor(instance, page, path);
+  await expect(title(page)).toHaveValue('Latest single');
+  await expect(page.locator('#tabbtn-en')).toBeHidden();
+  await title(page).fill('Lokale Überschrift');
+  await expect.poll(() => records(page, 'page:contact')).toMatchObject([{ title: 'Lokale Überschrift' }]);
+  await page.close();
+
+  const headers = { Origin: instance.base };
+  const publication = await context.request.post(`${instance.base}/posts/${instance.tk}/publish`, {
+    headers, data: await publishBody(pgPostStore(instance.pool), instance.tk), timeout: 120_000,
+  });
+  expect(await publication.json()).toMatchObject({ published: true, build: { ok: true } });
+  const languages = (locales: string[]) => context.request.put(instance.base + '/language', {
+    headers, data: { primary: 'de', locales }, timeout: 120_000,
+  });
+  expect(await (await languages(['de', 'en'])).json()).toMatchObject({ locales: ['de', 'en'], build: { ok: true } });
+  const refused = await languages(['de']);
+  expect(refused.status()).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: 'language_locale_published' });
+  const english = { locale: 'en' as const, slug: 'contact', title: 'New English page', bodyMarkdown: 'English text', images: {} };
+  await pages.save({ key: 'contact', de: (await pages.get('contact')).de, en: english });
+  const review = await context.newPage();
+  await review.goto(instance.base + path);
+  const dialog = review.getByRole('dialog', { name: 'Restore unsaved page changes?' });
+  await expect(dialog).toContainText('Load only the DE draft');
+  await dialog.getByRole('button', { name: 'Restore', exact: true }).press('Enter');
+  await expect(title(review)).toHaveValue('Lokale Überschrift');
+  await review.locator('#tabbtn-en').click();
+  await expect(review.locator('#enTitle')).toHaveValue(english.title);
+  await expect(review.locator('#enRichBody')).toContainText(english.bodyMarkdown);
+  await review.getByText('Compare your draft with the stored version', { exact: true }).click();
+  await review.getByRole('button', { name: ui.en['editor.chrome.writeRebase'] }).click();
+  check();
+  await savePage(review);
+  const pair = await pages.get('contact');
+  expect(pair.en).toMatchObject(english);
+  expect(pair.de.title).toBe('Lokale Überschrift');
+  check('PUT /pages/contact');
+});
+
+interruption('a clean revision delivered during Delete does not turn into a new draft', async ({ page, instance }) => {
+  await seedContact(instance, 'delete');
+  const check = await openEditor(instance, page, '/admin/about.html?key=contact');
+  const path = instance.base + '/pages/contact';
+  const revision = page.getByRole('button', { name: /Restore the revision/ }).first();
+  await expect(revision).toBeVisible();
+  const release = Promise.withResolvers<void>();
+  await page.route(path, async route => {
+    if (route.request().method() === 'DELETE') await release.promise;
+    await route.continue();
+  });
+  const deleted = page.waitForResponse(r => r.url() === path && r.request().method() === 'DELETE');
+  try {
+    await whileHeld(page, '**/pages/contact/revisions/*', () => revision.press('Enter'), async () => {
+      await page.locator('#deleteBtn').click();
+      await Promise.all([page.waitForRequest(path),
+        page.getByRole('dialog').getByRole('button', { name: 'Delete page' }).press('Enter')]);
+    });
+    await expect(page.locator('#actionError')).toHaveText(ui.en['editor.chrome.pagesChanged']);
+    await expect(title(page)).toHaveValue('Latest delete');
+    expect(await manuscript(page)).toBe('Latest paragraph');
+    expect(await records(page, 'page:contact')).toEqual([]);
+    await title(page).fill('Real edit during Delete');
+  } finally { release.resolve(); }
+  expect((await deleted).status()).toBe(200);
+  await expect(page.locator('#actionError')).toHaveText(ui.en['editor.chrome.pagesDeletedWithEdits']);
+  await expect(title(page)).toHaveValue('Real edit during Delete');
+  await expect.poll(() => records(page, 'page:contact')).toMatchObject([
+    { title: 'Real edit during Delete', body: 'Latest paragraph' },
+  ]);
+  check('DELETE /pages/contact');
+});
+
 async function preparePhoto(page: Page, name: string, alt: string) {
   await page.locator('#dePhotoToggle').click();
   await page.locator('#deBodyImgFile').setInputFiles({ name, mimeType: 'image/png',
@@ -572,6 +650,39 @@ interruption('a delayed placement offer cannot take the keyboard from a pending 
   expect(await manuscript(page)).toBe('Latest paragraph');
   check('PUT /pages/contact');
 });
+
+for (const story of [false, true]) {
+  interruption(`a pending ${story ? 'Story' : 'Page'} Save yields the keyboard to a newer upload`, async ({ page, instance }) => {
+    if (!story) await seedContact(instance, 'focus');
+    const endpoint = story ? `/posts/${instance.tk}` : '/pages/contact';
+    const path = story ? `/admin/editor.html?tk=${instance.tk}` : '/admin/about.html?key=contact';
+    const check = await openEditor(instance, page, path, ...(story ? ['503 /gallery/analyze'] : []));
+    await expect(title(page)).toHaveValue(story ? 'Browser fixture' : 'Latest focus');
+    await page.locator('#deMarkdownMode').click();
+    const save = page.locator(story ? '#saveDraft' : '#saveBtn');
+    const upload = await preparePhoto(page, 'newer.png', 'Coast');
+    const release = Promise.withResolvers<void>();
+    await page.route(instance.base + '/upload', async route => {
+      await release.promise;
+      await route.continue();
+    });
+    try {
+      await whileHeld(page, instance.base + endpoint, () => save.press('Enter'), async () => {
+        await Promise.all([page.waitForRequest(instance.base + '/upload'), upload.press('Enter')]);
+      });
+      await expect(save).toBeEnabled();
+      await expect(page.locator('body')).toBeFocused();
+      if (story) await page.route(instance.base + '/gallery/analyze', r => r.fulfill({ status: 503, json: {} }), { times: 1 });
+    } finally { release.resolve(); }
+    if (story) {
+      await expect(page.getByRole('button', { name: 'Insert uploaded photo' })).toBeFocused();
+      await page.keyboard.press('Enter');
+    }
+    await expect(source(page).locator('textarea')).toBeFocused();
+    expect(await manuscript(page)).toContain('![Coast](');
+    check('PUT ' + endpoint);
+  });
+}
 
 interruption('repeated receipt checks hand off to Visual placement without reclaiming the next field', async ({ page, instance }) => {
   await seedContact(instance, 'photo');

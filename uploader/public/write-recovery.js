@@ -58,13 +58,12 @@ window.WriteRecovery = (function () {
     // ISO round trips also accept signed six-digit years. The server does not.
     return validDate(value) && value.length === 24 && new Date(value).toISOString() === value;
   }
-  // Versioned PUTs check the exact submitted locale set under the language
-  // lock, so gallery normalization cannot invalidate their receipt. Older
-  // PUTs could silently ignore a disabled row despite returning the save ID.
-  function pageCovered(sent, saved) {
+  // A versioned receipt covers the submitted locales, not translations
+  // enabled since then. Legacy receipts also need an exact field match.
+  function pageCovered(sent, saved, editableLocales) {
+    if (!['de', 'en'].every(locale => Object.hasOwn(sent, locale) === editableLocales.includes(locale))) return false;
     if (pageVersion(sent.languageUpdatedAt)) return true;
-    const locales = ['de', 'en'].filter(locale => Object.hasOwn(sent, locale));
-    return locales.length > 0 && locales.every(locale => {
+    return editableLocales.every(locale => {
       const row = sent[locale], stored = saved[locale];
       return object(row) && ['title', 'slug', 'bodyMarkdown'].every(field =>
         typeof row[field] === 'string' && stored[field] === row[field])
@@ -312,25 +311,31 @@ window.WriteRecovery = (function () {
         && Object.keys(state).every(k => ['version', 'expectedOwnerId', 'kind', 'resource', 'createKey', 'baseUpdatedAt', 'attempts'].includes(k))
         && payload?.translationKey === state.resource && payload.updatedAt === state.baseUpdatedAt && bilingualDraft(payload);
     }
+    // Check identity and attempts separately from the form base. Even a
+    // damaged base can carry valid evidence needed for explicit comparison.
+    function validEvidence(state) {
+      if (!state || state.version !== 1 || state.expectedOwnerId !== owner || state.kind !== options.kind
+        || typeof state.createKey !== 'string' || !uuid.test(state.createKey) || typeof state.resource !== 'string'
+        || !Array.isArray(state.attempts) || state.resource !== (options.resourceId() || state.createKey)) return false;
+      for (const attempt of state.attempts) {
+        if (typeof attempt?.saveId !== 'string' || !uuid.test(attempt.saveId) || attempt.expectedOwnerId !== owner || attempt.resource !== state.resource
+          || !Number.isSafeInteger(attempt.generation) || attempt.generation < 0
+          || !attempt.sentPayload || typeof attempt.sentPayload !== 'object'
+          || attempt.baseUpdatedAt !== null && !validVersion(attempt.baseUpdatedAt)) return false;
+      }
+      return true;
+    }
     function restore(state) {
       // A corrupt/missing base must never inherit the initial server load's token.
       unsafeRestore = true;
       verifiedScope = null;
       options.restoreBase(undefined);
-      if (!state || state.version !== 1 || state.expectedOwnerId !== owner || state.kind !== options.kind
-        || !uuid.test(state.createKey) || typeof state.resource !== 'string' || !Array.isArray(state.attempts)
-        || options.resourceId() && state.resource !== options.resourceId()
-        || !options.resourceId() && state.resource !== state.createKey
-        || state.baseUpdatedAt !== null && !validVersion(state.baseUpdatedAt)) return false;
-      const accepted = [];
-      for (const attempt of state.attempts) {
-        if (!attempt || !uuid.test(attempt.saveId) || attempt.expectedOwnerId !== owner || attempt.resource !== state.resource
-          || !Number.isSafeInteger(attempt.generation) || attempt.generation < 0
-          || !attempt.sentPayload || typeof attempt.sentPayload !== 'object'
-          || attempt.baseUpdatedAt !== null && !validVersion(attempt.baseUpdatedAt)) return false;
-        accepted.push(structuredClone(attempt));
-      }
-      createKey = state.createKey; attempts = accepted;
+      if (!validEvidence(state)) return false;
+      const safeBase = state.baseUpdatedAt === null || validVersion(state.baseUpdatedAt);
+      if (!safeBase && options.kind !== 'pages') return false;
+      createKey = state.createKey;
+      attempts = structuredClone(state.attempts);
+      if (!safeBase) return false;
       unsafeRestore = false;
       needsProbe = attempts.length > 0;
       // The caller restores the actual base, never the latest load's token.
@@ -366,7 +371,7 @@ window.WriteRecovery = (function () {
         }
         return false;
       }
-      if (options.kind === 'pages' && !pageCovered(attempt.sentPayload, saved)) {
+      if (options.kind === 'pages' && !pageCovered(attempt.sentPayload, saved, options.editableLocales())) {
         compareStored(acknowledged ? { ...saved, ownerUserId: owner, lastSaveId: attempt.saveId } : saved);
         return false;
       }
@@ -417,7 +422,7 @@ window.WriteRecovery = (function () {
         if (!canAdopt(body.ownerUserId)) { observeOwner(body.ownerUserId); return false; }
         if (!validContent(body) || options.validateStored && !options.validateStored(body, resource())
           || !(body.lastSaveId === null || (options.kind === 'pages' ? uuid.test(body.lastSaveId) : typeof body.lastSaveId === 'string'))) throw new Error('unsupported');
-        const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
+        const matched = !unsafeRestore && attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
         if (matched) {
           const adopted = await adopt(body, matched, false, checked);
           // An incomplete receipt can still provide a current stored comparison.
@@ -621,7 +626,7 @@ window.WriteRecovery = (function () {
      * belongs to another account. Writes that carry the version token must wait. */
     function unresolved() { return paused || needsProbe || !!comparison; }
     return { initialize, ownerId: () => owner, ownerEpoch: () => ownerEpoch, canAdopt, observeOwner, resumeOwner,
-      exportState, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, runPageAction, refreshComparison, createKey: () => createKey };
+      exportState, validEvidence, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, runPageAction, refreshComparison, createKey: () => createKey };
   }
   return { create, storedPost, completePost, sameJSON, pageVersion };
 })();

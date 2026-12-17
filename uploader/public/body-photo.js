@@ -3,27 +3,18 @@
 window.BodyPhoto = (function () {
   function samePosition(a, b) { return a.line === b.line && a.ch === b.ch; }
 
-  // A second action (e.g. Save) can take focus and then lose it to <body>
-  // while disabled. Only the most recent action may reclaim the keyboard.
   function placementFocus() {
     let restore;
-    function release() {
-      document.removeEventListener('focusin', release, true);
-      restore = null;
-    }
-    function claim(action) {
-      restore = AdminFocus.hold(action);
-      document.addEventListener('focusin', release, true);
-    }
+    function claim(action) { restore = AdminFocus.holdAction(action); }
     function handoff(target) {
       const held = restore;
-      release();
+      restore = null;
       held?.(target);
     }
     function returnToWriting(action) {
-      return !!restore && (document.activeElement === action || document.activeElement === document.body);
+      return restore.current() && (document.activeElement === action || document.activeElement === document.body);
     }
-    return { claim, handoff, returnToWriting, release };
+    return { claim, handoff, returnToWriting };
   }
 
   async function upload({ cm, fileInput, altInput, button, status, prefix, recovery, copy, onUnauthed, insert, focus }) {
@@ -118,7 +109,6 @@ window.BodyPhoto = (function () {
         });
       } finally { offer.remove(); }
     } finally {
-      keyboard.release();
       button.disabled = false;
     }
   }
