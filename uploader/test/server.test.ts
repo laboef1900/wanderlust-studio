@@ -502,6 +502,36 @@ describe('article translation source endpoints', () => {
     }
   });
 
+  it.each(['prepare', 'validate'] as const)('separates a rejected source character from a rejected link map on %s', async (action) => {
+    const b = build();
+    const { cookie } = await authed(b);
+    const marker = 'PRIVATE-UNSAVED-SOURCE';
+    const log = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')].map(spy => spy.mockImplementation(() => {}));
+    const writes = [vi.spyOn(b.posts, 'upsertDraft'), vi.spyOn(b.posts, 'publish'), vi.spyOn(b.pages, 'save')];
+    const post = (payload: unknown) => b.app.inject({ method: 'POST', url: '/translation/' + action, cookies: cookie,
+      payload: action === 'validate' ? { ...(payload as object), output: { translations: [] } } : payload as object });
+    try {
+      const badSource = { ...source, source: { ...source.source, bodyMarkdown: marker + '\u0085' } };
+      const cases: [string, unknown, string][] = [
+        ['control character with a valid map', { ...badSource, links: [{ from: '/a/', to: '/b/' }] }, 'translation_invalid_input'],
+        ['control character with an empty map', { ...badSource, links: [] }, 'translation_invalid_input'],
+        ['control character without a map', badSource, 'translation_invalid_input'],
+        ['bad map path', { ...source, links: [{ from: '/a', to: '/b/' }] }, 'translation_links_invalid'],
+        ['map that is not an array', { ...source, links: marker }, 'translation_links_invalid'],
+        ['control character and bad map', { ...badSource, links: marker }, 'translation_invalid_input'],
+      ];
+      for (const [label, payload, code] of cases) {
+        const res = await post(payload);
+        expect(res.statusCode, label).toBe(400);
+        expect(res.json(), label).toEqual({ code, error: code });
+        expect(res.headers['cache-control'], label).toBe('no-store');
+        expect(res.headers['content-type'], label).toBe('application/json; charset=utf-8');
+        expect(res.body, label).not.toContain(marker);
+      }
+      for (const spy of [...log, ...writes]) expect(spy).not.toHaveBeenCalled();
+    } finally { for (const spy of [...log, ...writes]) spy.mockRestore(); await b.app.close(); }
+  });
+
   it('rejects malformed, oversized and untrusted output with fixed codes instead of reflecting source', async () => {
     const b = build();
     const { cookie } = await authed(b);
@@ -559,7 +589,7 @@ describe('article translation source endpoints', () => {
   });
 
   it.each([
-    ['translation_invalid_input', 400], ['translation_input_limit', 413], ['translation_unsupported_source', 422],
+    ['translation_invalid_input', 400], ['translation_links_invalid', 400], ['translation_input_limit', 413], ['translation_unsupported_source', 422],
     ['translation_invalid_output', 400], ['translation_structure_mismatch', 422],
   ] as const)('maps %s to a fixed safe HTTP %i response', async (code, status) => {
     const b = build();

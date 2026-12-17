@@ -1310,7 +1310,9 @@ weakening structural preservation.
 
 The same requests may carry an optional `links` array of canonical relative public paths. It is
 author-controlled (the editor builds it from the authenticated catalog), strictly validated
-(`/` or one trailing slash, no `//`, `..`, query, fragment or non-ASCII), and applied only by the
+(`/` or one trailing slash, no `//`, `..`, query, fragment or non-ASCII; a rejected map is
+`translation_links_invalid`, reported only after the source fields and `details` have been
+accepted, and distinct from `translation_invalid_input` for a rejected source character), and applied only by the
 server compiler, which remaps internal link destinations to the matching published locale path
 and keeps everything else byte-identical. A definition used by an image is never remapped. The
 provider never receives the map or any URL. `GET /internal-links` (authenticated, no-store)

@@ -8358,6 +8358,105 @@ describe('explicit article translation of the current unsaved pair', () => {
     },
   );
 
+  describe('stage-accurate refusals (#725)', () => {
+    const state = (h: TranslationHarness) => h.el('articleTranslationDialog').dataset.state;
+    const status = (h: TranslationHarness) => h.el('translationStatus').textContent;
+    const copy = (key: string) => ui.en['editor.chrome.' + key as keyof typeof ui.en];
+    const aiConfigReads = (h: { requests: { url: string }[] }) => h.requests.filter(({ url }) => url.startsWith('/ai-config')).length;
+    const providerRequests = (h: { requests: { url: string }[] }) => h.requests.filter(({ url }) => !url.startsWith('/translation/') && !url.startsWith('/ai-config') && url.startsWith('http')).length;
+
+    it('has both new strings in German and English', () => {
+      for (const locale of ['de', 'en'] as const) {
+        for (const key of ['translationSourceInvalid', 'translationResultUnchecked']) {
+          expect(ui[locale]['editor.chrome.' + key as keyof typeof ui.en].length).toBeGreaterThan(40);
+        }
+      }
+      expect(copy('translationSourceInvalid')).toContain('No model was contacted');
+      expect(copy('translationResultUnchecked')).not.toMatch(/No model|not sent|nothing was sent/i);
+    });
+
+    it.each([
+      ['translation_links_invalid', 'translationLinksInvalid'],
+      ['translation_invalid_input', 'translationSourceInvalid'],
+    ] as const)('maps a prepare %s refusal to %s with no configuration read and no provider call', async (code, key) => {
+      const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+      const h = await loadEditor({ translate, fetch: network({ prepare: async () => response({ code, error: code }, 400) }) });
+      h.api.populateForm(fullPair()); const before = h.api.buildPayload();
+      h.el('translateArticle').click(); await flush();
+      expect(state(h)).toBe('error');
+      expect(status(h)).toBe(copy(key));
+      expect(aiConfigReads(h)).toBe(0);
+      expect(translate).not.toHaveBeenCalled();
+      expect(h.api.buildPayload()).toEqual(before);
+    });
+
+    it('maps a failed link catalog to translationLinksFailed before any prepare request', async () => {
+      const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+      const h = await loadEditor({ translate, fetch: network(), linkFetch: async () => response({ error: 'x' }, 500) });
+      h.api.populateForm(fullPair()); const before = h.api.buildPayload();
+      h.el('translateArticle').click(); await flush();
+      expect(state(h)).toBe('error');
+      expect(status(h)).toBe(copy('translationLinksFailed'));
+      expect(h.requests.some(({ url }) => url.startsWith('/translation/') || url.startsWith('/ai-config'))).toBe(false);
+      expect(translate).not.toHaveBeenCalled();
+      expect(h.api.buildPayload()).toEqual(before);
+    });
+
+    it('maps a failed gallery flush to translationSourceFailed without any later request', async () => {
+      const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+      let broken = false;
+      const h = await loadEditor({ translate, fetch: network(),
+        galleryFetch: async (_url, init) => {
+          if (broken) return response({ error: 'down' }, 500);
+          return response(await analyzeGallerySource(JSON.parse(String(init?.body)).bodyMarkdown as string));
+        } });
+      h.api.populateForm(editablePair()); await flush();
+      const field = h.document.querySelector('.editor-gallery__alt')!;
+      broken = true;
+      field.value = 'Pending edit'; field.fire('input'); await settle();
+      h.el('translateArticle').click(); await flush();
+      expect(state(h)).toBe('error');
+      expect(status(h)).toBe(copy('translationSourceFailed'));
+      expect(h.requests.some(({ url }) => url.startsWith('/translation/') || url.startsWith('/ai-config'))).toBe(false);
+      expect(translate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['translation_invalid_input', 400], ['translation_links_invalid', 400], ['translation_input_limit', 413],
+      ['translation_details_invalid', 400], ['translation_unsupported_source', 422],
+    ] as const)('shows translationResultUnchecked for a validate %s (%i) after one provider call, applying nothing and not retrying', async (code, status_) => {
+      const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+      const h = await loadEditor({ translate, fetch: network({ validate: async () => response({ code, error: code }, status_) }) });
+      h.api.populateForm(fullPair()); const before = h.api.buildPayload();
+      await start(h);
+      expect(translate).toHaveBeenCalledTimes(1);
+      expect(state(h)).toBe('error');
+      expect(status(h)).toBe(copy('translationResultUnchecked'));
+      expect(h.el('translationApply').hidden).toBe(true);
+      expect(h.requests.filter(({ url }) => url === '/translation/validate')).toHaveLength(1);
+      await flush();
+      expect(translate).toHaveBeenCalledTimes(1);
+      expect(h.api.buildPayload()).toEqual(before);
+    });
+
+    it('shows translationResultUnchecked, not a no-send claim, for a validate 400 on a story with no translatable text', async () => {
+      const translate = vi.fn(async (request: TranslationRequest) => translated(request));
+      const h = await loadEditor({ translate, fetch: network({ validate: async () => response({ code: 'translation_invalid_input', error: 'x' }, 400) }) });
+      const pair = fullPair();
+      for (const locale of ['de', 'en'] as const) {
+        Object.assign(pair[locale], { title: '', excerpt: '', bodyMarkdown: '', images: {}, country: '', keyFacts: {}, heroImage: null });
+      }
+      h.api.populateForm(pair); const before = h.api.buildPayload();
+      await start(h);
+      expect(translate).not.toHaveBeenCalled();
+      expect(state(h)).toBe('error');
+      expect(status(h)).toBe(copy('translationResultUnchecked'));
+      expect(status(h)).not.toContain('No model was contacted');
+      expect(h.api.buildPayload()).toEqual(before);
+      expect(providerRequests(h)).toBe(0);
+    });
+  });
+
   it('flushes the latest pending gallery description before preparing or sending any slots', async () => {
     const pending = Promise.withResolvers<Response>();
     let hold = false;

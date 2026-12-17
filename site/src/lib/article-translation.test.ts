@@ -718,8 +718,39 @@ describe('article translation internal link mapping', () => {
     ];
     for (const [label, links] of cases) {
       await expect(prepareTranslation({ ...source, links }), label)
+        .rejects.toMatchObject({ name: 'TranslationError', code: 'translation_links_invalid', message: 'translation_links_invalid' });
+    }
+    for (const [label, links] of [
+      ['control in from', [{ from: '/a\u0085/', to: '/b/' }]],
+      ['control in to', [{ from: '/a/', to: '/b\u0085/' }]],
+    ] as [string, unknown][]) {
+      await expect(prepareTranslation({ ...source, links }), label)
+        .rejects.toMatchObject({ name: 'TranslationError', code: 'translation_links_invalid' });
+    }
+  });
+
+  it('reports a rejected source character as a source rejection with a valid, empty or absent map', async () => {
+    const bad = (links?: unknown) => ({ ...fixture('Zeile\u0085zwei'), ...(links === undefined ? {} : { links }) });
+    for (const [label, input] of [['valid map', bad([{ from: '/a/', to: '/b/' }])], ['empty map', bad([])], ['no map', bad()]] as [string, unknown][]) {
+      await expect(prepareTranslation(input), label)
+        .rejects.toMatchObject({ name: 'TranslationError', code: 'translation_invalid_input', message: 'translation_invalid_input' });
+      await expect(validateTranslation(input, { translations: [] }), label)
         .rejects.toMatchObject({ name: 'TranslationError', code: 'translation_invalid_input' });
     }
+  });
+
+  it('judges source and details before the link map', async () => {
+    const badMap = [{ from: '/a', to: '/b/' }, { from: '/a', to: '/b/' }];
+    const sourceBad = fixture('Zeile\u0085zwei');
+    await expect(prepareTranslation({ ...sourceBad, links: badMap }))
+      .rejects.toMatchObject({ code: 'translation_invalid_input' });
+    await expect(prepareTranslation({ ...sourceBad, links: 'not-an-array' }))
+      .rejects.toMatchObject({ code: 'translation_invalid_input' });
+    const base = fixture('Text');
+    const badDetails = { ...base, source: { ...base.source, details: { country: 'x\ny', heroAlt: '', titleAlt: '', facts: [] } }, links: badMap };
+    await expect(prepareTranslation(badDetails)).rejects.toMatchObject({ code: 'translation_details_invalid' });
+    const tooLong = { ...base, source: { ...base.source, title: 'x'.repeat(100_000) }, links: badMap };
+    await expect(prepareTranslation(tooLong)).rejects.toMatchObject({ code: 'translation_input_limit' });
   });
 
   it('cannot change a destination through translated text', async () => {

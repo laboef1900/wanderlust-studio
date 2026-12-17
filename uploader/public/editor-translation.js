@@ -167,20 +167,30 @@ window.EditorTranslation = (function () {
       });
       runLabel.textContent = text('translationStart', { target: localeName(request.snapshot.targetLocale) });
     }
-    function errorMessage(error, stage, withLinks) {
+    // `requested` is true only once a provider request was actually issued; a message that says nothing
+    // was sent is shown only while it is false and the stage is before `inference`.
+    const INPUT_CLASS = ['translation_invalid_input', 'translation_links_invalid', 'translation_input_limit',
+      'translation_details_invalid', 'translation_unsupported_source'];
+    function errorMessage(error, stage, requested) {
       if (error.name === 'TimeoutError') return copy.translationTimedOut;
       if (error.name === 'AbortError') return copy.translationCancelled;
+      const unsent = !requested && ['flush', 'links', 'prepare', 'config'].includes(stage);
+      if (stage === 'flush') return copy.translationSourceFailed;
       if (stage === 'links') return copy.translationLinksFailed;
-      if (error.code === 'translation_details_invalid') return copy.translationDetailsInvalid;
-      if (error.code === 'translation_invalid_input' && withLinks) return copy.translationLinksInvalid;
-      if (error.code === 'translation_input_limit') return copy.translationLimit;
-      if (error.code === 'translation_unsupported_source') return copy.translationUnsupported;
+      if (stage === 'validate' && INPUT_CLASS.includes(error.code)) return copy.translationResultUnchecked;
+      if (unsent && stage === 'prepare') {
+        if (error.code === 'translation_links_invalid') return copy.translationLinksInvalid;
+        if (error.code === 'translation_invalid_input') return copy.translationSourceInvalid;
+        if (error.code === 'translation_details_invalid') return copy.translationDetailsInvalid;
+        if (error.code === 'translation_input_limit') return copy.translationLimit;
+        if (error.code === 'translation_unsupported_source') return copy.translationUnsupported;
+        return copy.translationSourceFailed;
+      }
       if (error.code === 'translation_structure_mismatch' || error.code === 'translation_invalid_output' ||
           /^(Invalid article translation response|Article translation response (was incomplete|was truncated|exceeded limit))$/.test(error.message)) return copy.translationIncomplete;
       if (/^Article translation HTTP (401|403)$/.test(error.message)) return copy.translationAuthentication;
       if (error.code === 'translation_missing_key') return copy.translationMissingKey;
       if (stage === 'config') return copy.translationConfigFailed;
-      if (stage === 'prepare') return copy.translationSourceFailed;
       return copy.translationFailed;
     }
     async function json(url, request, body) {
@@ -222,8 +232,8 @@ window.EditorTranslation = (function () {
       active = request;
       let config = null;
       let apiKey = null;
-      let withLinks = false;
-      let stage = 'links';
+      let requested = false;
+      let stage = 'flush';
       if (!approved) runLabel.textContent = copy.translationPrepare;
       say(copy.translationPreparing, approved ? 'checking' : 'preparing');
       if (approved) close.focus({ preventScroll: true });
@@ -232,9 +242,9 @@ window.EditorTranslation = (function () {
         if (!current(request)) return;
         request.flushing = false;
         if (!flushed) throw new Error('Article translation gallery flush failed');
+        stage = 'links';
         const links = options.linkMap ? await options.linkMap(request.snapshot.sourceLocale) : undefined;
         if (!current(request)) return;
-        withLinks = Array.isArray(links);
         stage = 'prepare';
         const source = request.snapshot.draft[request.snapshot.sourceLocale];
         const target = request.snapshot.draft[request.snapshot.targetLocale];
@@ -262,11 +272,13 @@ window.EditorTranslation = (function () {
         config.apiKey = null;
         stage = 'inference';
         say(text('translationRunning', { target: localeName(input.targetLocale) }), 'translating');
+        requested = plan.slots.length > 0;
         const output = plan.slots.length ? await window.LLM.translateArticle({ baseUrl: prepared.baseUrl, model: prepared.model,
           timeoutMs: prepared.timeoutMs, apiKey, sourceLocale: input.sourceLocale, targetLocale: input.targetLocale,
           prompt: prepared.prompt, slots: plan.slots, signal: request.controller.signal }) : { translations: [] };
         if (!current(request)) return;
         apiKey = null;
+        stage = 'validate';
         say(copy.translationValidating, 'validating');
         const patch = await json('/translation/validate', request, { ...input, output });
         if (!current(request)) return;
@@ -349,7 +361,7 @@ window.EditorTranslation = (function () {
         $('translationTitle').focus({ preventScroll: true });
       } catch (error) {
         if (!current(request)) return;
-        say(errorMessage(error, stage, withLinks), 'error');
+        say(errorMessage(error, stage, requested), 'error');
         runLabel.textContent = copy.translationPrepare;
         request.prepared = null;
         run.focus({ preventScroll: true });
