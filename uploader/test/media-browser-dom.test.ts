@@ -1158,6 +1158,29 @@ describe('media-browser AI suggestion in the detail panel', () => {
     expect(page.el('dSuggestStatus').textContent).toMatch(/finished encoding/);
   });
 
+  it.each([false, true])('keeps a focused offer actionable until its suggestion is already stored (matched: %s)', async matched => {
+    const page = loadPage();
+    const original = { ...item('a'), alt: { de: 'Alt', en: 'Alt' }, caption: { de: 'Cap', en: 'Cap' }, tags: ['kept'] };
+    await showLibrary(page, [original]);
+    tiles(page)[0]!.click();
+    page.el('dSuggest').click();
+    await page.flush();
+    page.el('dTitleUse').focus();
+    const fresh = { ...original, title: matched ? DETAILS.title : 'Stored title' };
+    page.rows.set('a', fresh);
+    await relist(page, [fresh]);
+    expect(page.el('dTitle').value).toBe(fresh.title);
+    expect(page.el('dTitleHint').hidden).toBe(matched);
+    expect(page.el('dUnsaved').hidden).toBe(true);
+    expect(page.activeElement()).toBe(page.el(matched ? 'dTitle' : 'dTitleUse'));
+    if (!matched) page.el('dTitleUse').click();
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual(matched ? [] : [{ conditional: {
+      version: 1, patch: { title: DETAILS.title }, expect: { title: 'Stored title' },
+    } }]);
+  });
+
   it('keeps offered suggestions when the panel is rebuilt for the same photo', async () => {
     const page = loadPage();
     const filled: Item = {
@@ -2970,10 +2993,13 @@ describe('media conditional save recovery in real consumers', () => {
   });
 
   it.each([
-    ['click', 'clean'], ['click', 'edited'],
-    ['Enter', 'clean'], ['Enter', 'edited'],
-    ['tap', 'clean'], ['tap', 'focused'],
-  ])('reconciles a reopened form only from the winning list (%s, %s)', async (via, form) => {
+    ['click', 'clean', ''], ['click', 'edited', ''],
+    ['Enter', 'clean', ''], ['Enter', 'edited', ''],
+    ['tap', 'clean', ''], ['tap', 'focused', ''],
+    ['Enter', 'clean', 'detailBack'], ['Enter', 'clean', 'dViewer'],
+    ['Enter', 'clean', 'dVersionsLabel'], ['Enter', 'clean', 'dSave'],
+    ['tap', 'clean', 'dSuggest'], ['tap', 'clean', 'dFolder'], ['tap', 'clean', 'dDelete'],
+  ])('reconciles a reopened form only from the winning list (%s, %s, %s)', async (via, form, control) => {
     const pending = Promise.withResolvers<unknown>();
     let writes = 0;
     const page = loadPage({ mobile: via === 'tap', request: (_url, init) => {
@@ -3004,6 +3030,7 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
     expect(page.el('out').textContent).toBe('2 photos');
     expect(page.activeElement()).not.toBe(page.el('dSave'));
+    if (control) page.el(control).focus();
     await showLibrary(page, [acknowledged, item('b')]);
     expect(page.el('out').textContent).toBe('2 photos');
     expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
@@ -3014,7 +3041,15 @@ describe('media conditional save recovery in real consumers', () => {
     if (form === 'focused') {
       expect(page.activeElement()).toBe(title);
       expect([title.selectionStart, title.selectionEnd]).toEqual([1, 4]);
-    } else if (via !== 'click') expect(page.activeElement()).toBe(page.el('detail'));
+    } else if (control) expect(page.activeElement()).toBe(page.el(control));
+    else if (via !== 'click') expect(page.activeElement()).toBe(page.el('detail'));
+    if (control === 'dDelete') {
+      page.confirmAnswer.value = false;
+      page.el(control).click();
+      await page.flush();
+      expect(page.confirms.at(-1)).toContain('"Submitted"');
+      expect(page.deletions).toEqual([]);
+    }
     if (form === 'clean' && via !== 'click') {
       change(page, 'dTitle', 'Next title');
       page.el('dSave').click(); await page.flush();
@@ -3028,6 +3063,34 @@ describe('media conditional save recovery in real consumers', () => {
       patch: { caption: { de: 'Next caption' } }, expect: { caption: { de: '' } } } } }]);
     expect(page.rows.get('a')?.title).toBe('Submitted');
     expect(page.rows.get('a')?.caption.de).toBe('Next caption');
+  });
+
+  it.each([false, true])('holds only the focused leaf until the first edit or blur (typed: %s)', async typed => {
+    const page = loadPage();
+    await open(page, { ...item('a'), alt: { de: 'Vorher', en: 'Original' } });
+    const input = page.el('dAltEn');
+    input.focus();
+    input.setSelectionRange(1, 4);
+    const fresh = { ...item('a'), title: 'Updated', folder: 'Moved', tags: ['sea', 'lion'],
+      alt: { de: 'Neu', en: 'Latest' }, caption: { de: 'Bild', en: 'Photo' } };
+    await relist(page, [{ ...fresh, alt: { ...fresh.alt, en: 'Earlier' } }]);
+    page.rows.set('a', fresh);
+    await relist(page, [fresh]);
+    expect(page.activeElement()).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(['Original', 1, 4]);
+    expect(['dTitle', 'dFolder', 'dTags', 'dAltDe', 'dCapDe', 'dCapEn'].map(id => page.el(id).value))
+      .toEqual(['Updated', 'Moved', 'sea, lion', 'Neu', 'Bild', 'Photo']);
+    if (typed) change(page, 'dAltEn', 'Mine');
+    input.blur();
+    input.dispatchBubbling('focusout');
+    expect(input.value).toBe(typed ? 'Mine' : 'Latest');
+    expect(page.el('dUnsaved').hidden).toBe(!typed);
+    if (!typed) change(page, 'dAltEn', 'Mine');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+      version: 1, patch: { alt: { en: 'Mine' } }, expect: { alt: { en: typed ? 'Original' : 'Latest' } },
+    } }]);
   });
 
   it('does not seed a reopened form from a discarded save when its reconciliation fails', async () => {
@@ -4543,6 +4606,30 @@ describe('Media publication impact and bounded refresh', () => {
     expect(page.patches).toEqual([]);
   });
 
+  it.each(['version', 'story', 'refresh'])('refreshes clean fields without interrupting the focused %s', async target => {
+    const page = loadPage();
+    const photo = { ...item('a'), impact, usedIn: [{ kind: 'post', key: 'one', title: 'Story' }] };
+    page.versions.set('a', { availability: 'available', items: [
+      version('a', 'avif', 320, 240, 100), version('a', 'webp', 640, 480, 200),
+    ] });
+    await open(page, photo);
+    page.el('dVersionsDetails').open = true;
+    const control = target === 'version' ? page.el('dVersions').querySelectorAll('a')[1]!
+      : page.el('dImpact').querySelector(target === 'story' ? 'a' : 'button')!;
+    control.focus();
+    const fresh = { ...photo, title: 'Fresh', folder: 'Away' };
+    const background = await uploadRefresh(page, 'b');
+    background.resolve({ items: [fresh, item('b')], total: 2 });
+    await page.flush();
+    expect(page.el('dTitle').value).toBe('Fresh');
+    expect(page.el('dFolder').value).toBe('Away');
+    expect(page.el('dVersionsDetails').open).toBe(true);
+    expect(page.activeElement()).toBe(control);
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches).toEqual([]);
+  });
+
   it('retains focused impact controls through refresh, falls back when a link disappears, and never steals external focus', async () => {
     const page = loadPage();
     const photo = { ...item('a'), impact, usedIn: [{ kind: 'post', key: 'one', title: 'Authorized title' }] };
@@ -4983,6 +5070,26 @@ describe('media-browser encoding poll', () => {
     page.listRequests.shift()!.resolve({ items: [processing('new'), item('existing')], total: 2 });
     await page.flush();
     expect(pollPending(page)).toBe(1);
+  });
+
+  it.each([
+    ['dDelete', 'used', 'dUsage'], ['dDelete', 'processing', 'deleteNote'],
+    ['dSuggest', 'processing', 'dViewer'], ['dRetry', 'processing', 'deleteNote'],
+    ['dRetry', 'ready', 'detail'], ['dUsage', 'ready', 'dDelete'],
+  ])('refreshes the clean form when %s becomes unavailable (%s → %s)', async (before, next, after) => {
+    const page = loadPage();
+    const used = { ...item('a'), usedIn: [{ kind: 'release' }] };
+    await showLibrary(page, [before === 'dRetry' ? { ...processing('a'), status: 'failed' }
+      : before === 'dUsage' ? used : item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el(before).focus();
+    const row = { ...(next === 'used' ? used : next === 'processing' ? processing('a') : item('a')), title: 'Fresh' };
+    page.rows.set('a', row);
+    await relist(page, [row]);
+    expect(page.el('dTitle').value).toBe('Fresh');
+    expect(page.el('dDelete').disabled).toBe(next !== 'ready');
+    expect(page.activeElement()).toBe(page.el(after));
   });
 
   it.each([false, true])('reconciles a focused processing form on relist without advancing its edit base (dirty: %s)', async dirty => {

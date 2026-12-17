@@ -761,6 +761,54 @@
     if (focusTarget) focusTarget.focus();
   }
 
+  var detailFields = [
+    { id: 'dTitle', label: 'Title', field: 'title' },
+    { id: 'dAltDe', label: 'Alt text (DE)', field: 'alt', locale: 'de' },
+    { id: 'dAltEn', label: 'Alt text (EN)', field: 'alt', locale: 'en' },
+    { id: 'dCapDe', label: 'Caption (DE)', field: 'caption', locale: 'de' },
+    { id: 'dCapEn', label: 'Caption (EN)', field: 'caption', locale: 'en' },
+    { id: 'dTags', label: 'Tags (comma-separated)', field: 'tags' },
+  ];
+
+  // Only a clean form can adopt a listing. Update the values and conditional
+  // base together, without interrupting a key press, link or open folder menu.
+  function syncDetailMetadata(item, active) {
+    var base = item;
+    state.detailPanel.heldField = null;
+    detailFields.forEach(function (f) {
+      var input = $(f.id);
+      var field = item[f.field];
+      var value = f.locale ? field[f.locale] : f.field === 'tags' ? (field || []).join(', ') : field || '';
+      if (input.value === value) return;
+      if (input !== active) { input.value = value; return; }
+
+      // Between focus and the first keystroke, keep just this leaf and
+      // its expectation. Never edit the listed row (or its other locale).
+      var previous = state.detailItem[f.field];
+      base = Object.assign({}, item);
+      base[f.field] = f.locale ? Object.assign({}, field, { [f.locale]: previous[f.locale] }) : previous;
+      state.detailPanel.heldField = { input: input, value: value, item: item };
+    });
+    state.detailItem = base;
+    var folders = state.folders;
+    // An acknowledged/current item can name a folder created since this list loaded.
+    if (item.folder && folders.indexOf(item.folder) === -1) folders = folders.concat(item.folder);
+    fillFolderSelect($('dFolder'), folders, item.folder);
+    if (detailFolderMenu) detailFolderMenu.sync();
+    restoreOffers();
+  }
+
+  // Typing retires the held value in markDetailDirty. Tabbing past an
+  // untouched input instead brings it up to date with the rest of the form.
+  function releaseDetailField(event) {
+    var held = state.detailPanel.heldField;
+    if (!held || event.target !== held.input) return;
+    state.detailPanel.heldField = null;
+    held.input.value = held.value;
+    state.detailItem = held.item;
+    restoreOffers();
+  }
+
   // Relists and encoding polls may refresh the photo and actions while the
   // author edits. Never replace the inputs or their conditional-write base.
   function renderDetail(preserveFocus) {
@@ -777,12 +825,13 @@
         detailRefresh.endAction();
       } else detailRefresh.refresh();
     }
-    // Enter and phone taps focus the panel itself. It survives a redraw;
-    // only a focused descendant needs its control and edit baseline kept.
     var active = document.activeElement;
     if (!samePhoto || active === panel || !panel.contains(active)) active = null;
-    if (state.detailDirty || (preserveFocus && active)) {
-      if (encodingChanged) updateEncoding(panel, item);
+    var editing = state.detailDirty || (preserveFocus && samePhoto && state.detailRecovery);
+    if (editing || (preserveFocus && active)) {
+      var previewChanged = samePhoto && item.thumbSrc !== state.detailItem.thumbSrc;
+      if (!editing && item !== state.detailItem) syncDetailMetadata(item, active);
+      if (encodingChanged || previewChanged) updateEncoding(panel, item);
       else if (samePhoto) renderUsage();
       return;
     }
@@ -833,7 +882,6 @@
       return;
     }
     panel.dataset.key = item.key;
-    state.detailItem = item;
     state.detailGeneration++;
     var header = el('div', 'media-detail__header');
     header.appendChild(el('h2', 'section-label', copy.mediaDetails));
@@ -867,20 +915,11 @@
     panel.appendChild(actions);
     renderSuggest(actions, item);
 
-    var fields = [
-      { id: 'dTitle', label: 'Title', value: item.title },
-      { id: 'dAltDe', label: 'Alt text (DE)', value: item.alt.de },
-      { id: 'dAltEn', label: 'Alt text (EN)', value: item.alt.en },
-      { id: 'dCapDe', label: 'Caption (DE)', value: item.caption.de },
-      { id: 'dCapEn', label: 'Caption (EN)', value: item.caption.en },
-      { id: 'dTags', label: 'Tags (comma-separated)', value: (item.tags || []).join(', ') },
-    ];
-    fields.forEach(function (f) {
+    detailFields.forEach(function (f) {
       var label = el('label', null, f.label);
       var input = document.createElement('input');
       input.id = f.id;
       input.type = 'text';
-      input.value = f.value || '';
       label.appendChild(input);
       panel.appendChild(label);
       // Where a suggestion for a field that already has text is offered.
@@ -889,18 +928,14 @@
       hint.hidden = true;
       panel.appendChild(hint);
     });
-    restoreOffers();
 
     var folderField = el('div', 'media-detail__field');
     var folderSelect = document.createElement('select');
     folderSelect.id = 'dFolder';
     folderSelect.setAttribute('aria-label', 'Folder');
-    var folders = state.folders;
-    // An acknowledged/current item can name a folder created since this list loaded.
-    if (item.folder && folders.indexOf(item.folder) === -1) folders = folders.concat(item.folder);
-    fillFolderSelect(folderSelect, folders, item.folder);
     folderField.appendChild(folderSelect);
     panel.appendChild(folderField);
+    syncDetailMetadata(item);
     detailFolderMenu = enhanceSelect(folderSelect);
 
     var save = el('button', null, 'Save details');
@@ -1132,7 +1167,7 @@
       note.tabIndex = -1;
       panel.appendChild(note);
     }
-    del.addEventListener('click', function () { deleteOne(item); });
+    del.addEventListener('click', function () { deleteOne(state.detailItem); });
     panel.appendChild(del);
     renderUsage();
   }
@@ -1292,6 +1327,7 @@
   function markDetailDirty() {
     // Hiding the deleted form can commit a focused input's change event.
     if (!state.detailKey) return;
+    state.detailPanel.heldField = null;
     state.detailGeneration++;
     state.detailDirty = true;
     if (state.detailPanel.result?.message === copy.mediaConditionalSaved) detailResult('');
@@ -1673,14 +1709,20 @@
       + 'Review, then Save details.';
   }
 
-  /** Re-shows the offers still pending for the panel's photo after a rebuild. */
+  /** Preserve pending offers, including a focused Use button, until the field matches. */
   function restoreOffers() {
     if (!state.offers) return;
     state.offers.slots = state.offers.slots.filter(function (slot) {
       var input = $(slot[0]);
       var hint = $(slot[0] + 'Hint');
-      if (!input || !hint || input.value === slot[1]) return false;
-      offerSuggestion(hint, input, slot[1], slot[2]);
+      if (!input || !hint) return false;
+      if (input.value === slot[1]) {
+        if (hint.contains(document.activeElement)) input.focus({ preventScroll: true });
+        hint.hidden = true;
+        hint.innerHTML = '';
+        return false;
+      }
+      if (hint.hidden) offerSuggestion(hint, input, slot[1], slot[2]);
       return true;
     });
     if (!state.offers.slots.length) state.offers = null;
@@ -2368,6 +2410,7 @@
     // Delegated: the panel's inputs are rebuilt by renderDetail; the panel is not.
     $('detail').addEventListener('input', markDetailDirty);
     $('detail').addEventListener('change', markDetailDirty);
+    $('detail').addEventListener('focusout', releaseDetailField);
     detailRefresh.start(false);
     // The folder and the alt filter survive a reload through the URL. A folder
     // that no longer exists falls back to All photos instead of an empty view.
