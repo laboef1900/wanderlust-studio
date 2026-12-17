@@ -1,6 +1,6 @@
 # #732 — Keep story data consistent through validation, translation and export
 
-Design D3, based on `dev` 641d9c2. One integration PR, `feature/issue-732-story-data-consistency` → `dev`.
+Design D3 (approved, conditions folded in), based on `dev` 641d9c2. One integration PR, `feature/issue-732-story-data-consistency` → `dev`.
 Children: #705, #706, #725, #726, #707, #710 (all open, no nested sub-issues, no external
 prerequisites). #705 and #726 are high risk under `CLAUDE.md` (publish gate; `images` map on the
 body-HTML render path); the others are normal risk.
@@ -146,6 +146,21 @@ locks, before any publication write) pass through it. The direct route's stale-t
 precedes validation; otherwise direct publish answers 400. Bulk answers 200 with a per-key
 failure, continues with the other keys and builds only when at least one key succeeded. A refusal
 changes no status, token, snapshot, revision, export or build for that key.
+
+* **Every row being published is checked.** PostgreSQL snapshots each requested, non-omitted
+  locale row from its own columns, and a restore or the original stub import can leave the two
+  rows of a pair unequal. The gate therefore examines every requested, non-omitted physical
+  working row for `XX` and for an own `generated` key — at preflight and again under the pair
+  lock before any publication write — not only the projected shared fields. A violation on the
+  secondary row alone refuses the whole key atomically; retained snapshots of other stories are
+  neither rewritten nor rejected.
+* **A stray key has its own message.** The key check is an own-property check, not truthiness:
+  `generated: null`, a malformed object or an empty detail list blocks publication although no
+  detail is recognized as outstanding. That refusal is the fixed
+  `expedition details need review: check them and save the draft again`. An ordinary editor save
+  resubmits the numeric point, the server recomputes provenance and drops the stray key, and the
+  retry publishes with the authored coordinates and other point keys intact. Nothing is cleaned up
+  on `GET` or on Publish itself.
 
 A story published before this change with `XX` stays live and untouched at the same URL; its next
 publish requires completed details.
@@ -464,3 +479,18 @@ no-mutation tests, details-before-links ordering, validation before normalizatio
 the wrong-origin check, delimiter-accurate export tests, JSON line escapes, emitted key length,
 importer overwrite mode and typed input, fixture migration without blanket confirmation, 409
 precedence) are folded into the sections above.
+
+**D3** (commit `a6f70b9`, SHA-256 `a21cc00c0600f18c61fb52c743c5d4f3f183d729590292479be40cc089803061`)
+— **approved with conditions**: all six D2 blockers resolved; two clarifications of #705's publish
+gate required before that task starts. Both are folded into "Publish gate (server)" above (every
+physical row checked at preflight and under lock; fixed review-and-save guidance for a stray
+`generated` key), with their tests: a clean primary and a requested secondary carrying only `XX`
+or only a non-protocol key, direct and bulk on PostgreSQL, snapshots and token unchanged; a falsy
+or malformed stored key through refusal → ordinary save → successful publish without losing
+authored values. Implementation notes from that review that the text already implies: create
+versus update is decided by pair existence under the lock; `confirmedDetails: []` is distinct
+from an absent key, including on re-stash; the stash comparison captures the stored pair before
+the restore replaces the baseline; the lookup affirms actual fills only, not reset or unchanged
+loaded values; a provider request counts as issued only once the transport actually sends it;
+date reads use an explicit text projection, including receipt and media reads; fresh image
+entries are built without prototype-sensitive assignment; the feed keeps `byLocale` order.
