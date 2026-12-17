@@ -463,9 +463,10 @@ builds one validated route inventory and one prepared navigation lookup per cont
 (`site/src/lib/site-inventory.ts`) and passes the navigation to `Base.astro` through the
 `layout` prop. `Base.astro` only marks the current link, and `404.astro` builds its own
 inventory once, so route validation and navigation warnings run about twice per build
-instead of once per page (#714). Nothing is memoized at module level: Astro reuses the
-module across the uploader's in-process rebuilds and clears only its route cache, so a
-module-level value would outlive its snapshot. Standalone `npm run dev`,
+instead of once per page (#714). Nothing is memoized at module level. The uploader runs
+each build in a fresh child process, but under `astro dev` and in any rebuild inside one
+process Astro keeps the module and clears only its route cache, so a module-level value
+would outlive its snapshot there. Standalone `npm run dev`,
 `astro check` and CI read the same Postgres truth without a snapshot. `site/test/built/routes.test.ts`
 compares the real four-mode build inventory against independently specified expected routes
 and checks single-language output for disabled-row markers. `npm run test:built-contracts`

@@ -231,7 +231,9 @@ explicit missing marker for a key with no row. It carries no EXIF, GPS, uploader
 or impact, so authors and admins get the same answer. Both routes are reads sent as
 POST: `READ_ONLY_POST_ROUTES` (`server-context.ts`) exempts exactly these two POST
 routes from write admission, so they still answer while storage is read-only. A
-handler added to that list must never write (#723).
+handler added to that list must never write (#723). Neither route is rate-limited:
+each needs a session and does one bounded, indexed read (32 KiB body, at most 100
+keys), which is less work than the Media listing the same user may request.
 
 `data-owner.ts` holds the owned Node-API filesystem lock **before** acquiring the
 existing PostgreSQL owner. The stable lock file is `.storage-owner.lock` in the

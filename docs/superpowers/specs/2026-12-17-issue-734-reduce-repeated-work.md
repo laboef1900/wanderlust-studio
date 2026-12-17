@@ -1,11 +1,12 @@
 # Reduce repeated work in the CMS, site builds and backup listings (#734)
 
-Design D2.1 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
+Design D2.2 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
 
 Routine actions must stop processing a whole collection when one item, one batch or one reusable
 snapshot value is enough. Every child keeps its observable results: the same responses, ordering,
-language-mode behavior, access rules and fail-closed cleanup. No schema, dump format, route, slug,
-copy or visual change is part of this epic.
+language-mode behavior, access rules and fail-closed cleanup. No schema, dump format, public
+route, slug, copy or visual change is part of this epic. It adds one authenticated, read-only
+admin route, `POST /media/status` (#723).
 
 ## Shared rules
 
@@ -84,6 +85,9 @@ copy or visual change is part of this epic.
   second ([publication-state contract](2026-10-27-issue-316-publication-state-contract.md)).
 - The release is read on every call as today. No manifest or fact is cached, so a promotion between
   two calls is always observed.
+- One deliberate difference: a malformed row of another story used to fail the whole read, so every
+  single-story answer became `unavailable`. A point read does not see that row. The requested
+  story's own answer is unchanged.
 - Proof: `publication.test.ts` compares `one(key)` with `from(await read(), key)` for present,
   absent, invalid and failing facts under `none`, `unknown` and `known` releases, and asserts the
   full fact read is not used by `one()`; `publication.integration.test.ts` compares point and
@@ -95,9 +99,11 @@ copy or visual change is part of this epic.
 ### Media: status-only encoding poll (#723)
 
 - New `POST /media/status` — `requireAuth`, `bodyLimit` 32 KiB, `Cache-Control: no-store`. The body
-  is `{ keys }` with 1–100 distinct strings, each within the stored key length limit; any other
-  shape is 400. Response `{ items }` in request order, each
-  `{ key, status, error, thumbSrc, fullSrc, variantBytes }` or `{ key, missing: true }`.
+  is `{ keys }` with 1–100 distinct strings, each within the stored key length limit and free of
+  NUL (PostgreSQL text cannot hold one, so no stored key has it); any other shape is 400. Response
+  `{ items }` in request order, each `{ key, status, error, thumbSrc, fullSrc, variantBytes }` or
+  `{ key, missing: true }`. The route is not rate-limited, like `/media/lookup`: it needs a
+  session and does one bounded indexed read.
 - One key never fails the batch. Every key is looked up by exact match in the one parameterized
   store read, as the item GET does today, and only a key with no row is answered
   `{ key, missing: true }`. The read never touches the filesystem, so it does not apply
@@ -203,14 +209,17 @@ copy or visual change is part of this epic.
   injectable so tests stay deterministic.
 - A new, replaced or touched file is read with the full validation, and a removed file's entry is
   dropped.
-- A dump whose bytes were read and then failed the decode stage is remembered as **untrusted** for
-  that identity, so an unchanged damaged dump is not decoded on every request. A failure in the I/O
-  stage (open, stat, type or link count, read) is never remembered.
+- A dump whose bytes were read and then failed the decode stage in a way that depends only on those
+  bytes (a corrupt or truncated gzip stream, a JSON syntax error, a validation error) is remembered
+  as **untrusted** for that identity, so an unchanged damaged dump is not decoded on every request.
+  Any other decode failure, such as a failed allocation, and any failure in the I/O stage (open,
+  stat, type or link count, read) is never remembered and is retried on the next call.
 - Consumers: `listRouteArchives` is tolerant (an untrusted or unreadable dump contributes no
   archive, valid sets stay listed); the pin reader, `sweepOrphanRouteArchives` and `pruneBackups`
   are strict (any untrusted or unreadable retained dump throws `BackupError` before anything is
   deleted). `main.ts` creates one index for the `db` backup directory and gives it to the backup
-  service and the pin reader.
+  service and the pin reader. The index carries its directory, and every consumer refuses an
+  index built for another directory before it reads or deletes anything.
 - Without an index argument the exported functions behave as today: listing, sweep and prune read
   every dump on each call, and `createRouteManifestPinReader(dir)` keeps a private index of its own,
   since it already caches by identity today.
@@ -241,20 +250,42 @@ exemption (#723). #711 and #715 are normal risk.
 - **#714:** an inventory from another snapshot must never reach a page; props carry it, nothing else.
 - **#712:** all journey rows come from one snapshot; published locales come from one batch read.
 
+## Rollback
+
+Each child is one merge on the integration branch and is reverted alone. None of them persists,
+migrates or reformats anything.
+
+- **#723:** revert the route, the store method, the `READ_ONLY_POST_ROUTES` entry and both client
+  files (`media-api.js`, `media-browser.js`) together. A client that still polls `/media/status`
+  on a server without the route gets 404 every round and its tiles never update.
+- **#714:** revert the dispatcher, `Base.astro` and the page components together. The published
+  route set and the active navigation links of each language mode are the same before and after,
+  so no URL moves in either direction.
+- **#711, #712, #713, #715:** revert the merge; callers return to the full reads.
+- **#728:** see its section.
+
 ## Scoped design gate
 
 `CLAUDE.md` “Change Risk and Required Rigor” (High), “Git Workflow” and “Definition of Done”
 require explicit human approval of high-risk changes, and #728 asks for owner approval before
-merging. Only a pre-implementation human design pause is replaced here. The source is the owner's
-task prompt of 2026-12-17 to the orchestrating agent for parent issue #734, section “Scoped
-authorization for AI design approval”; it is not part of the GitHub issue text. It covers this
-repository and the eight issues above, to allow autonomous implementation. Impeccable is used in
-`optimize` mode for #711 and #723, which has no design pause of its own. Risk: an AI reviewer may
-miss a race, a stale reuse or a fail-open cleanup. Controls: independent high-effort review of
-this revision before any code and of material revisions, equivalence and bounded-count tests,
-PostgreSQL integration and real-browser verification, independent integrated review, required CI
-and an unmerged draft PR. Expires at final PR handoff or abandonment. No policy change: owner
-approval before merge remains required.
+merging. Only a pre-implementation human design pause is replaced here.
+
+- **Waived rule:** the human design pause before implementation, for this repository and the
+  eight issues above. Impeccable is used in `optimize` mode for #711 and #723, which has no
+  design pause of its own.
+- **Approver:** the repository owner, @laboef1900, in the task prompt of 2026-12-17 to the
+  orchestrating agent for parent issue #734, section “Scoped authorization for AI design
+  approval”. The prompt is not stored in the repository or the issue; this section and the
+  description of PR #741 are the durable record.
+- **Reason:** autonomous implementation of the specified changes.
+- **Risk:** an AI reviewer may miss a race, a stale reuse or a fail-open cleanup.
+- **Controls:** independent high-effort review of this design before any code and of material
+  revisions, equivalence and bounded-count tests, PostgreSQL integration and real-browser
+  verification, independent integrated review, required CI and an unmerged draft PR.
+- **Expiry:** the final handoff of PR #741 or its abandonment, and 2026-12-31 at the latest. It
+  authorizes nothing after that.
+- **Not waived:** owner approval before merge. #712, #713, #714, #723 and #728 are high risk and
+  each needs it.
 
 **Independent decision.** Claude Opus 5.5 (high) blocked D1 (`599d1096`) on one finding: the
 prepared navigation item did not say whether it may be current, so a manual relative link to the
