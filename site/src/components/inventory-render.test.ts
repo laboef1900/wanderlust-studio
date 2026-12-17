@@ -53,16 +53,20 @@ async function renderSite(mode: SiteLanguage, stories: number) {
   vi.mocked(buildSiteInventory).mockClear();
   vi.mocked(publicRoutes).mockClear();
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const container = await AstroContainer.create();
   const pages = new Map<string, string>();
-  for (const { params, props } of await getStaticPaths()) {
-    pages.set(props.route.path, await container.renderToString(Dispatcher, {
-      params, props: { ...props }, request: new Request(`https://simonswanderlust.com${props.route.path}`),
-    }));
+  let messages: string[];
+  try {
+    const container = await AstroContainer.create();
+    for (const { params, props } of await getStaticPaths()) {
+      pages.set(props.route.path, await container.renderToString(Dispatcher, {
+        params, props: { ...props }, request: new Request(`https://simonswanderlust.com${props.route.path}`),
+      }));
+    }
+    pages.set('/404.html', await container.renderToString(NotFound, { request: new Request('https://simonswanderlust.com/404.html') }));
+    messages = warn.mock.calls.map(([message]) => String(message));
+  } finally {
+    warn.mockRestore();
   }
-  pages.set('/404.html', await container.renderToString(NotFound, { request: new Request('https://simonswanderlust.com/404.html') }));
-  const messages = warn.mock.calls.map(([message]) => String(message));
-  warn.mockRestore();
   return { pages, counts: {
     inventories: vi.mocked(buildSiteInventory).mock.calls.length,
     routeInventories: vi.mocked(publicRoutes).mock.calls.length,

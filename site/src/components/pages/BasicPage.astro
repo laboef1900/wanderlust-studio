@@ -5,8 +5,8 @@ import GalleryIsland from '../GalleryIsland.astro';
 import type { Locale } from '../../i18n/ui';
 import type { PageLayout } from '../../lib/site-inventory';
 
-/** `alternates` come from the dispatcher's inventory (`pageAlternates`), never a rebuilt route list. */
-interface Props { locale: Locale; pageId: string; layout: PageLayout; alternates?: Record<Locale, string> }
+/** `alternates` come from the dispatcher's inventory (`pageAlternates`); required so no caller can drop hreflang silently. */
+interface Props { locale: Locale; pageId: string; layout: PageLayout; alternates: Record<Locale, string> | undefined }
 const { locale, pageId, layout, alternates } = Astro.props;
 const entry = await getEntry('pages', pageId);
 if (!entry || entry.data.locale !== locale || entry.data.key === 'about') throw new Error('Missing published basic page');
