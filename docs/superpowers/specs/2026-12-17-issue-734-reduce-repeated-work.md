@@ -1,6 +1,6 @@
 # Reduce repeated work in the CMS, site builds and backup listings (#734)
 
-Design D2 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
+Design D2.1 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
 
 Routine actions must stop processing a whole collection when one item, one batch or one reusable
 snapshot value is enough. Every child keeps its observable results: the same responses, ordering,
@@ -95,12 +95,15 @@ copy or visual change is part of this epic.
 ### Media: status-only encoding poll (#723)
 
 - New `POST /media/status` — `requireAuth`, `bodyLimit` 32 KiB, `Cache-Control: no-store`. The body
-  is `{ keys }` with 1–100 distinct strings; any other shape is 400. Response `{ items }` in request
-  order, each `{ key, status, error, thumbSrc, fullSrc, variantBytes }` or `{ key, missing: true }`.
-- One key never fails the batch. A key that does not pass `assertSafeKey` is answered
-  `{ key, missing: true }` without reaching the store, as is a key with no row; safe keys are read
-  together. The marker means "no such photo here". It is not the stored status `missing` that
-  media-sync sets on a row whose files are gone; that status is reported in `status` like any other.
+  is `{ keys }` with 1–100 distinct strings, each within the stored key length limit; any other
+  shape is 400. Response `{ items }` in request order, each
+  `{ key, status, error, thumbSrc, fullSrc, variantBytes }` or `{ key, missing: true }`.
+- One key never fails the batch. Every key is looked up by exact match in the one parameterized
+  store read, as the item GET does today, and only a key with no row is answered
+  `{ key, missing: true }`. The read never touches the filesystem, so it does not apply
+  `assertSafeKey`: a stored row with an unsafe key keeps reporting its real status and stops being
+  polled once it fails. The marker means "no such photo here". It is not the stored status
+  `missing` that media-sync sets on a row whose files are gone; that status is reported in `status`.
 - One store read backs it: `MediaStore.encodingStatus(keys)` in both stores. The handler must not
   call the usage corpus, the impact corpus, the publication projection, gallery-pending or the
   variant listing, and must not write.
@@ -129,10 +132,11 @@ copy or visual change is part of this epic.
 - Proof: the polling scenario in `media-browser-dom.test.ts` asserts one status request per round
   for several tiles, no item reads while the panel is closed, in-place tile updates, the ready flip,
   the single versions refresh, a `missing` answer for a closed and for an open photo, and a round
-  that contains one unaddressable key while the other tiles still update; `media-routes.test.ts`
-  covers processing, ready, failed, stored-`missing` and absent keys, an unsafe key answered per key
-  beside safe ones, malformed bodies, non-admin access, read-only storage (status and lookup answer,
-  a real write gets 503), and spies proving no usage, impact or publication reads.
+  that contains one absent key while the other tiles still update; `media-routes.test.ts` covers
+  processing, ready, failed, stored-`missing` and absent keys, a stored row whose key fails
+  `assertSafeKey` answered with its real status beside safe ones, malformed bodies, non-admin
+  access, read-only storage (status and lookup answer, a real write gets 503), and spies proving no
+  usage, impact or publication reads.
 
 ### Site build: one route and navigation inventory per content snapshot (#714)
 
@@ -140,8 +144,9 @@ copy or visual change is part of this epic.
   `publicRoutes` inventory and a prepared navigation lookup per enabled locale. Each prepared item
   carries its href, label, external flag and whether it may ever be marked current: only `builtin`
   and `page` items may, a `path` or `external` item never is, exactly as `resolveNavigation` decides
-  today. `[...path].astro` builds the inventory once in `getStaticPaths`, from the same
-  `getCollection`/`getEntry` reads, and passes the layout data through props next to `route`.
+  today. A locale that is not enabled gets empty slots, as today. `[...path].astro` builds the
+  inventory once in `getStaticPaths`, from the same `getCollection`/`getEntry` reads, and passes the
+  layout data through props next to `route`.
 - `Base.astro` receives that prepared data and computes only the page-specific `current` flag: true
   when the item may be current and `normalizePublicPath(href)` equals
   `normalizePublicPath(Astro.url.pathname)`. It no longer reads the collections or calls
@@ -160,10 +165,11 @@ copy or visual change is part of this epic.
   (not current) and the `stories` builtin on the home page (`/#stories`, current); two consecutive
   inventories with changed content and navigation show neither leaks into the other; a spy on the
   real module counts inventory constructions and route validations as rendered pages grow.
-- The same bound is shown on the real render path: in a populated multi-page fixture build, a
-  relative-target navigation warning and a grandfathered-story warning each appear once per
-  inventory, not once per page. `astro check`, `npm run build` and `npm run test:built-contracts`
-  stay green.
+- The same bound is shown on the real render path: in a populated multi-page fixture build the
+  warning counts do not grow with the number of pages. Expect one relative-target navigation
+  warning per enabled locale per inventory and one grandfathered-story warning per inventory, with
+  two inventories in a build (the dispatcher and `404.astro`); do not assert a literal one.
+  `astro check`, `npm run build` and `npm run test:built-contracts` stay green.
 
 ### Overview map: number pins in one pass (#715)
 
@@ -189,10 +195,12 @@ copy or visual change is part of this epic.
   recorded identity; this check runs on every call. Because the identity is taken before the bytes
   are read, a replacement during a read can only leave newer facts under an older identity, and the
   next call reads again. A hit never returns facts for content older than its identity.
-- An entry recorded less than two seconds after its file's change time is not served as a hit; it
-  is read again. This covers filesystems whose timestamps are too coarse to show a same-size
-  rewrite in place. Reads repeat only inside that window; the first call after it records an entry
-  that later calls use. The clock is injectable so tests stay deterministic.
+- Two-second rule: the entry records the clock reading taken at the `fstat`, before the bytes are
+  read. It is served as a hit only when that reading is at least two seconds after the file's
+  change time; otherwise the file is read again. This covers filesystems whose timestamps are too
+  coarse to show a same-size rewrite in place, however long decoding takes. Reads repeat only
+  inside that window, and a filesystem clock that runs ahead only causes more reads. The clock is
+  injectable so tests stay deterministic.
 - A new, replaced or touched file is read with the full validation, and a removed file's entry is
   dropped.
 - A dump whose bytes were read and then failed the decode stage is remembered as **untrusted** for
@@ -256,6 +264,13 @@ per-key isolation for #723, the read stages, identity order, two-second rule and
 for #728, proofs on the real render, decode and statement paths, shared test files at merge, the
 `canWrite` wording and the source of this authorization. A first review attempt on GPT-6.3 Astra
 ended on a provider usage limit before any finding and has no bearing on the decision.
+
+The same reviewer **approved D2** (`08c67fdb`) with no blocking finding and four notes it asked to
+be applied without another design round. D2.1 applies exactly those: #723 looks every key up by
+exact match instead of filtering unsafe keys, so a stored row with an unsafe key behaves as today;
+#728 measures the two-second rule from the clock reading at the `fstat`; #714 states the expected
+warning counts per locale and per inventory and the empty navigation of a locale that is not
+enabled.
 
 ## Delivery and proof
 
