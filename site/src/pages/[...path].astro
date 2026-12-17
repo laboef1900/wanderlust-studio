@@ -1,33 +1,35 @@
 ---
-import { getCollection } from 'astro:content';
+import { getCollection, getEntry } from 'astro:content';
 import HomePage from '../components/pages/HomePage.astro';
 import AboutPage from '../components/pages/AboutPage.astro';
 import MapPage from '../components/pages/MapPage.astro';
 import RegionPage from '../components/pages/RegionPage.astro';
 import StoryPage from '../components/pages/StoryPage.astro';
-import { publicRoutes, type PublicRoute } from '../lib/public-routes';
+import { buildSiteInventory, dispatchProps, type DispatchProps } from '../lib/site-inventory';
 import JourneyPage from '../components/pages/JourneyPage.astro';
 import JourneysPage from '../components/pages/JourneysPage.astro';
 import BasicPage from '../components/pages/BasicPage.astro';
 import { siteLanguage } from '../lib/site-language';
 
 export async function getStaticPaths() {
-  const [trips, pages, journeys] = await Promise.all([
-    getCollection('trips'), getCollection('pages'), getCollection('journeys'),
+  const [trips, pages, journeys, navigation] = await Promise.all([
+    getCollection('trips'), getCollection('pages'), getCollection('journeys'), getEntry('navigation', 'site'),
   ]);
-  return publicRoutes(trips, siteLanguage(), { pages, journeys }).map((route) => ({
-    params: { path: route.path.slice(1, -1) || undefined },
-    props: { route },
+  // One inventory per snapshot: Astro keeps these props for this build (or until a dev content reload).
+  const inventory = buildSiteInventory({ trips, pages, journeys, navigation: navigation?.data }, siteLanguage());
+  return dispatchProps(inventory).map((props) => ({
+    params: { path: props.route.path.slice(1, -1) || undefined },
+    props,
   }));
 }
-interface Props { route: PublicRoute }
-const { route } = Astro.props;
+type Props = DispatchProps;
+const { route, layout, alternates } = Astro.props;
 ---
 
-{route.kind === 'home' && <HomePage locale={route.locale} />}
-{route.kind === 'about' && <AboutPage locale={route.locale} />}
-{route.kind === 'map' && <MapPage locale={route.locale} />}
-{route.kind === 'regions' && <RegionPage locale={route.locale} />}
-{route.kind === 'region' && <RegionPage locale={route.locale} region={route.region} />}
-{route.kind === 'story' && <StoryPage trip={route.trip} journeyPosition={route.journeyPosition} />}
-{route.kind === 'page' && <BasicPage locale={route.locale} pageId={route.page.id} />}{route.kind === 'journey' && <JourneyPage journey={route.journey} />}{route.kind === 'journeys' && <JourneysPage locale={route.locale} journeys={route.journeys} />}
+{route.kind === 'home' && <HomePage locale={route.locale} layout={layout} />}
+{route.kind === 'about' && <AboutPage locale={route.locale} layout={layout} />}
+{route.kind === 'map' && <MapPage locale={route.locale} layout={layout} />}
+{route.kind === 'regions' && <RegionPage locale={route.locale} layout={layout} />}
+{route.kind === 'region' && <RegionPage locale={route.locale} region={route.region} layout={layout} />}
+{route.kind === 'story' && <StoryPage trip={route.trip} journeyPosition={route.journeyPosition} layout={layout} />}
+{route.kind === 'page' && <BasicPage locale={route.locale} pageId={route.page.id} alternates={alternates} layout={layout} />}{route.kind === 'journey' && <JourneyPage journey={route.journey} layout={layout} />}{route.kind === 'journeys' && <JourneysPage locale={route.locale} journeys={route.journeys} layout={layout} />}

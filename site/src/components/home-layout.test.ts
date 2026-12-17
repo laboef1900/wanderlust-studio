@@ -4,6 +4,8 @@ import { experimental_AstroContainer as AstroContainer } from 'astro/container';
 import HomePage from './pages/HomePage.astro';
 import { pathOf, type Trip } from '../lib/trips';
 import { ui } from '../i18n/ui';
+import { siteLanguage } from '../lib/site-language';
+import { buildSiteInventory } from '../lib/site-inventory';
 
 const content = vi.hoisted(() => ({ trips: [] as Trip[] }));
 vi.mock('astro:content', () => ({
@@ -54,7 +56,7 @@ describe('HomePage navigation and MapTeaser pins', () => {
     const container = await AstroContainer.create();
     const doc = documentOf(
       await container.renderToString(HomePage, {
-        props: { locale: 'en' },
+        props: { locale: 'en', layout: buildSiteInventory({ trips: content.trips, pages: [], journeys: [], navigation: undefined }, siteLanguage()).layout },
         request: new Request('https://simonswanderlust.com/'),
       }),
     );

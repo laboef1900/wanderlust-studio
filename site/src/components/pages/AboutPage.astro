@@ -1,5 +1,6 @@
 ---
 import Base from '../../layouts/Base.astro';
+import type { PageLayout } from '../../lib/site-inventory';
 import GalleryIsland from '../GalleryIsland.astro';
 import RemoteImage from '../RemoteImage.astro';
 import { getCollection, getEntry, render } from 'astro:content';
@@ -13,9 +14,10 @@ import { localeAlternates } from '../../lib/seo';
 
 interface Props {
   locale: Locale;
+  layout: PageLayout;
 }
 
-const { locale } = Astro.props;
+const { locale, layout } = Astro.props;
 const t = useTranslations(locale);
 const portrait = identityPortrait(locale);
 const stats = tripStats(byLocale(await getCollection('trips'), locale));
@@ -33,6 +35,7 @@ const description = entry?.data.description || t('about.title');
   title={t('about.title')}
   description={description}
   locale={locale}
+  layout={layout}
   alternates={localeAlternates(aboutPath)}
 >
   <section class="mx-auto max-w-6xl px-5 py-14">

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -32,7 +32,7 @@ try {
   await run(process.execPath, ['../uploader/scripts/copy-legal.mjs', 'site'], { cwd: siteRoot });
   await cp(publicSource, join(root, 'public'), { recursive: true });
   for (const mode of modes) {
-    for (const scenario of ['routes', 'pages', 'journeys']) {
+    for (const scenario of ['routes', 'pages', 'journeys', 'bounded']) {
       const schema = 'built_' + randomUUID().replaceAll('-', '');
       await owner.query(`CREATE SCHEMA ${schema}`);
       const connection = new URL(databaseUrl);
@@ -47,11 +47,12 @@ try {
           const output = join(root, scenario, mode.name, ...(state ? [state] : []));
           const cache = output + '-cache';
           const config = { root: siteRoot, publicDir: join(root, 'public'), outDir: output, cacheDir: cache, vite: { envDir: join(root, 'empty-env') } };
-          await run(process.execPath, ['--input-type=module', '--eval', `import { build } from 'astro'; await build(${JSON.stringify(config)});`], {
+          const { stdout, stderr } = await run(process.execPath, ['--input-type=module', '--eval', `import { build } from 'astro'; await build(${JSON.stringify(config)});`], {
             cwd: siteRoot, env: { ...env, DATABASE_URL: connection.href, SITE_IDENTITY_JSON: JSON.stringify(identity), PUBLIC_BASE_URL: 'https://images.fixture.test', ASTRO_TELEMETRY_DISABLED: '1' },
             timeout: 120_000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
           });
           console.log(`Built ${scenario}/${mode.name}${state ? '/' + state : ''}`);
+          return { output, log: stdout + stderr };
         };
         const story = async (key: string, slugs: Record<string, string>, region = 'europe', published = true, track?: unknown) => {
           for (const locale of ['de', 'en'] as const) {
@@ -91,7 +92,7 @@ try {
             { kind: 'path', href: { de: '/missing-289/', en: '/missing-289/' }, label: { de: 'Missing', en: 'Missing' } },
           ], footer: [{ kind: 'page', target: 'legal' }], legal: [] }]);
           await build('configured');
-        } else {
+        } else if (scenario === 'journeys') {
           await story('a', { de: 'a', en: 'a' }, 'europe', true, { version: 1, type: 'MultiLineString', coordinates: [[[1, 2], [3, 4]], [[5, 6], [7, 8]]] });
           await story('c', { de: 'c', en: 'c' }, 'europe', true, { version: 1, type: 'MultiLineString', coordinates: [[[90, 20], [91, 21]]] });
           await story('n', { de: 'n', en: 'n' });
@@ -109,6 +110,31 @@ try {
           await build('live');
           await pool.query(`UPDATE journeys SET published_snapshot=jsonb_set(published_snapshot,'{members}', CASE WHEN published_snapshot->'members' ? 'a' THEN '["b"]'::jsonb ELSE '["d"]'::jsonb END)`);
           await build('dormant');
+        } else {
+          // #714: route validation and navigation preparation run once per inventory, not once per page.
+          // A grandfathered story slug (app-reserved `posts` in the primary namespace) warns once per
+          // route validation; a manual link that is not emitted warns once per enabled locale per inventory.
+          const secondary = mode.primary === 'de' ? 'en' : 'de';
+          await story('grandfathered', { [mode.primary]: 'posts', [secondary]: 'grandfathered' });
+          await pool.query('UPDATE site_nav SET config=$1', [{ version: 1, header: [{ kind: 'builtin', target: 'stories' }],
+            footer: [{ kind: 'path', href: { de: '/missing-714/', en: '/missing-714/' }, label: { de: 'Missing', en: 'Missing' } }], legal: [] }]);
+          // Occurrences, not lines: build progress output may share a line with a warning.
+          const observe = async ({ output, log }: { output: string; log: string }) => ({
+            pages: (await readdir(output, { recursive: true })).filter((file) => file.endsWith('.html')).length,
+            routeValidations: log.split(`Conflicting public routes at /posts/: story:grandfathered:${mode.primary} and app:posts`).length - 1,
+            navigation: Object.fromEntries(['de', 'en'].map((locale) => [locale, log.split(`Navigation footer/${locale}: relative target is not emitted`).length - 1])),
+          });
+          const small = await observe(await build('small'));
+          for (let index = 0; index < 8; index++) await story(`bounded-${index}`, { de: `begrenzt-${index}`, en: `bounded-${index}` });
+          const large = await observe(await build('large'));
+          console.log(`Bounded warnings ${mode.name}: ${JSON.stringify({ small, large })}`);
+          assert(large.pages >= small.pages + 8 * mode.locales.length, `${mode.name}: the larger fixture must render more pages`);
+          assert.deepEqual({ ...large, pages: 0 }, { ...small, pages: 0 }, `${mode.name}: warnings must not grow with the number of pages`);
+          const inventories = 2; // the dispatcher's getStaticPaths and 404.astro
+          assert.equal(small.routeValidations, inventories, `${mode.name}: one grandfathered-story warning per inventory`);
+          for (const locale of ['de', 'en'] as const) {
+            assert.equal(small.navigation[locale], mode.locales.includes(locale) ? inventories : 0, `${mode.name}: one navigation warning per enabled locale per inventory`);
+          }
         }
       } finally {
         await pool.end();

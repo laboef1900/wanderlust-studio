@@ -10,8 +10,11 @@ import NotFound from '../pages/404.astro';
 import { GET as feed } from '../pages/[...locale]/rss.xml';
 import { homePath, aboutPath, mapPath, regionPath, rssPath } from '../lib/paths';
 import { pathOf, type Trip } from '../lib/trips';
-import type { SiteLanguage } from '../lib/site-language';
+import { siteLanguage, type SiteLanguage } from '../lib/site-language';
+import { buildSiteInventory } from '../lib/site-inventory';
 import { ui, type Locale } from '../i18n/ui';
+// The layout data the dispatcher prepares from the same mocked snapshot.
+const layout = () => buildSiteInventory({ trips: content.trips, pages: [], journeys: [], navigation: undefined }, siteLanguage()).layout;
 
 const content = vi.hoisted(() => ({ trips: [] as Trip[] }));
 vi.mock('astro:content', () => ({
@@ -52,7 +55,7 @@ describe('configured public language rendering', () => {
     for (const locale of language.locales) {
       for (const component of [HomePage, MapPage]) {
         const document = documentOf(await container.renderToString(component, {
-          props: { locale }, request: new Request(`https://simonswanderlust.com${component === HomePage ? homePath(locale) : mapPath(locale)}`),
+          props: { locale, layout: layout() }, request: new Request(`https://simonswanderlust.com${component === HomePage ? homePath(locale) : mapPath(locale)}`),
         }));
         const main = document.querySelector('main')!;
         expect(document.querySelectorAll('h1')).toHaveLength(1);
@@ -73,11 +76,11 @@ describe('configured public language rendering', () => {
     for (const locale of language.locales) {
       const current = trip(locale);
       const pageCases = [
-        { component: HomePage, props: { locale }, path: homePath(locale), primary: homePath(language.primary) },
-        { component: AboutPage, props: { locale }, path: aboutPath(locale), primary: aboutPath(language.primary) },
-        { component: MapPage, props: { locale }, path: mapPath(locale), primary: mapPath(language.primary) },
-        { component: RegionPage, props: { locale, region: 'europe' }, path: regionPath('europe', locale), primary: regionPath('europe', language.primary) },
-        { component: StoryPage, props: { trip: current }, path: pathOf(current), primary: pathOf(trip(language.primary)) },
+        { component: HomePage, props: { locale, layout: layout() }, path: homePath(locale), primary: homePath(language.primary) },
+        { component: AboutPage, props: { locale, layout: layout() }, path: aboutPath(locale), primary: aboutPath(language.primary) },
+        { component: MapPage, props: { locale, layout: layout() }, path: mapPath(locale), primary: mapPath(language.primary) },
+        { component: RegionPage, props: { locale, region: 'europe', layout: layout() }, path: regionPath('europe', locale), primary: regionPath('europe', language.primary) },
+        { component: StoryPage, props: { trip: current, layout: layout() }, path: pathOf(current), primary: pathOf(trip(language.primary)) },
       ];
       for (const page of pageCases) {
         const document = documentOf(await container.renderToString(page.component, {
@@ -129,8 +132,8 @@ describe('configured public language rendering', () => {
     content.trips = [trip(primary)];
     const container = await AstroContainer.create();
     for (const page of [
-      { component: StoryPage, props: { trip: trip(primary) }, path: pathOf(trip(primary)) },
-      { component: RegionPage, props: { locale: primary, region: 'europe' }, path: regionPath('europe', primary) },
+      { component: StoryPage, props: { trip: trip(primary), layout: layout() }, path: pathOf(trip(primary)) },
+      { component: RegionPage, props: { locale: primary, region: 'europe', layout: layout() }, path: regionPath('europe', primary) },
     ]) {
       const document = documentOf(await container.renderToString(page.component, { props: page.props, request: new Request(`https://simonswanderlust.com${page.path}`) }));
       expect(document.querySelectorAll('link[hreflang]')).toHaveLength(0);
