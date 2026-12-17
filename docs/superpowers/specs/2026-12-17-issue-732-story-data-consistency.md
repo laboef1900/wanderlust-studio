@@ -519,3 +519,24 @@ model, the transition table or a published contract.
 5. **#725 — the issued-request flag is set at the transport boundary**, immediately before the
    provider fetch, so a refusal inside the transport before any fetch is not counted as sent.
 6. The rollback-inventory test no longer depends on row order.
+
+Re-review at `076d01e` (same reviewer) confirmed corrections 3–6 and found corrections 1 and 2
+incomplete. Accepted:
+
+7. **#705 — a recovery copy without `confirmedDetails` is trusted only against its own base.**
+   The "different value → affirmed" rule holds only when the stored pair the editor compares with
+   is the version the copy was based on (same base token). When the stored pair is newer, or the
+   base is unknown, authorship cannot be established: every expedition detail of that copy is
+   restored visibly but unaffirmed, so "use my copy" adopts the newer stored details and a
+   recovered value replaces one only after the author enters it. A copy that records
+   `confirmedDetails` keeps its explicit affirmations in every ordering.
+8. **#705 — repair eligibility is the gate's own condition.** The pair read the editor loads
+   carries a boolean `detailsRepair`, true exactly when the primary projection has no outstanding
+   detail but the publish gate would refuse some requested physical row (a stray `generated` key
+   of any shape, the valid empty list included, or a secondary row that alone is outstanding).
+   It permits one explicit Save of a clean form, which rewrites both rows from the shared fields
+   and clears the condition; a second clean Save is a no-op. Nothing is written on `GET` or on
+   Publish, and no other row state is exposed. Each physical row whose numeric point is unchanged
+   keeps its own other point keys.
+9. **#705 — after reconciling a rebase, the country-lookup status and its centre action are
+   refreshed** without filling a value or changing an affirmation.
