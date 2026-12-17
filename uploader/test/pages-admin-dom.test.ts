@@ -21,6 +21,12 @@ const impact = (key: string, version = navigationUpdatedAt) => ({
 });
 const response = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 type Reply = { ok: boolean; status: number; json(): Promise<unknown> } | undefined;
+function stalledRead(phase: string, signal: RequestInit['signal']) {
+  const stalled = new Promise<never>((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  return phase === 'headers' ? stalled : { ok: true, status: 200, json: () => stalled };
+}
 type Intercept = (url: string, init: RequestInit) => Reply | Promise<Reply>;
 type Request = { url: string; init: RequestInit };
 const deletions = (requests: Request[]) => requests.filter(({ init }) => init.method === 'DELETE').map(({ init }) => JSON.parse(String(init.body)));
@@ -170,6 +176,35 @@ async function localDraft(key = 'contact') {
 }
 
 describe('interrupted page load and owner epochs', () => {
+  for (const path of ['/auth/me', '/language', '/pages']) {
+    it.each(['headers', 'body'])(`allows manual Continue after stalled ${path} %s without revealing the draft`, async phase => {
+      const storage = await localDraft(), original = [...storage];
+      let reads = 0, auth = 0;
+      const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url, init) {
+        if (url === path && ++reads === 2) return stalledRead(phase, init.signal);
+        if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      } });
+      h.dispatch('focus'); await settle();
+      await answer(h.dom, 'ok');
+      h.resume().click(); await settle();
+      expect(h.resume().disabled).toBe(true);
+      h.flushStash(); await settle();
+      expect(h.resume().hidden).toBe(false);
+      expect(h.resume().disabled).toBe(false);
+      expect(h.check().disabled).toBe(true);
+      expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeResumeTimeout);
+      expect(h.el('deTitle').value).toBe('de title');
+      expect(h.el('adminConfirm').open).toBe(false);
+      expect([...storage]).toEqual(original);
+      expect(h.session.size).toBe(0);
+      expect(reads).toBe(2);
+      h.resume().click(); await settle();
+      await answer(h.dom, 'ok');
+      expect(h.el('deTitle').value).toBe('Local heading');
+      expect(pageWrites(h.requests)).toEqual([]);
+    });
+  }
+
   it.each(['/language', '/pages', '/pages/contact', '/auth/me'])('a stale %s 401 invalidates a fresh draft offer after same-owner Continue', async path => {
     const storage = await localDraft(), original = [...storage];
     const held = Promise.withResolvers<Reply>();
@@ -1050,9 +1085,7 @@ describe('interrupted page load and owner epochs', () => {
   it('suggests reload after the initial page read times out without offering or overwriting a draft', async () => {
     const storage = await localDraft(), original = [...storage];
     const h = await editor('contact', 'draft', false, { storage, intercept(url, init) {
-      if (url === '/pages/contact') return new Promise<never>((_, reject) => {
-        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
-      });
+      if (url === '/pages/contact') return stalledRead('headers', init.signal);
     } });
     h.flushStash(); await settle();
     expect(h.el('actionStatus').textContent).toBe(copy.en.pagesFailed);
@@ -1065,10 +1098,7 @@ describe('interrupted page load and owner epochs', () => {
   it.each(['headers', 'body'])('bounds a stalled page restart (%s) and retries only on Check again', async phase => {
     const { h, held, original } = await restartOffer();
     const signal = h.requests.findLast(r => r.url === '/pages/contact')!.init.signal;
-    const stalled = new Promise<never>((_, reject) => {
-      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-    held.resolve(phase === 'headers' ? stalled : { ok: true, status: 200, json: () => stalled });
+    held.resolve(stalledRead(phase, signal));
     await settle();
     h.flushStash(); await settle();
     h.expectPageRetry();
@@ -2719,6 +2749,34 @@ describe('page bootstrap and local recovery', () => {
 });
 
 describe('page revision consent', () => {
+  it.each(['headers', 'body'])('releases a stalled revision %s without losing edits or timing out consent', async phase => {
+    const other = { ...revision, id: 'rev-2', title: 'Alternative' };
+    const details: string[] = [];
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision, other], intercept(url, init) {
+      if (!url.includes('/revisions/')) return;
+      details.push(url);
+      if (details.length === 1) return stalledRead(phase, init.signal);
+    } });
+    h.editors[0]!.codemirror.replaceSelection('Keep ');
+    h.flushStash();
+    const original = [...h.storage];
+    h.restore().click(); await settle();
+    h.restore(1).click(); await settle();
+    h.flushStash(); await settle();
+    expect(details).toEqual(['/pages/contact/revisions/rev-1']);
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesRevisionRetry);
+    expect(h.editors[0]!.value()).toBe('Keep de body');
+    expect([...h.storage]).toEqual(original);
+    const index = phase === 'headers' ? 0 : 1;
+    h.restore(index).click(); await settle();
+    expect(h.el('adminConfirmBody').textContent).toContain(index ? other.title : revision.title);
+    h.flushStash(); await settle();
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe(index ? other.title : revision.title);
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it.each([401, 403])('allows revision comparison after a live PUT was definitely refused (%i), without another save', async status => {
     const held = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'published', false, { nativeConfirm: true, revisions: [revision],
@@ -2994,6 +3052,7 @@ describe('superseded page context', () => {
     { via: 'Save', late: 'reply' },
     { via: 'Continue', late: 'decode' },
     { via: 'Continue', late: 'failure' },
+    { via: 'Continue', late: 'timeout' },
   ])('allows another Restore after $via without letting the old $late release it', async ({ via, late }) => {
     const old = Promise.withResolvers<Reply>(), fresh = Promise.withResolvers<Reply>();
     let details = 0, auth = 0;
@@ -3020,6 +3079,7 @@ describe('superseded page context', () => {
     h.restore().click(); await settle();
     expect(details).toBe(2);
     if (late === 'failure') old.reject(new Error('offline'));
+    else if (late === 'timeout') old.reject(new DOMException('Timed out', 'AbortError'));
     else old.resolve(response({ ...revision, snapshot: h.page }));
     await settle();
     expect(h.el('actionError').hidden).toBe(true);

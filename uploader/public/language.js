@@ -32,8 +32,8 @@
   }
   // A paused editor must not share a pre-pause read or install its reply in
   // the cache. Its caller checks the owner epoch and scope before accept().
-  async function read() {
-    const response = await fetch('/language', { cache: 'no-store' });
+  async function read(signal) {
+    const response = await fetch('/language', { cache: 'no-store', signal });
     if (!response.ok) throw Object.assign(new Error(text('LoadFailed')), { status: response.status });
     return response.json();
   }

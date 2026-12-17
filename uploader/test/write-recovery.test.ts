@@ -376,6 +376,33 @@ describe('write outcome reconciliation', () => {
 });
 
 describe('scoped draft recovery', () => {
+  it('leaves a Story paused after a stuck sign-in check and resumes only on explicit retry', async () => {
+    const f = fixture({ resource: 'tk1' });
+    f.edit('Keep this draft');
+    f.recovery.observeOwner(null);
+    const original = [...f.local.map];
+    const resume = f.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!;
+    let expire!: () => void;
+    f.context.setTimeout = (callback: () => void) => { expire = callback; return 1; };
+    f.handle(async (_url, init) => new Promise<never>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    }));
+    resume.click(); await nextTurn();
+    expect(resume.disabled).toBe(true);
+    expire(); await nextTurn();
+    expect(resume.disabled).toBe(false);
+    expect(f.recovery.unresolved()).toBe(true);
+    expect([...f.local.map]).toEqual(original);
+    expect(f.calls.map(c => c.url)).toEqual(['/auth/me']);
+    f.handle(async url => url === '/auth/me' ? response({ userId: f.owner }) : response({
+      translationKey: 'tk1', ownerUserId: f.owner, updatedAt: '2026-10-01T00:00:00.000Z', lastSaveId: null, de: {}, en: {},
+    }));
+    resume.click(); await nextTurn();
+    expect(f.recovery.unresolved()).toBe(false);
+    expect(f.guard.isDirty()).toBe(true);
+    expect(f.calls.map(c => c.url)).toEqual(['/auth/me', '/auth/me', '/posts/tk1']);
+  });
+
   it.each(['401', 'other owner'])('pauses a pristine page on focus (%s) without masking the offered draft', async reason => {
     const original = fixture({ kind: 'pages', resource: 'about' });
     original.edit('Recover this heading');

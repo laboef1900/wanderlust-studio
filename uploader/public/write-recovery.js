@@ -70,6 +70,15 @@ window.WriteRecovery = (function () {
         && object(row.images) && sameJSON(row.images, stored.images);
     });
   }
+
+  // Bound the read through body decoding, never a write or an author's decision.
+  async function withReadDeadline(read) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try { return await read(controller.signal); }
+    finally { clearTimeout(timer); }
+  }
+
   function create(options) {
     const validVersion = options.kind === 'pages' ? pageVersion : validDate;
     let pristineSave = null;
@@ -565,21 +574,24 @@ window.WriteRecovery = (function () {
       resumingEpoch = epoch;
       render();
       try {
-        const response = await fetch('/auth/me', { cache: 'no-store' });
-        if (response.status === 401) { observeOwner(null); return; }
-        if (epoch !== ownerEpoch || !paused || !response.ok) return;
-        const auth = await response.json();
-        if (!paused || !matchesOwner(auth.userId, epoch)) return;
+        const auth = await withReadDeadline(async signal => {
+          const response = await fetch('/auth/me', { cache: 'no-store', signal });
+          if (response.status === 401) { observeOwner(null); return; }
+          if (epoch !== ownerEpoch || !paused || !response.ok) return;
+          return response.json();
+        });
+        if (!auth || !paused || !matchesOwner(auth.userId, epoch)) return;
         if (options.validateResume) {
           const valid = await options.validateResume(epoch);
           if (!paused || epoch !== ownerEpoch) return;
           if (!valid) { pauseMessage = copy.pagesScopeChanged; return; }
-          pauseMessage = '';
         }
+        pauseMessage = '';
         paused = false; render();
         await checkAgain();
-      } catch (_) { /* stays paused, never a replay */ }
-      finally {
+      } catch (error) {
+        if (paused && epoch === ownerEpoch && error?.name === 'AbortError') pauseMessage = copy.writeResumeTimeout;
+      } finally {
         if (resumingEpoch === epoch) { resumingEpoch = null; render(); }
       }
     });
@@ -653,5 +665,5 @@ window.WriteRecovery = (function () {
     return { initialize, ownerId: () => owner, ownerEpoch: () => ownerEpoch, canAdopt, observeOwner, resumeOwner,
       exportState, validEvidence, restore, save, probe: checkStored, unresolved, settled, settledCopy, pageDecisionReady, runPageAction, refreshComparison, createKey: () => createKey };
   }
-  return { create, storedPost, completePost, sameJSON, pageVersion };
+  return { create, storedPost, completePost, sameJSON, pageVersion, withReadDeadline };
 })();

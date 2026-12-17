@@ -194,3 +194,7 @@ This also applies when Continue restarts a page read after an interrupted draft 
 Moving the selection away and back while uploading or checking placement still requires explicit insertion. A notification without movement does not. Cancelling Delete returns focus to its button, but an earlier deletion preview must not take the keyboard from a newer action.
 
 Limit page loads and Markdown link analysis, including reading the response body, to 15 seconds. On timeout, leave the manuscript and recovery evidence untouched. Reload after an initial failure, use **Check again** for an interrupted recovery, or select the text again to retry a link. Never retry automatically or time out an author's open dialog. Existing owner, version and provisional URL protections still apply. These are client changes only; revert them together without modifying stored data.
+
+## D35 — recovery and revision reads
+
+Apply the same deadline to each sign-in, language and page-list check required by **Continue as the original account**, and to the selected revision’s contents. A timeout keeps the account paused or the form unchanged, respectively. Only an explicit retry can proceed. A late timeout from an older attempt must not release a newer decision or obscure its result. The deadline ends before asking the author for consent. D34's rollback and scope apply.

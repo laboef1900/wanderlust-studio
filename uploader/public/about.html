@@ -832,13 +832,15 @@
         restoringRevision = context;
         showErr('');
         try {
-          const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id));
-          if (res.status === 401) { onUnauthed(); return; }
-          if (restoringRevision !== context) return;
-          if (!context()) { readError(PagesUI.text('Changed')); return; }
-          if (!res.ok) { readError('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
-          const rev = await res.json();
-          if (restoringRevision !== context || !context()) return;
+          const rev = await WriteRecovery.withReadDeadline(async signal => {
+            const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id), { cache: 'no-store', signal });
+            if (res.status === 401) { onUnauthed(); return; }
+            if (restoringRevision !== context) return;
+            if (!context()) { readError(PagesUI.text('Changed')); return; }
+            if (!res.ok) { readError('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
+            return res.json();
+          });
+          if (rev === undefined || restoringRevision !== context || !context()) return;
           if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
             || !editableLocales.every(locale => validPageRow(rev.snapshot?.[locale], locale))) {
             readError(PagesUI.text('Failed')); return;
@@ -865,7 +867,7 @@
           setStatus('Restored the revision from ' + time
             + ' into the editor — review it, then ' + $('saveBtn').textContent + ' to keep it.');
         } catch (_) {
-          if (restoringRevision === context && context()) readError(PagesUI.text('Failed'));
+          if (restoringRevision === context && context()) readError(PagesUI.text('RevisionRetry'));
         } finally {
           if (restoringRevision === context) restoringRevision = null;
         }
@@ -935,14 +937,14 @@
       async function loadPage(read) {
         const context = pageContext(read);
         let current;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
         try {
-          const res = await fetch('/pages/' + KEY, { cache: 'no-store', signal: controller.signal });
-          if (res.status === 401) { pausePage(); return; }
-          if (!context()) return;
-          if (!res.ok) throw new Error('Could not load the page (HTTP ' + res.status + '). Reload to try again.');
-          const p = await res.json();
+          const p = await WriteRecovery.withReadDeadline(async signal => {
+            const res = await fetch('/pages/' + KEY, { cache: 'no-store', signal });
+            if (res.status === 401) { pausePage(); return; }
+            if (!context()) return;
+            if (!res.ok) throw new Error('Could not load the page (HTTP ' + res.status + '). Reload to try again.');
+            return res.json();
+          });
           if (!context()) return;
           if (!writeRecovery.canAdopt(p.ownerUserId)) {
             writeRecovery.observeOwner(p.ownerUserId);
@@ -974,11 +976,10 @@
             if (read.report) {
               showErr('');
               read.report(editorCopy.pagesReadRetry);
-            } else setStatus(!controller.signal.aborted && error?.message || PagesUI.text('Failed'));
+            } else setStatus(error?.name !== 'AbortError' && error?.message || PagesUI.text('Failed'));
           }
           return;
         } finally {
-          clearTimeout(timer);
           // Release before opening a draft decision, never on behalf of a
           // newer Continue that superseded this read.
           if (pageRead === read) {
@@ -1080,7 +1081,7 @@
       async function setupPage(epoch) {
         const current = () => epoch === writeRecovery.ownerEpoch();
         try {
-          const value = await SiteLanguage.read();
+          const value = await WriteRecovery.withReadDeadline(SiteLanguage.read);
           if (!current()) return false;
           SiteLanguage.validate(value);
           if (!WriteRecovery.pageVersion(value.updatedAt)
@@ -1090,7 +1091,7 @@
           // Remember the first scope across a pause during the catalogue GET,
           // but install no new version in the shared cache until both agree.
           language ??= value;
-          const catalogue = await PagesUI.request('', { cache: 'no-store' });
+          const catalogue = await WriteRecovery.withReadDeadline(signal => PagesUI.request('', { cache: 'no-store', signal }));
           if (!current()) return false;
           const scope = catalogue?.language;
           if (scope?.primary !== value.primary || scope.updatedAt !== value.updatedAt || !sameLocales(scope.locales, value.locales)) {
@@ -1124,7 +1125,10 @@
           return true;
         } catch (e) {
           if (e?.status === 401) writeRecovery.observeOwner(null, epoch !== 0 ? editorCopy.pagesScopeChanged : undefined);
-          else if (current() && epoch === 0) setStatus(e?.message || PagesUI.text('Failed'));
+          else if (e?.name === 'AbortError') {
+            if (epoch !== 0) throw e; // Continue remains paused and owns its retry message.
+            if (current()) setStatus(PagesUI.text('Failed'));
+          } else if (current() && epoch === 0) setStatus(e?.message || PagesUI.text('Failed'));
           return false;
         }
       }
