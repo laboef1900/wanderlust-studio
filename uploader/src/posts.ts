@@ -353,9 +353,8 @@ export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_
   const shared = pair.shared;
   if (!isPlainObject(shared)) throw new PostError('shared must be an object');
   if (shared.date !== undefined && shared.date !== '') {
-    if (typeof shared.date !== 'string' || !DATE_RE.test(shared.date) || Number.isNaN(Date.parse(shared.date))) {
-      throw new PostError('shared.date must be YYYY-MM-DD');
-    }
+    if (typeof shared.date !== 'string' || !DATE_RE.test(shared.date)) throw new PostError('shared.date must be YYYY-MM-DD');
+    if (!isCalendarDate(shared.date)) throw new PostError('shared.date must be a real calendar date (YYYY-MM-DD)');
   }
   if (shared.countryCode !== undefined && shared.countryCode !== '') {
     if (typeof shared.countryCode !== 'string' || !COUNTRY_CODE_RE.test(shared.countryCode)) throw new PostError('shared.countryCode must be 2 letters');
@@ -374,6 +373,9 @@ export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_
   optStringArray(shared, 'tags', 'shared');
   if (shared.scheduledAt !== undefined && shared.scheduledAt !== null && shared.scheduledAt !== '') {
     if (typeof shared.scheduledAt !== 'string' || Number.isNaN(Date.parse(shared.scheduledAt))) throw new PostError('shared.scheduledAt must be an ISO date-time or null');
+    // `new Date('2026-02-30T…')` silently rolls forward; the stored value must name the day it says.
+    const datePart = /^(\d{4}-\d{2}-\d{2})/.exec(shared.scheduledAt)?.[1];
+    if (datePart !== undefined && !isCalendarDate(datePart)) throw new PostError('shared.scheduledAt must be a real calendar date (YYYY-MM-DD…)');
   }
   // Rejected, never coerced: a truthy string ('false', 'off') from a hand-made
   // payload must not silently promote a post to the homepage cover.
@@ -1014,10 +1016,11 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
   };
 }
 
+import { isCalendarDate } from './calendar-date.js';
 import { POST_SNAPSHOT_SQL, REGIONS, type DbClient, type DbPool } from './db.js';
 
 interface PostRow extends PublicationRow {
-  translation_key: string; locale: Locale; slug: string; title: string; date: Date | string;
+  translation_key: string; locale: Locale; slug: string; title: string; date: string;
   country: string; country_code: string; region: string; excerpt: string;
   hero_image: HeroImage; coordinates: { lat: number; lng: number };
   title_image: HeroImage | null;
@@ -1037,7 +1040,7 @@ interface PostRow extends PublicationRow {
 interface PostListRow extends PublicationRow {
   translation_key: string; locale: Locale; slug: string; title: string;
   status: PostStatus; updated_at: Date; published_at: Date | null;
-  hero_image: HeroImage | null; date: Date | string; country: string; region: string;
+  hero_image: HeroImage | null; date: string; country: string; region: string;
   has_body: boolean;
   omitted: boolean;
   has_snapshot: boolean;
@@ -1069,6 +1072,13 @@ const ABSENT_DEFAULTS_SQL = `array_remove(ARRAY[
   CASE WHEN NOT published_snapshot ? 'tags' AND tags = '{}'::text[] THEN 'tags' END,
   CASE WHEN NOT published_snapshot ? 'scheduled_at' AND scheduled_at IS NULL THEN 'scheduled_at' END
 ]::text[], NULL)`;
+/**
+ * The working `posts.date` as PostgreSQL's own text. node-postgres would build
+ * a local-time `Date` (shifted in a zone that skipped the civil day, and a
+ * two-digit year for years below 1000), so every working read of the column
+ * selects this alias, listed after any `*` so it wins the duplicate name.
+ */
+const DATE_TEXT_SQL = `to_char(posts.date, 'YYYY-MM-DD') AS date`;
 const PUBLICATION_COLUMNS_SQL = `
   published_snapshot IS NOT NULL AS has_snapshot,
   ${PUBLISHED_SNAPSHOT_DIGEST_SQL} AS row_digest,
@@ -1147,12 +1157,8 @@ function publicationFact(tk: string, rows: PublicationRow[], language: LanguageC
   };
 }
 
-function dateText(date: Date | string | null | undefined): string {
-  if (date instanceof Date) {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  }
-  return date ? String(date).slice(0, 10) : '';
+function dateText(date: string | null | undefined): string {
+  return date ?? '';
 }
 
 function rowLocale(r: PostRow): PostLocale {
@@ -1197,7 +1203,7 @@ function localeParams(tk: string, status: string, shared: PostShared, p: PostLoc
 
 async function readPostPair(client: DbPool | DbClient, tk: string, language: LanguageConfig, lock = false): Promise<StoredPostPair | null> {
   const { rows } = await client.query<PostRow>(
-    `SELECT *, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key=$1 ORDER BY locale${lock ? ' FOR UPDATE' : ''}`, [tk],
+    `SELECT *, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key=$1 ORDER BY locale${lock ? ' FOR UPDATE' : ''}`, [tk],
   );
   return postPairFromRows(tk, rows, language);
 }
@@ -1217,7 +1223,7 @@ function postPairFromRows(tk: string, rows: PostRow[], language: LanguageConfig)
 /** One statement sees both locales and the route version at the same MVCC snapshot. */
 async function readPublishState(client: DbPool | DbClient, tk: string, language: LanguageState, geometry = false) {
   const { rows } = await client.query<PostRow & { route_version: string | null; route_geometry?: PrivateGeometry | null }>(
-    `SELECT posts.*, ${PUBLICATION_COLUMNS_SQL},
+    `SELECT posts.*, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL},
        (SELECT r.version FROM post_routes r WHERE r.translation_key=posts.translation_key) AS route_version
        ${geometry ? ', (SELECT r.geometry FROM post_routes r WHERE r.translation_key=posts.translation_key) AS route_geometry' : ''}
        FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk],
@@ -1299,7 +1305,7 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
                 published_snapshot->>'slug' AS published_slug,
                 published_snapshot->>'title' AS published_title,
                 published_snapshot->>'region' AS published_region,
-                hero_image, date, country, region, btrim(body_markdown) <> '' AS has_body,
+                hero_image, ${DATE_TEXT_SQL}, country, region, btrim(body_markdown) <> '' AS has_body,
                 categories, tags, scheduled_at
            FROM posts ORDER BY updated_at DESC`,
       );
@@ -1344,7 +1350,7 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
       return [...pairs].map(([tk, pair]) => publicationFact(tk, pair, language));
     }),
     mediaImpactCorpus: () => consistentRead(async (client, language) => {
-      const { rows } = await client.query<PostRow>(`SELECT *, ${PUBLICATION_COLUMNS_SQL} FROM posts ORDER BY translation_key, locale`);
+      const { rows } = await client.query<PostRow>(`SELECT *, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL} FROM posts ORDER BY translation_key, locale`);
       const pairs = new Map<string, PostRow[]>();
       for (const row of rows) {
         const pair = pairs.get(row.translation_key) ?? [];
@@ -1366,7 +1372,7 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
     get: (tk) => consistentRead((client, language) => readPostPair(client, tk, language)),
     getForSave: (tk, ownerUserId) => consistentRead(async (client, language) => {
       const { rows } = await client.query<PostRow & { last_save_id: string | null; last_save_by: string | null }>(
-        `SELECT *, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk],
+        `SELECT *, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk],
       );
       const content = postPairFromRows(tk, rows, language);
       const receipt = rows[0];

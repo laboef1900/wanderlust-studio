@@ -30,7 +30,9 @@ import { DEFAULT_REVIEW_UPDATE_PROMPT } from '../src/editorial-review.js';
 import { memoryUserStore, hashPassword, type User, type UserStore } from '../src/users.js';
 import { randomUUID } from 'node:crypto';
 import { memorySessionStore, type SessionStore } from '../src/sessions.js';
-import { memoryPostStore, type PostPair, type PostStore } from '../src/posts.js';
+import pg from 'pg';
+import { ensureSchema } from '../src/db.js';
+import { memoryPostStore, pgPostStore, type PostPair, type PostStore } from '../src/posts.js';
 import { memoryJourneyStore } from '../src/journeys.js';
 import { memoryPageStore, type PageStore } from '../src/pages.js';
 import { memoryLanguageStore } from '../src/language.js';
@@ -7492,5 +7494,113 @@ describe('internal link endpoints', () => {
         expect([400, 415], JSON.stringify(payload)).toContain(res.statusCode);
       }
     } finally { await b.app.close(); }
+  });
+});
+
+// #706: one contract, two stores. The same table runs through HTTP on the memory
+// store and on a real Postgres schema, so a store that accepts what the other
+// refuses (the pre-fix `2025-02-29`: memory saved, pg answered 500) fails here.
+const IMPOSSIBLE_DATES = ['2025-02-29', '1900-02-29', '2026-02-30', '2026-04-31', '0000-01-01'];
+const REAL_DATES = ['2024-02-29', '2000-02-29'];
+const CALENDAR_MESSAGE = 'shared.date must be a real calendar date (YYYY-MM-DD)';
+
+function calendarContract(open: () => Promise<{ b: Built; close: () => Promise<void> }>) {
+  const payload = (slug: string, date?: string) => ({
+    translationKey: '', status: 'draft',
+    shared: { ...(date === undefined ? {} : { date }), countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+    de: { locale: 'de', slug: `de-${slug}`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+    en: { locale: 'en', slug: `en-${slug}`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+  });
+  const send = async (b: Built, cookie: { sid: string }, method: 'POST' | 'PUT', url: string, body: unknown) =>
+    injectAuthoring(b.app, { method, url, headers: { 'content-type': 'application/json' }, cookies: cookie, payload: body as Record<string, unknown> });
+
+  it.each(IMPOSSIBLE_DATES)('refuses %s on create with a 400 and leaves no row', async (date) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const res = await send(b, cookie, 'POST', '/posts', payload('c', date));
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe(CALENDAR_MESSAGE);
+      expect(await b.posts.list()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it.each(IMPOSSIBLE_DATES)('refuses %s on update and leaves pair, updatedAt, revisions and publication untouched', async (date) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const created = await send(b, cookie, 'POST', '/posts', payload('u', '2024-10-03'));
+      expect(created.statusCode).toBe(200);
+      const tk = created.json().translationKey as string;
+      const before = await b.posts.get(tk);
+      const revisions = await b.posts.listRevisions(tk);
+      const res = await send(b, cookie, 'PUT', `/posts/${tk}`, { ...payload('u', date), updatedAt: before!.updatedAt.toISOString() });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe(CALENDAR_MESSAGE);
+      expect(await b.posts.get(tk)).toEqual(before);
+      expect(await b.posts.listRevisions(tk)).toEqual(revisions);
+    } finally { await close(); }
+  });
+
+  it.each(REAL_DATES)('accepts the leap day %s on create and on update', async (date) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const created = await send(b, cookie, 'POST', '/posts', payload('l', date));
+      expect(created.statusCode).toBe(200);
+      const tk = created.json().translationKey as string;
+      expect((await b.posts.get(tk))?.shared.date).toBe(date);
+      const updated = await send(b, cookie, 'PUT', `/posts/${tk}`, { ...payload('l', '2024-10-03'), updatedAt: created.json().updatedAt });
+      expect(updated.statusCode).toBe(200);
+      const back = await send(b, cookie, 'PUT', `/posts/${tk}`, { ...payload('l', date), updatedAt: updated.json().updatedAt });
+      expect(back.statusCode).toBe(200);
+      expect((await b.posts.get(tk))?.shared.date).toBe(date);
+    } finally { await close(); }
+  });
+
+  it('still saves an omitted or blank date', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      expect((await send(b, cookie, 'POST', '/posts', payload('o'))).statusCode).toBe(200);
+      expect((await send(b, cookie, 'POST', '/posts', payload('b', ''))).statusCode).toBe(200);
+    } finally { await close(); }
+  });
+
+  it('checks the calendar date prefix of scheduledAt and leaves other accepted forms alone', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const withSchedule = (slug: string, scheduledAt: string) => {
+        const p = payload(slug, '2024-10-03');
+        return { ...p, shared: { ...p.shared, scheduledAt } };
+      };
+      const bad = await send(b, cookie, 'POST', '/posts', withSchedule('s1', '2026-02-30T10:00:00Z'));
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().error).toMatch(/shared\.scheduledAt/);
+      expect(await b.posts.list()).toEqual([]);
+      expect((await send(b, cookie, 'POST', '/posts', withSchedule('s2', '2026-02-28T10:00:00Z'))).statusCode).toBe(200);
+      // Not a YYYY-MM-DD prefix: unchanged behaviour (Date.parse accepts it).
+      expect((await send(b, cookie, 'POST', '/posts', withSchedule('s3', 'Mar 3, 2027 10:00 UTC'))).statusCode).toBe(200);
+    } finally { await close(); }
+  });
+}
+
+describe('calendar dates over HTTP on the memory store (#706)', () => {
+  calendarContract(async () => { const b = build(); return { b, close: () => b.app.close() }; });
+});
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('calendar dates over HTTP on the pg store (#706)', () => {
+  calendarContract(async () => {
+    const url = process.env.TEST_DATABASE_URL!;
+    const schema = `cal_${randomUUID().replaceAll('-', '')}`;
+    const owner = new pg.Pool({ connectionString: url });
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const connection = new URL(url);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: connection.href });
+    await ensureSchema(pool);
+    const b = build({ posts: pgPostStore(pool) });
+    return { b, close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
   });
 });

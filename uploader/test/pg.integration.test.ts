@@ -1,5 +1,9 @@
 import { publishTokens } from './publish-tokens.js';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { scheduler } from 'node:timers/promises';
 import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
 import { createPool, ensureSchema, type DbPool } from '../src/db.js';
@@ -810,6 +814,84 @@ maybe('pgPostStore revisions + optimistic concurrency (integration)', () => {
     const resaved = await store.upsertDraft({ ...loaded!, translationKey: created.translationKey });
     expect(resaved.shared.date).toBe('2024-10-03');
     await pool.end();
+  });
+
+  // #706: working reads take PostgreSQL's own to_char text, never a driver-built local Date.
+  const CALENDAR_ROUND_TRIP = ['0001-01-01', '0004-02-29', '0099-12-31', '0100-01-01', '0999-06-15', '9999-12-31'];
+  it.each(CALENDAR_ROUND_TRIP)('keeps %s through create, read, list, unchanged update and the published snapshot', async (date) => {
+    const store = pgPostStore(pool);
+    const base = {
+      translationKey: '', status: 'draft' as const,
+      shared: { date, countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+      de: { locale: 'de' as const, slug: `cal-${date}-de`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+      en: { locale: 'en' as const, slug: `cal-${date}-en`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+    };
+    const created = await store.upsertDraft(base);
+    const tk = created.translationKey;
+    expect(created.shared.date).toBe(date);
+    const loaded = await store.get(tk);
+    expect(loaded?.shared.date).toBe(date);
+    expect((await store.list()).find((p) => p.translationKey === tk)?.date).toBe(date);
+    const resaved = await store.upsertDraft({ ...loaded!, translationKey: tk });
+    expect(resaved.shared.date).toBe(date);
+    await store.publish(tk, await publishTokens(store, tk));
+    const snap = await pool.query(`SELECT published_snapshot->>'date' AS d FROM posts WHERE translation_key=$1 AND locale='de'`, [tk]);
+    expect(snap.rows[0].d).toBe(date);
+    expect((await store.get(tk))?.publication).toMatchObject({ draftDiffers: false });
+  });
+
+  it('refuses an impossible date at the store boundary before writing anything', async () => {
+    const store = pgPostStore(pool);
+    const loc = (locale: 'de' | 'en', slug: string) => ({ locale, slug, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} });
+    const created = await store.upsertDraft({ translationKey: '', status: 'draft' as const, shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } }, de: loc('de', 'cal-ref-de'), en: loc('en', 'cal-ref-en') });
+    const before = await store.get(created.translationKey);
+    const revisions = await store.listRevisions(created.translationKey);
+    for (const date of ['2025-02-29', '1900-02-29', '2026-02-30', '2026-04-31', '0000-01-01']) {
+      await expect(store.upsertDraft({ ...before!, shared: { ...before!.shared, date } }), date).rejects.toThrow('shared.date must be a real calendar date (YYYY-MM-DD)');
+      await expect(store.upsertDraft({ translationKey: randomUUID(), status: 'draft' as const, shared: { date, countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } }, de: loc('de', 'cal-new-de'), en: loc('en', 'cal-new-en') }), date)
+        .rejects.toBeInstanceOf(PostError);
+    }
+    expect(await store.get(created.translationKey)).toEqual(before);
+    expect(await store.listRevisions(created.translationKey)).toEqual(revisions);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM posts WHERE slug LIKE 'cal-new-%'`)).rows[0].n).toBe(0);
+  });
+
+  it('keeps 2011-12-30 (a civil day Pacific/Apia skipped) through create, read, unchanged update and snapshot with the process in that zone', async () => {
+    const schema = `apia_${randomUUID().replaceAll('-', '')}`;
+    const connection = new URL(url!);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    const script = `
+      import { createPool, ensureSchema } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/db.ts')).href)};
+      import { pgPostStore } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/posts.ts')).href)};
+      import { publishTokens } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'test/publish-tokens.ts')).href)};
+      const pool = createPool(process.env.CHILD_DATABASE_URL);
+      try {
+        await ensureSchema(pool);
+        const store = pgPostStore(pool);
+        const loc = (locale, slug) => ({ locale, slug, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} });
+        const created = await store.upsertDraft({ translationKey: '', status: 'draft', shared: { date: '2011-12-30', countryCode: 'WS', region: 'europe', coordinates: { lat: 1, lng: 2 } }, de: loc('de', 'apia-de'), en: loc('en', 'apia-en') });
+        const tk = created.translationKey;
+        const loaded = await store.get(tk);
+        const listed = (await store.list()).find((p) => p.translationKey === tk).date;
+        const resaved = await store.upsertDraft({ ...loaded, translationKey: tk });
+        await store.publish(tk, await publishTokens(store, tk));
+        const snap = (await pool.query("SELECT published_snapshot->>'date' AS d FROM posts WHERE translation_key=$1 AND locale='de'", [tk])).rows[0].d;
+        console.log(JSON.stringify({
+          zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          skippedDayRollsForward: new Date(2011, 11, 30, 12).getDate() === 31,
+          created: created.shared.date, loaded: loaded.shared.date, listed, resaved: resaved.shared.date, snap,
+        }));
+      } finally { await pool.end(); }
+    `;
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script],
+        { env: { ...process.env, TZ: 'Pacific/Apia', CHILD_DATABASE_URL: connection.href }, cwd: process.cwd() });
+      expect(JSON.parse(stdout.trim().split('\n').at(-1)!)).toEqual({
+        zone: 'Pacific/Apia', skippedDayRollsForward: true,
+        created: '2011-12-30', loaded: '2011-12-30', listed: '2011-12-30', resaved: '2011-12-30', snap: '2011-12-30',
+      });
+    } finally { await pool.query(`DROP SCHEMA ${schema} CASCADE`); }
   });
 
   // @ai-warning: pgPostStore.list() is covered ONLY here. posts.test.ts
