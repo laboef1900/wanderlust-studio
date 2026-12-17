@@ -1,26 +1,22 @@
 ---
-import { getCollection, getEntry, render } from 'astro:content';
+import { getEntry, render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
 import GalleryIsland from '../GalleryIsland.astro';
 import type { Locale } from '../../i18n/ui';
-import { publicRoutes, pageAlternates } from '../../lib/public-routes';
-import { siteLanguage } from '../../lib/site-language';
+import type { PageLayout } from '../../lib/site-inventory';
 
-interface Props { locale: Locale; pageId: string }
-const { locale, pageId } = Astro.props;
+/** `alternates` come from the dispatcher's inventory (`pageAlternates`), never a rebuilt route list. */
+interface Props { locale: Locale; pageId: string; layout: PageLayout; alternates?: Record<Locale, string> }
+const { locale, pageId, layout, alternates } = Astro.props;
 const entry = await getEntry('pages', pageId);
 if (!entry || entry.data.locale !== locale || entry.data.key === 'about') throw new Error('Missing published basic page');
 // Content Layer's renderer is the existing sanitize → guarded images pipeline, not raw author HTML.
 const { Content } = await render(entry);
-const [trips, pages, journeys] = await Promise.all([
-  getCollection('trips'), getCollection('pages'), getCollection('journeys'),
-]);
-const routes = publicRoutes(trips, siteLanguage(), { pages, journeys });
 // The loader's prose description (#273), extracted from the sanitized render.
 const description = entry.data.description || entry.data.title;
 ---
 
-<Base title={entry.data.title} description={description} locale={locale} alternates={pageAlternates(routes, entry.data.key)}>
+<Base title={entry.data.title} description={description} locale={locale} alternates={alternates} layout={layout}>
   <section class="mx-auto max-w-3xl px-5 py-14 [overflow-wrap:anywhere]">
     <h1 class="text-3xl font-extrabold text-heading md:text-4xl">{entry.data.title}</h1>
     <article class="prose prose-lg dark:prose-invert mt-6 max-w-none prose-headings:font-extrabold prose-headings:text-heading prose-a:font-semibold prose-a:text-accent">

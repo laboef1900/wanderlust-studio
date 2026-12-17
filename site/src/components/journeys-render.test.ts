@@ -11,6 +11,10 @@ import { journeyEntries } from '../lib/journeys-loader';
 import { journeyFixture, tripFixture, hero, modes } from '../../test/journey-fixtures';
 import { ui } from '../i18n/ui';
 import { publicTrackSummary } from '../lib/public-track';
+import { siteLanguage } from '../lib/site-language';
+import { buildSiteInventory } from '../lib/site-inventory';
+// The layout data the dispatcher prepares from the same mocked snapshot.
+const layout = () => buildSiteInventory({ trips: content.trips, pages: [], journeys: content.journeys, navigation: undefined }, siteLanguage()).layout;
 const content = vi.hoisted(() => ({ journeys: [] as Journey[], trips: [] as Trip[] }));
 vi.mock('astro:content', () => ({
   getCollection: async (name: string) => name === 'journeys' ? content.journeys : name === 'trips' ? content.trips : [],
@@ -33,7 +37,7 @@ describe('journey public HTML consumers', () => {
     const container = await AstroContainer.create();
     for (const locale of language.locales) {
       const live = liveJourneys(content.journeys, content.trips, locale);
-      const html = await container.renderToString(JourneyPage, { props: { journey: live[0] }, request: new Request(`https://simonswanderlust.com${live[0]!.path}`) });
+      const html = await container.renderToString(JourneyPage, { props: { journey: live[0], layout: layout() }, request: new Request(`https://simonswanderlust.com${live[0]!.path}`) });
       const document = documentOf(html);
       expect(document.querySelector('h1')?.textContent).toBe(`Published journey ${locale}`);
       expect(document.querySelector('main script:not([src])')?.textContent ?? '').not.toContain('not markup');
@@ -44,7 +48,7 @@ describe('journey public HTML consumers', () => {
       expect(document.querySelectorAll('[data-comments-root]')).toHaveLength(0);
       expect(html).not.toContain('draft-secret');
       expect(document.querySelectorAll('link[hreflang]')).toHaveLength(language.locales.length === 2 ? 3 : 0);
-      const index = documentOf(await container.renderToString(JourneysPage, { props: { locale, journeys: live } }));
+      const index = documentOf(await container.renderToString(JourneysPage, { props: { locale, journeys: live, layout: layout() } }));
       expect(index.querySelector('main ul a')?.getAttribute('href')).toBe(live[0]!.path);
     }
   });
@@ -55,8 +59,8 @@ describe('journey public HTML consumers', () => {
     const container = await AstroContainer.create();
     const live = liveJourneys(content.journeys, content.trips, 'de');
     for (const html of [
-      await container.renderToString(JourneyPage, { props: { journey: live[0] } }),
-      await container.renderToString(JourneysPage, { props: { locale: 'de', journeys: live } }),
+      await container.renderToString(JourneyPage, { props: { journey: live[0], layout: layout() } }),
+      await container.renderToString(JourneysPage, { props: { locale: 'de', journeys: live, layout: layout() } }),
     ]) {
       const document = documentOf(html);
       expect(document.querySelectorAll('link[hreflang]')).toHaveLength(0);
@@ -72,7 +76,7 @@ describe('journey public HTML consumers', () => {
     content.trips = [trip, tripFixture('c')]; content.journeys = [journeyFixture()];
     const container = await AstroContainer.create();
     const journey = liveJourneys(content.journeys, content.trips, 'de')[0]!;
-    const document = documentOf(await container.renderToString(JourneyPage, { props: { journey } }));
+    const document = documentOf(await container.renderToString(JourneyPage, { props: { journey, layout: layout() } }));
     const fallback = document.querySelector('[data-journey-map-fallback]')!;
     expect(fallback.querySelectorAll(':scope > li > ol > li')).toHaveLength(2);
     for (const run of publicTrackSummary(trip.data.track, 'de')) {
@@ -89,7 +93,7 @@ describe('journey public HTML consumers', () => {
     const positions = journeyPositions(liveJourneys(content.journeys, content.trips, 'de'), content.journeys);
     const container = await AstroContainer.create();
     for (const trip of content.trips) {
-      const render = (withJourney: boolean) => container.renderToString(StoryPage, { props: { trip, ...(withJourney ? { journeyPosition: positions.get(trip.id) } : {}) } });
+      const render = (withJourney: boolean) => container.renderToString(StoryPage, { props: { trip, layout: layout(), ...(withJourney ? { journeyPosition: positions.get(trip.id) } : {}) } });
       const before = await render(false); const after = await render(true);
       const baseline = documentOf(before); const current = documentOf(after);
       const selector = `nav[aria-label="${ui.de['story.pagination']}"]`;

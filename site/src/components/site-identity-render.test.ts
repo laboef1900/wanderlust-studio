@@ -13,6 +13,10 @@ import { blogPostingJsonLd } from '../lib/seo';
 import { GET as feed } from '../pages/[...locale]/rss.xml';
 import type { Locale } from '../i18n/ui';
 import type { Trip } from '../lib/trips';
+import { siteLanguage } from '../lib/site-language';
+import { buildSiteInventory } from '../lib/site-inventory';
+// The layout data the dispatcher prepares from the same (empty) mocked snapshot.
+const layout = () => buildSiteInventory({ trips: [], pages: [], journeys: [], navigation: undefined }, siteLanguage()).layout;
 
 vi.mock('astro:content', () => ({
   getCollection: async () => [], getEntry: async () => undefined,
@@ -45,7 +49,7 @@ function feedDocument(xml: string) {
 async function aboutHtml(locale: Locale) {
   const container = await AstroContainer.create();
   return container.renderToString(AboutPage, {
-    props: { locale }, request: new Request('https://example.com/about/'),
+    props: { locale, layout: layout() }, request: new Request('https://example.com/about/'),
   });
 }
 async function about(locale: Locale) {
@@ -207,10 +211,10 @@ describe('configured identity rendered at public escaping boundaries', () => {
   it('carries the configured tagline into home, regional descriptions and the featured heading', async () => {
     identity.tagline.en = 'From the road';
     const container = await AstroContainer.create();
-    const home = documentOf(await container.renderToString(HomePage, { props: { locale: 'en' }, request: new Request('https://example.com/en/') }));
+    const home = documentOf(await container.renderToString(HomePage, { props: { locale: 'en', layout: layout() }, request: new Request('https://example.com/en/') }));
     expect(home.querySelector('h1')?.textContent).toBe('From the road');
     expect(home.querySelector('meta[name="description"]')?.getAttribute('content')).toBe('From the road');
-    const region = documentOf(await container.renderToString(RegionPage, { props: { locale: 'en' }, request: new Request('https://example.com/en/destinations/') }));
+    const region = documentOf(await container.renderToString(RegionPage, { props: { locale: 'en', layout: layout() }, request: new Request('https://example.com/en/destinations/') }));
     expect(region.querySelector('meta[name="description"]')?.getAttribute('content')).toContain('From the road');
     const trip: Trip = {
       id: 'en/a-journey', collection: 'trips',
