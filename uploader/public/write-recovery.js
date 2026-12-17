@@ -413,7 +413,9 @@ window.WriteRecovery = (function () {
       try {
         const response = await fetch('/' + options.kind + '/' + encodeURIComponent(resource()), { cache: 'no-store', signal: controller.signal });
         if (response.status === 401) { observeOwner(null); return false; }
-        if (response.status === 404) {
+        // A missing response cannot establish a base for a composite page.
+        // Keep Check again available until a validated comparison is possible.
+        if (response.status === 404 && !(options.kind === 'pages' && unsafeRestore)) {
           needsProbe = false; status = attempts.some(pendingAttempt) ? copy.writeNotVisible : ''; render(); return false;
         }
         if (!response.ok) throw new Error('unavailable');

@@ -692,6 +692,7 @@
             // Only confirmed dispatch reserves the page. Invalidate earlier
             // reads even on failure, but keep genuine typing during deletion.
             lifecycleEpoch++;
+            restoringRevision = null;
             const context = pageContext(), generation = guard.snapshot();
             const result = await send();
             loadBlocked = true;
@@ -1001,7 +1002,12 @@
           mdeFor(locale).codemirror.refresh();
         }
         guard.restoreGeneration(stash.generation);
-        if (!writeRecovery.restore(stash.recovery)) {
+        // A narrow draft and its companion translation must share a base.
+        // Otherwise even a probe matching the draft says nothing about the
+        // translation. Keep the source intact; persist no token for the pair.
+        const recovery = expanding && stash.recovery.baseUpdatedAt !== offer.page.updatedAt
+          ? { ...stash.recovery, baseUpdatedAt: undefined } : stash.recovery;
+        if (!writeRecovery.restore(recovery)) {
           loadBlocked = true;
           showErr(editorCopy.writeUnsafeBase);
         }

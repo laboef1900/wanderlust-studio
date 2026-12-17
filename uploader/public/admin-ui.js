@@ -101,10 +101,10 @@
    * returned function after it: focus returns to the control, or to the first
    * usable fallback, only if it was on the control and has since been lost.
    */
-  function hold(control) {
+  function hold(control, released) {
     const held = document.activeElement === control;
     return function restore() {
-      if (!held || !lost()) return;
+      if (!held || !lost() && !released?.(document.activeElement)) return;
       for (const target of [control].concat(Array.prototype.slice.call(arguments))) {
         if (target && target.isConnected !== false && !target.disabled && !target.hidden) {
           target.focus({ preventScroll: true });
@@ -113,18 +113,32 @@
       }
     };
   }
-  // Unlike modal decisions, direct editor actions never intentionally move
-  // focus away and back. A later action may itself disable its control, so
-  // seeing <body> at completion does not prove the first action still owns it.
-  let focusEpoch = 0;
-  function holdAction(control) {
+  // Direct editor actions can start without a focus change (keyboard Save)
+  // and can disable their own controls. Only the latest may restore focus.
+  let focusEpoch = 0, ownsFocus;
+  function holdAction(control, ownDialog) {
     if (!focusEpoch) {
-      focusEpoch++;
-      document.addEventListener('focusin', () => { focusEpoch++; }, true);
+      document.addEventListener('focusin', event => {
+        if (ownsFocus?.(event.target)) return;
+        ownsFocus = undefined;
+        focusEpoch++;
+      }, true);
     }
-    const epoch = focusEpoch, restore = hold(control);
+    const epoch = ++focusEpoch;
+    // Chromium can deliver close before it blurs the hidden Cancel button.
+    // Only the dialog this action actually entered counts as released.
+    let dialog;
+    const restore = hold(control, target => dialog && !dialog.open && dialog.contains(target));
+    ownsFocus = ownDialog && (target => {
+      const current = ownDialog();
+      if (!current?.contains(target)) return false;
+      dialog = current;
+      return true;
+    });
     function finish(...fallbacks) {
-      if (finish.current()) restore(...fallbacks);
+      if (!finish.current()) return;
+      ownsFocus = undefined;
+      restore(...fallbacks);
     }
     finish.current = () => focusEpoch === epoch;
     return finish;

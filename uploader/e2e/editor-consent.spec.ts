@@ -579,6 +579,48 @@ interruption('a DE-only draft stays recoverable when published URLs prevent retu
   check('PUT /pages/contact');
 });
 
+interruption('a held translation cannot inherit a newer single-language draft token', async ({ page, context, instance }) => {
+  const pages = await seedContact(instance, 'mixed');
+  const path = '/admin/about.html?key=contact';
+  const endpoint = instance.base + '/pages/contact';
+  const check = await openEditor(instance, page, path, '404 /pages/contact');
+  await expect(title(page)).toHaveValue('Latest mixed');
+  await savePage(page);
+  const languages = await context.request.put(instance.base + '/language', {
+    headers: { Origin: instance.base }, data: { primary: 'de', locales: ['de', 'en'] }, timeout: 120_000,
+  });
+  expect(await languages.json()).toMatchObject({ locales: ['de', 'en'] });
+  const older = await context.newPage();
+  const retry = { name: ui.en['editor.chrome.writeCheckAgain'] };
+  const stored = { name: ui.en['editor.chrome.writeUseStored'] };
+  const english = { locale: 'en' as const, slug: 'contact', title: 'New translation', bodyMarkdown: 'New EN', images: {} };
+  await whileHeld(older, endpoint, async () => {
+    await older.goto(instance.base + path, { waitUntil: 'domcontentloaded' });
+  }, async () => {
+    await pages.save({ key: 'contact', de: (await pages.get('contact')).de, en: english });
+    await page.getByRole('button', retry).click();
+    await page.getByText(ui.en['editor.chrome.writeCompare'], { exact: true }).click();
+    await page.getByRole('button', stored).click();
+    await title(page).fill('New DE draft');
+    await expect.poll(() => records(page, 'page:contact'), { timeout: 10000 }).toMatchObject([{ title: 'New DE draft' }]);
+  });
+  const restore = older.getByRole('dialog').getByRole('button', { name: 'Restore', exact: true });
+  await expect(restore).toBeVisible();
+  await older.route(endpoint, route => route.fulfill({ status: 404, json: {} }), { times: 1 });
+  await restore.press('Enter');
+  await expect(older.getByText(ui.en['editor.chrome.writeUnknown'], { exact: true })).toBeVisible();
+  await older.getByRole('button', retry).press('Enter');
+  await older.getByText(ui.en['editor.chrome.writeCompare'], { exact: true }).click();
+  await expect(older.locator('.write-recovery table')).toContainText(english.bodyMarkdown);
+  await expect(title(older)).toHaveValue('New DE draft');
+  await older.locator('#saveBtn').press('Enter');
+  await older.getByRole('button', stored).click();
+  await older.locator('#tabbtn-en').click();
+  await expect(older.locator('#enTitle')).toHaveValue(english.title);
+  expect((await pages.get('contact')).en).toMatchObject(english);
+  check('PUT /pages/contact');
+});
+
 interruption('a clean revision delivered during Delete does not turn into a new draft', async ({ page, instance }) => {
   await seedContact(instance, 'delete');
   const check = await openEditor(instance, page, '/admin/about.html?key=contact');
@@ -591,13 +633,16 @@ interruption('a clean revision delivered during Delete does not turn into a new 
     await route.continue();
   });
   const deleted = page.waitForResponse(r => r.url() === path && r.request().method() === 'DELETE');
+  const detail = page.waitForResponse('**/pages/contact/revisions/*');
   try {
     await whileHeld(page, '**/pages/contact/revisions/*', () => revision.press('Enter'), async () => {
       await page.locator('#deleteBtn').click();
       await Promise.all([page.waitForRequest(path),
         page.getByRole('dialog').getByRole('button', { name: 'Delete page' }).press('Enter')]);
     });
-    await expect(page.locator('#actionError')).toHaveText(ui.en['editor.chrome.pagesChanged']);
+    expect((await detail).status()).toBe(200);
+    await afterPaint(page);
+    await expect(page.locator('#actionError')).toBeEmpty();
     await expect(title(page)).toHaveValue('Latest delete');
     expect(await manuscript(page)).toBe('Latest paragraph');
     expect(await records(page, 'page:contact')).toEqual([]);
@@ -649,6 +694,39 @@ interruption('a delayed placement offer cannot take the keyboard from a pending 
   expect((await pages.get('contact')).de?.bodyMarkdown).toEqual('Latest paragraph');
   expect(await manuscript(page)).toBe('Latest paragraph');
   check('PUT /pages/contact');
+});
+
+interruption('Escape from a Story URL change restores keyboard focus to Save', async ({ page, instance }) => {
+  const check = await openEditor(instance, page, `/admin/editor.html?tk=${instance.tk}`);
+  await expect(title(page)).toHaveValue('Browser fixture');
+  await page.getByLabel('Permalink (DE)').fill('new-url');
+  const save = page.locator('#saveDraft');
+  await save.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Change this story’s URL?' });
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(save).toBeFocused();
+  await expect(page.getByLabel('Permalink (DE)')).toHaveValue('new-url');
+  check();
+});
+
+interruption('a Story Save shortcut takes precedence over an upload without moving focus', async ({ page, instance }) => {
+  const check = await openEditor(instance, page, `/admin/editor.html?tk=${instance.tk}`, '503 /gallery/analyze');
+  await expect(title(page)).toHaveValue('Browser fixture');
+  await title(page).fill('Changed before upload');
+  await page.locator('#deMarkdownMode').click();
+  const upload = await preparePhoto(page, 'shortcut.png', 'Coast');
+  await whileHeld(page, instance.base + '/upload', () => upload.press('Enter'), async () => {
+    await expect(page.locator('body')).toBeFocused();
+    const saved = page.waitForResponse(r => r.url() === `${instance.base}/posts/${instance.tk}` && r.request().method() === 'PUT');
+    await page.keyboard.press('ControlOrMeta+s');
+    expect((await saved).status()).toBe(200);
+    await expect(page.locator('#saveDraft')).toBeEnabled();
+    await page.route(instance.base + '/gallery/analyze', r => r.fulfill({ status: 503, json: {} }), { times: 1 });
+  });
+  await expect(page.getByRole('button', { name: 'Insert uploaded photo' })).toBeVisible();
+  await expect(page.locator('body')).toBeFocused();
+  check('PUT /posts/' + instance.tk);
 });
 
 for (const story of [false, true]) {

@@ -1727,6 +1727,7 @@ describe('recovering a single-language draft in a bilingual page', () => {
         expect(h.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
         h.el('saveBtn').click(); await settle();
       } else {
+        if (outcome === '404') h.expectPageRetry(copy.en.writeNotVisible);
         (outcome === '401' ? h.resume() : h.check()).click(); await settle();
         expect(h.reads()).toBe(3);
       }
@@ -1797,9 +1798,53 @@ describe('recovering a single-language draft in a bilingual page', () => {
     h.el('saveBtn').click(); await settle();
     expect(pageWrites(h.requests)).toEqual([]);
     const wider = JSON.parse([...storage.values()].at(-1)!);
-    expect(wider.recovery.baseUpdatedAt).toBe(base);
+    expect(wider.recovery.baseUpdatedAt).toBe(base === stamp ? stamp : undefined);
     expect(wider.recovery.attempts).toEqual(record.recovery.attempts);
     expect(storage.get(key)).toBe(source);
+  });
+
+  it.each([false, true])('requires a choice after mixing an older English read and newer German draft (pending: %s)', async pending => {
+    const { key, raw, storage } = await singleDraft('de', pending);
+    const held = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url !== '/pages/contact') return;
+      if (++reads === 1) return held.promise;
+      if (reads === 2) return response({}, 404);
+    } });
+    held.resolve(response({ ...h.page, ownerUserId: owner, lastSaveId: null, updatedAt: '2026-10-28T00:00:00.000Z' }));
+    await settle();
+    h.page.en.bodyMarkdown = 'Newer English';
+    await answer(h.dom, 'ok');
+    h.expectPageRetry(copy.en.writeUnknown);
+    h.el('saveBtn').click(); await settle();
+    h.hide();
+    const wider = JSON.parse([...storage.values()].at(-1)!);
+    expect(wider.payload.de.bodyMarkdown).toBe('Local de body');
+    expect(wider.payload.en.bodyMarkdown).toBe('en body');
+    expect(wider.recovery).not.toHaveProperty('baseUpdatedAt');
+    expect(wider.recovery.attempts).toEqual(JSON.parse(raw).recovery.attempts);
+    const interrupted = new Map(storage);
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(storage.get(key)).toBe(raw);
+
+    const reopened = await editor('contact', 'draft', false, { storage: interrupted, nativeConfirm: true });
+    reopened.page.en.bodyMarkdown = 'Newer English';
+    await answer(reopened.dom, 'ok');
+    const comparison = reopened.dom.document.querySelector('.write-recovery')!.querySelector('details')!;
+    expect(comparison.hidden).toBe(false);
+    expect(comparison.textContent).toContain('Newer English');
+    expect(reopened.editors[0]!.value()).toBe('Local de body');
+    reopened.el('saveBtn').click(); await settle();
+    expect(pageWrites(reopened.requests)).toEqual([]);
+    reopened.choice(copy.en.writeUseStored!).click(); await settle();
+    expect(reopened.editors[1]!.value()).toBe('Newer English');
+    expect(interrupted.get(key)).toBe(raw);
+    expect(pageWrites(reopened.requests)).toEqual([]);
   });
 
   it('does not import a newer single-language PUT through an older held bilingual page read', async () => {
@@ -3151,6 +3196,27 @@ describe('generalized page editor', () => {
     expect(JSON.parse(String(request.init.body))).toEqual(reviewed);
     expect(h.requests.filter(({ url }) => url.endsWith('/deletion'))).toHaveLength(2);
   });
+  it.each([200, 401])('does not let a late revision %s replace the Delete conflict or bypass sign-in', async status => {
+    const detail = Promise.withResolvers<Reply>();
+    let restores = 0;
+    const h = await editor('contact', 'draft', false, { revisions: [revision], nativeConfirm: true, intercept(url, init) {
+      if (url.endsWith('/rev-1') && ++restores === 1) return detail.promise;
+      if (init.method === 'DELETE') return response({ code: 'conflict' }, 409);
+    } });
+    h.restore().click(); await settle();
+    h.el('deleteBtn').click(); await settle(); await answer(h.dom, 'ok');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesDeleteChanged);
+    detail.resolve(status === 401 ? response({}, 401) : undefined); await settle();
+    expect(h.editors[0]!.value()).toBe('de body');
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesDeleteChanged);
+    expect(h.resume().hidden).toBe(status !== 401);
+    if (status === 200) {
+      h.restore().click(); await settle();
+      expect(h.editors[0]!.value()).toBe('Earlier German body');
+    }
+    expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(['DELETE']);
+  });
+
   it.each(['409', 'redirect', 'typing', 'owner loss'])('reserves the page only during confirmed Delete and fences an earlier Restore: %s', async outcome => {
     const detail = Promise.withResolvers<Reply>(), deletion = Promise.withResolvers<Reply>();
     let restores = 0, auth = 0;

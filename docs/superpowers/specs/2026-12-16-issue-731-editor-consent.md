@@ -166,3 +166,9 @@ Preserve earlier single-language save attempts and the exact original evidence i
 Reserve the page for deletion only after current consent. Invalidate earlier revision reads at dispatch even on failure; prevent competing replacements and lifecycle writes until completion. Preserve genuine edits during the request. In either editor, let the latest direct Save or photo action own the keyboard, in either order. Modal cancellation and conflict focus remain unchanged. Test both outcomes, late responses and explicit retries.
 
 No language policy, public URL, schema or API changes. Revert these client changes together without rewriting recovery storage. D21 was blocked on ordering of language versions and modal focus; D22 preserves both fences. The scoped design-only authorization above applies to this revision until final handoff; it does not replace pre-merge human approval.
+
+## D24 — a version applies to the whole form
+
+When a single-language draft and the other translation came from different page versions, neither token covers both. Require a stored-version comparison before Save. Preserve the original evidence; even after closing and reopening the combined copy, a failed check must offer a retry, not authorize a write. A 404 cannot establish which version is current.
+
+After confirmed deletion starts, an earlier revision cannot replace a navigation conflict message. A 401 still requires sign-in. Save owns its own URL confirmation, so Escape returns the keyboard to Save. A new keyboard shortcut takes precedence over an older upload even if focus never moved. Test both response orders, mixed-version recovery across interruption and retry, and native keyboard use. The D22 boundaries, rollback and scoped design-only authorization still apply.
