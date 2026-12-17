@@ -507,7 +507,7 @@ describe('POST /media/status (#723)', () => {
     try {
       for (const payload of [
         {}, { keys: 'trips/a' }, { keys: [] }, { keys: ['trips/a', 'trips/a'] }, { keys: ['trips/a', 7] },
-        { keys: [null] }, { keys: ['x'.repeat(201)] }, { keys: ['trips/a'], extra: true },
+        { keys: [null] }, { keys: ['x'.repeat(201)] }, { keys: ['trips/a'], extra: true }, { keys: ['trips/a', 'trips/\0a'] },
         { keys: Array.from({ length: 101 }, (_, i) => `trips/${i}`) }, ['trips/a'],
       ]) {
         const res = await status(b, payload);
@@ -539,6 +539,12 @@ describe('POST /media/status (#723)', () => {
         .map((method) => vi.spyOn(b.media, method));
       const read = vi.spyOn(b.media, 'encodingStatus');
       const counts = () => Object.fromEntries(Object.entries(sources).map(([name, spy]) => [name, spy.mock.calls.length]));
+      // The point read #713 adds to PostStore: watched wherever the store has it.
+      let pointReads = 0;
+      const pointRead: unknown = Reflect.get(b.posts, 'publicationFactFor');
+      if (typeof pointRead === 'function') {
+        Reflect.set(b.posts, 'publicationFactFor', (...args: unknown[]) => { pointReads++; return Reflect.apply(pointRead, b.posts, args); });
+      }
 
       // What polling three processing tiles used to cost: three full item reads.
       for (const key of ['trips/encoding', 'trips/failed', 'trips/ready']) {
@@ -546,10 +552,12 @@ describe('POST /media/status (#723)', () => {
       }
       expect(counts()).toEqual({ usage: 3, impact: 3, publication: 3, item: 3, list: 0, descriptions: 0 });
       Object.values(sources).forEach((spy) => spy.mockClear());
+      pointReads = 0;
 
       expect((await status(b, { keys: ['trips/encoding', 'trips/failed', UNSAFE] })).statusCode).toBe(200);
       expect((await status(b, { keys: ['trips/encoding'] }, b.author)).statusCode).toBe(200);
       expect(counts()).toEqual({ usage: 0, impact: 0, publication: 0, item: 0, list: 0, descriptions: 0 });
+      expect(pointReads).toBe(0);
       expect(read.mock.calls).toEqual([[['trips/encoding', 'trips/failed', UNSAFE]], [['trips/encoding']]]);
       for (const write of writes) expect(write).not.toHaveBeenCalled();
     } finally { vi.restoreAllMocks(); await b.app.close(); }
