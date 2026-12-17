@@ -175,4 +175,58 @@ maybe('PostgreSQL content identity versus current release', () => {
       await pool.end();
     }
   });
+
+  it('keeps answering other stories when another story has a row that fails the aggregate fact read', async () => {
+    const pool = createPool(url!);
+    const posts = pgPostStore(pool);
+    const healthy = randomUUID();
+    const malformed = randomUUID();
+    let original: { locale: string; published_snapshot: unknown } | undefined;
+    try {
+      await ensureSchema(pool);
+      for (const tk of [healthy, malformed]) {
+        await posts.upsertDraft({ translationKey: tk, status: 'draft',
+          shared: { date: '2026-10-29', countryCode: 'DE', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+          de: { locale: 'de', slug: `isolated-de-${tk}`, title: 'Reise', country: 'Land', excerpt: 'Intro', bodyMarkdown: 'DE', images: {}, heroImage: { src: 'https://images.example/hero', width: 800, height: 600, alt: 'View' } },
+          en: { locale: 'en', slug: `isolated-en-${tk}`, title: 'Trip', country: 'Country', excerpt: 'Intro', bodyMarkdown: 'EN', images: {}, heroImage: { src: 'https://images.example/hero', width: 800, height: 600, alt: 'View' } },
+        });
+        await posts.publish(tk, await publishTokens(posts, tk));
+      }
+      const { rows } = await pool.query<{ translation_key: string; locale: 'de' | 'en'; slug: string; digest: string }>(
+        `SELECT translation_key,locale,published_snapshot->>'slug' AS slug,${PUBLISHED_SNAPSHOT_DIGEST_SQL} AS digest
+           FROM posts WHERE translation_key=ANY($1::text[]) AND status='published' AND published_snapshot IS NOT NULL`, [[healthy, malformed]]);
+      const observed: ReleaseObservation = { release: 'known', manifest: { schema: 1, stamp: '1793000000000-1-0001',
+        posts: rows.map((row) => ({ translationKey: row.translation_key, locale: row.locale, slug: row.slug, digest: row.digest, gallery: [] })) } };
+      let diagnostics = 0;
+      const projection = createPublicationProjection({ posts, readRelease: async () => observed, onUnavailable: () => { diagnostics++; },
+        media: memoryMediaStore({ baseUrl: 'https://images.example' }), imageBase: 'https://images.example' });
+      const before = await projection.one(healthy);
+      expect(before).toMatchObject({ availability: 'available', status: 'published' });
+      expect(await projection.read()).not.toBeNull();
+
+      // A scalar snapshot makes the publication columns throw ('cannot delete from scalar') for that row.
+      const mode = await posts.language.get();
+      original = (await pool.query<{ locale: string; published_snapshot: unknown }>(
+        'SELECT locale,published_snapshot FROM posts WHERE translation_key=$1 AND locale=$2', [malformed, mode.primary])).rows[0]!;
+      await pool.query(`UPDATE posts SET published_snapshot='1'::jsonb WHERE translation_key=$1 AND locale=$2`, [malformed, mode.primary]);
+      await expect(posts.publicationFacts()).rejects.toThrow('cannot delete from scalar');
+
+      diagnostics = 0;
+      expect(await projection.read()).toBeNull();
+      expect(await projection.summary()).toEqual({ availability: 'unavailable' });
+      expect(diagnostics).toBe(2);
+      diagnostics = 0;
+      expect(await projection.one(healthy)).toEqual(before);
+      expect(diagnostics).toBe(0);
+      expect(await projection.one(malformed)).toEqual({ availability: 'unavailable' });
+      expect(diagnostics).toBe(1);
+    } finally {
+      if (original) await pool.query('UPDATE posts SET published_snapshot=$3::jsonb WHERE translation_key=$1 AND locale=$2',
+        [malformed, original.locale, JSON.stringify(original.published_snapshot)]).catch(() => {});
+      for (const tk of [healthy, malformed]) await posts.remove(tk).catch(() => {});
+      const leftover = (await pool.query('SELECT 1 FROM posts WHERE translation_key=ANY($1::text[])', [[healthy, malformed]])).rowCount;
+      await pool.end();
+      expect(leftover).toBe(0);
+    }
+  });
 });
