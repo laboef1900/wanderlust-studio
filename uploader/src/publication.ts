@@ -111,27 +111,37 @@ export interface PublicationProjection {
   summary: () => Promise<PublicationSummary>;
 }
 
+/** Manifest entries by story and locale; `only` keeps one story's entries for a point read. */
+function manifestIndex(release: ReleaseObservation, only?: string): ManifestIndex {
+  const index = new Map<string, Partial<Record<PublicationLocale, ReleaseManifestV1['posts'][number]>>>();
+  if (release.release === 'known') for (const entry of release.manifest.posts) {
+    if (only !== undefined && entry.translationKey !== only) continue;
+    const locales = index.get(entry.translationKey) ?? {};
+    locales[entry.locale] = entry;
+    index.set(entry.translationKey, locales);
+  }
+  return index;
+}
+
 export function createPublicationProjection(options: {
-  posts: Pick<PostStore, 'publicationFacts'>;
+  posts: Pick<PostStore, 'publicationFacts' | 'publicationFactFor'>;
   readRelease: () => Promise<ReleaseObservation>;
   media: Pick<MediaStore, 'descriptions'>;
   imageBase: string;
   onUnavailable?: () => void;
 }): PublicationProjection {
   const diagnostic = () => { try { options.onUnavailable?.(); } catch { /* Optional state must not fail a committed write. */ } };
+  // Read on every call, never cached: a promotion between two calls is always observed.
+  async function observeRelease(): Promise<ReleaseObservation> {
+    try { return await options.readRelease(); }
+    catch { diagnostic(); return { release: 'unknown' }; }
+  }
   async function read(): Promise<PublicationObservation | null> {
-    let release: ReleaseObservation;
-    try { release = await options.readRelease(); }
-    catch { diagnostic(); release = { release: 'unknown' }; }
+    const release = await observeRelease();
     try {
       // The disk observation MUST precede the store's consistent mode/row read.
       const facts = await options.posts.publicationFacts();
-      const index = new Map<string, Partial<Record<PublicationLocale, ReleaseManifestV1['posts'][number]>>>();
-      if (release.release === 'known') for (const entry of release.manifest.posts) {
-        const locales = index.get(entry.translationKey) ?? {};
-        locales[entry.locale] = entry;
-        index.set(entry.translationKey, locales);
-      }
+      const index = manifestIndex(release);
       return { release, facts, publications: new Map(facts.map((fact) => [fact.translationKey, projectPublication(fact, release, index)])) };
     } catch { diagnostic(); return null; }
   }
@@ -140,7 +150,15 @@ export function createPublicationProjection(options: {
   }
   return {
     read, from,
-    async one(key: string): Promise<Publication> { return from(await read(), key); },
+    /** Same answer as `from(await read(), key)`, from one story's rows instead of every story's. */
+    async one(key: string): Promise<Publication> {
+      const release = await observeRelease();
+      try {
+        // The disk observation MUST precede the store's consistent mode/row read.
+        const fact = await options.posts.publicationFactFor(key);
+        return fact ? projectPublication(fact, release, manifestIndex(release, key)) : { availability: 'missing' };
+      } catch { diagnostic(); return unavailable(); }
+    },
     async summary(): Promise<PublicationSummary> {
       const observation = await read();
       if (!observation) return { availability: 'unavailable' };
