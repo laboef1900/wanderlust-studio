@@ -494,3 +494,28 @@ the restore replaces the baseline; the lookup affirms actual fills only, not res
 loaded values; a provider request counts as issued only once the transport actually sends it;
 date reads use an explicit text projection, including receipt and media reads; fresh image
 entries are built without prototype-sensitive assignment; the feed keeps `byLocale` order.
+
+## Integrated review corrections
+
+Independent review of PR #742 at `6034cf5` (omp, `openai-codex/gpt-6.3-astra`, effort high)
+requested changes. All findings are accepted as requirements of this design; none changes the data
+model, the transition table or a published contract.
+
+1. **#705 — an unaffirmed value is never sent as an ordinary value.** The editor omits an
+   unaffirmed detail from `shared` and keeps it only in its local record. When the author rebases
+   a recovered copy onto a newer stored pair, every unaffirmed detail adopts that pair's value and
+   status (an authored stored value is shown and affirmed, an outstanding one is blank); a detail
+   the author affirmed locally keeps the local value. Before this, "use my copy" could author a
+   recovered `0/0` over another writer's point and publish it.
+2. **#705 — the stray-key repair works from the editor.** When the resulting numeric point equals
+   the stored point, the stored point's other keys are retained (payload keys of the same name
+   win) and only `generated` is recomputed. A loaded pair whose point carries a non-protocol
+   `generated` key permits an explicit Save of an otherwise clean form.
+3. **#726 — a row a save does not write keeps its stored `images` map and body through the whole
+   normalization pipeline**, gallery-fence normalization included, in posts and pages. Validation
+   and gallery diagnostics still run for it.
+4. **#705 — the conflict comparison describes a local version from its own affirmations**; the
+   pre-change `XX` recognition applies to stored versions only.
+5. **#725 — the issued-request flag is set at the transport boundary**, immediately before the
+   provider fetch, so a refusal inside the transport before any fetch is not counted as sent.
+6. The rollback-inventory test no longer depends on row order.
