@@ -7,16 +7,19 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { Header } from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  BackupError, createDbBackup, createRetainedManifestIndex, createRouteManifestPinReader, listBackups, listRouteArchives, pruneBackups, readDump,
+  BackupError, createDbBackup, createRetainedManifestIndex, createRouteManifestPinReader, dumpDatabase, listBackups, listRouteArchives, pruneBackups, readDump,
   sweepOrphanRouteArchives, type Connectable, type Dump,
 } from '../src/backup.js';
-import { createRouteArchive, routeRecoverySummary, verifyRouteArchive, type RouteArchiveManifest, type RouteDumpRow } from '../src/gpx-backup.js';
+import {
+  createRouteArchive, routeRecoverySummary, validateRouteDumpRows, verifyRouteArchive, type RouteArchiveManifest, type RouteDumpRow,
+} from '../src/gpx-backup.js';
 import { createGpxFiles, safePairHash, sourceDigest, type GpxFiles } from '../src/gpx-files.js';
 import { GPX_LIMITS } from '../public/gpx-geometry.js';
 import { identityDumpRow } from './site-identity-fixture.js';
 import { DEFAULT_NAVIGATION } from '../../site/src/lib/navigation.js';
 import type * as FsModule from 'node:fs';
 import type * as ZlibModule from 'node:zlib';
+import type * as GpxBackupModule from '../src/gpx-backup.js';
 
 // Pass-through spies on the real decode and open paths of backup.ts.
 vi.mock('node:zlib', async (importOriginal) => {
@@ -27,8 +30,14 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof FsModule>();
   return { ...actual, openSync: vi.fn(actual.openSync) };
 });
+// A validator backup.ts calls on every v10+ dump, to inject a validator RangeError.
+vi.mock('../src/gpx-backup.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof GpxBackupModule>();
+  return { ...actual, validateRouteDumpRows: vi.fn(actual.validateRouteDumpRows) };
+});
 const realGunzip = vi.mocked(gunzipSync).getMockImplementation()!;
 const realOpen = vi.mocked(openSync).getMockImplementation()!;
+const realValidateRoutes = vi.mocked(validateRouteDumpRows).getMockImplementation()!;
 const decodes = () => vi.mocked(gunzipSync).mock.calls.length;
 // Real files carry real change times; these readings sit far after or before them.
 const settled = () => Date.now() + 60_000;
@@ -71,6 +80,7 @@ let dir: string;
 beforeEach(async () => {
   vi.mocked(gunzipSync).mockImplementation(realGunzip).mockClear();
   vi.mocked(openSync).mockImplementation(realOpen).mockClear();
+  vi.mocked(validateRouteDumpRows).mockImplementation(realValidateRoutes);
   root = await mkdtemp(join(await realpath(tmpdir()), 'gpx-backup-unit-'));
   files = createGpxFiles({ storageDir: join(root, 'images') });
   dir = join(root, 'backups');
@@ -411,6 +421,42 @@ describe('retained manifest index', () => {
     expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
     expect(index.size).toBe(0);
     expect(names()).toEqual(['db-20261024-123500.json.gz']);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(2);
+    expect(index.size).toBe(1);
+  });
+
+  it('remembers a dump whose validator throws a non-BackupError, without quoting it', async () => {
+    const { row, manifest } = await recoverySet();
+    const orphan = await oldArchive(row);
+    const name = await dumpDatabase(database([]), dir, new Date('2026-10-24T12:35:00.000Z'));
+    const path = join(dir, name);
+    const value = JSON.parse(realGunzip(await readFile(path)).toString('utf8')) as Dump;
+    value.tables.site_nav = [null as unknown as Record<string, unknown>];
+    await writeFile(path, gzipSync(JSON.stringify(value)));
+    // Restore and the CLI keep the authoritative read, unchanged.
+    expect(() => readDump(path)).toThrow(TypeError);
+    vi.mocked(gunzipSync).mockClear();
+    const index = createRetainedManifestIndex(dir, settled);
+    expect(() => index.facts(name)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(index.size).toBe(1);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    await expect(createRouteManifestPinReader(dir, index)()).rejects.toThrow(new BackupError('Cannot read backup dump.'));
+    expect(() => sweepOrphanRouteArchives(dir, Date.now(), index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(decodes()).toBe(2);
+    expect(names()).toEqual([name, 'db-20261024-123456.json.gz']);
+    expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+  });
+
+  it('retries a dump whose validator throws a RangeError', async () => {
+    const { manifest } = await recoverySet();
+    const index = createRetainedManifestIndex(dir, settled);
+    vi.mocked(validateRouteDumpRows).mockImplementationOnce(() => { throw new RangeError('Maximum call stack size exceeded'); });
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(index.size).toBe(0);
+    expect(names()).toEqual(['db-20261024-123456.json.gz']);
     expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
     expect(decodes()).toBe(2);
     expect(index.size).toBe(1);

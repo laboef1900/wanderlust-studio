@@ -739,8 +739,11 @@ export function createRetainedManifestIndex(dir: string, now: () => number = Dat
       let dump: Dump;
       try {
         const parsed = parseDump(file.bytes);
+        // Validation is a function of the parsed bytes; only a RangeError (allocation,
+        // stack depth) may be transient. Other messages could quote dump content.
         try { dump = validateDump(parsed); } catch (error) {
-          throw error instanceof BackupError || error instanceof RouteBackupError ? new UntrustedDumpError(error.message) : error;
+          if (error instanceof RangeError) throw error;
+          throw new UntrustedDumpError(error instanceof BackupError || error instanceof RouteBackupError ? error.message : 'Cannot read backup dump.');
         }
       } catch (error) {
         if (error instanceof UntrustedDumpError && settled) entries.set(name, { identity, untrusted: error.message });
