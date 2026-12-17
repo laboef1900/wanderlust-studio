@@ -790,6 +790,12 @@
           && (image.alt == null || typeof image.alt === 'string') && (image.caption == null || typeof image.caption === 'string'));
       }
 
+      // Restore clears the alert at dispatch. Anything visible after a wait
+      // belongs to a newer action, such as a Save refused after a scope change.
+      function revisionError(message) {
+        if ($('actionError').hidden) showErr(message);
+      }
+
       // Fills the form from a snapshot; persisting still goes through the
       // normal Save (validation applies, and the overwritten state gets its
       // own revision) — there is no direct server-side restore.
@@ -805,18 +811,18 @@
           const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id));
           if (res.status === 401) { onUnauthed(); return; }
           if (restoringRevision !== context) return;
-          if (!context()) { showErr(PagesUI.text('Changed')); return; }
-          if (!res.ok) { showErr('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
+          if (!context()) { revisionError(PagesUI.text('Changed')); return; }
+          if (!res.ok) { revisionError('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
           const rev = await res.json();
           if (restoringRevision !== context || !context()) return;
           if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
             || !editableLocales.every(locale => validPageRow(rev.snapshot?.[locale], locale))) {
-            showErr(PagesUI.text('Failed')); return;
+            revisionError(PagesUI.text('Failed')); return;
           }
           // Typing during the read is allowed. Ask about the form as it is now,
           // never about the one that happened to start the read.
           const current = pageDecision();
-          if (!current()) { showErr(PagesUI.text('Changed')); return; }
+          if (!current()) { revisionError(PagesUI.text('Changed')); return; }
           const time = AdminFormat.dateTime(rev.savedAt);
           if (guard.isDirty()) {
             const scope = PagesUI.text('RevisionScope', { title: rev.title || editorCopy.revisionUntitled,
@@ -825,7 +831,7 @@
             if (!await AdminConfirm.ask({ title: editorCopy.revisionRestoreTitle, body: scope + preparation,
               confirmLabel: editorCopy.revisionRestoreConfirm, danger: true })) return;
             if (restoringRevision !== context) return;
-            if (!current()) { showErr(PagesUI.text('Changed')); return; }
+            if (!current()) { revisionError(PagesUI.text('Changed')); return; }
           }
           for (const locale of editableLocales) {
             fillCopy(locale, rev.snapshot[locale]);
@@ -835,7 +841,7 @@
           setStatus('Restored the revision from ' + time
             + ' into the editor — review it, then ' + $('saveBtn').textContent + ' to keep it.');
         } catch (_) {
-          if (restoringRevision === context && context()) showErr(PagesUI.text('Failed'));
+          if (restoringRevision === context && context()) revisionError(PagesUI.text('Failed'));
         } finally {
           if (restoringRevision === context) restoringRevision = null;
         }

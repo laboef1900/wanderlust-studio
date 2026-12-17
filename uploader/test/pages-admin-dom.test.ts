@@ -2859,6 +2859,46 @@ describe('superseded page context', () => {
     expect(pageWrites(h.requests)).toHaveLength(1);
   });
 
+  it.each(['after save', 'HTTP', 'malformed', 'decode failure', 'consent', '401'])(
+    'preserves a newer copy-before-reload warning across late revision feedback: %s', async phase => {
+      const detail = Promise.withResolvers<Reply>(), json = Promise.withResolvers<unknown>();
+      let saves = 0;
+      const h = await editor('contact', 'draft', false, { revisions: [revision], nativeConfirm: true, intercept(url, init) {
+        if (url.endsWith('/rev-1')) {
+          if (phase === 'malformed' || phase === 'decode failure') return { status: 200, ok: true, json: () => json.promise };
+          if (phase !== 'consent') return detail.promise;
+        }
+        if (init.method === 'PUT' && (++saves > 1 || phase !== 'after save')) return response({ code: 'page_scope_changed' }, 409);
+      } });
+      h.editors[0]!.codemirror.replaceSelection('Local ');
+      h.restore().click(); await settle();
+      if (phase === 'after save') {
+        h.el('saveBtn').click(); await settle();
+        expect(h.beforeUnload().defaultPrevented).toBe(false);
+      }
+      h.editors[1]!.codemirror.replaceSelection('Keep ');
+      h.el('saveBtn').click(); await settle();
+      expect(h.el('actionError').textContent).toBe(copy.en.pagesScopeChanged);
+      if (phase === 'consent') await answer(h.dom, 'ok');
+      else if (phase === 'malformed') json.resolve({});
+      else if (phase === 'decode failure') json.reject(new SyntaxError('Truncated'));
+      else detail.resolve(phase === 'after save' ? undefined : response({}, phase === '401' ? 401 : 503));
+      await settle();
+      expect(h.el('actionError').hidden).toBe(false);
+      expect(h.el('actionError').textContent).toBe(copy.en.pagesScopeChanged);
+      expect(h.resume().hidden).toBe(phase !== '401');
+      expect(h.beforeUnload().defaultPrevented).toBe(phase !== '401');
+      if (phase === '401') expect(h.context.location).toMatchObject({
+        href: '/login?next=' + encodeURIComponent('/admin/about.html?key=contact'),
+      });
+      expect(JSON.parse([...h.storage.values()].at(-1)!).payload).toMatchObject({
+        de: { bodyMarkdown: 'Local de body' }, en: { bodyMarkdown: 'Keep en body' },
+      });
+      expect(h.editors[0]!.value()).toBe('Local de body');
+      expect(h.editors[1]!.value()).toBe('Keep en body');
+      expect(pageWrites(h.requests)).toHaveLength(phase === 'after save' ? 2 : 1);
+    });
+
   it('refuses a late revision read after the current page was saved, even though the form is clean again', async () => {
     const gate = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'draft', false, { revisions: [revision],
