@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  galleryFencesToMdx, imagesMapError, normalizeGalleryFences, rewriteOutsideGalleries, rewriteFences,
+  canonicalImagesMap, galleryFencesToMdx, imagesMapError, normalizeGalleryFences, rewriteOutsideGalleries, rewriteFences,
   heroImageError, escapeAltText, unescapeAltText, imageMarkdown,
-  type ImageMeta,
+  type ImageMeta, type ValidatedImageMeta,
 } from '../src/body-content.js';
 import { escapeMeta, unescapeMeta } from '../public/gallery-photo-line.js';
 import type { ImageDims } from '../../site/src/lib/body-images.js';
@@ -103,6 +103,52 @@ describe('imagesMapError', () => {
   });
 });
 
+describe('canonicalImagesMap (#726: absent image text is an absent key)', () => {
+  // A legacy stored jsonb map, as `imagesMapError` accepts it.
+  const legacy = (): Record<string, ValidatedImageMeta> => ({
+    [A]: { width: 1600, height: 1000, alt: null, caption: '', format: 'jpeg' },
+    [B]: { width: 800, height: 600, alt: '', caption: null },
+  });
+
+  it('removes only nullish alt/caption keys, keeping empty overrides, dimensions and format', () => {
+    const input = legacy();
+    expect(imagesMapError(input)).toBeNull();
+    const out = canonicalImagesMap(input);
+    expect(out).toStrictEqual({
+      [A]: { width: 1600, height: 1000, caption: '', format: 'jpeg' },
+      [B]: { width: 800, height: 600, alt: '' },
+    });
+    expect(Object.hasOwn(out[A]!, 'alt')).toBe(false);
+    expect(Object.hasOwn(out[B]!, 'caption')).toBe(false);
+    expect(JSON.stringify(out)).not.toContain('null');
+  });
+
+  it('builds fresh entries and never mutates the stored map it was given', () => {
+    const input = legacy();
+    const before = structuredClone(input);
+    const out = canonicalImagesMap(Object.freeze(input));
+    expect(input).toStrictEqual(before);
+    expect(out).not.toBe(input);
+    expect(out[A]).not.toBe(input[A]);
+    expect(out[B]).not.toBe(input[B]);
+  });
+
+  it('treats an absent or null map as empty and adds nothing to a canonical one', () => {
+    expect(canonicalImagesMap(undefined)).toStrictEqual({});
+    expect(canonicalImagesMap(null)).toStrictEqual({});
+    const canonical: Record<string, ImageMeta> = { [A]: { width: 8, height: 6, alt: 'Berg', caption: 'Tal' } };
+    expect(canonicalImagesMap(canonical)).toStrictEqual(canonical);
+  });
+
+  it('keeps a __proto__ URL key as data rather than a prototype', () => {
+    const input = JSON.parse('{"__proto__":{"width":8,"height":6,"alt":null}}') as Record<string, ValidatedImageMeta>;
+    const out = canonicalImagesMap(input);
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect(Object.hasOwn(out, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(out, '__proto__')?.value).toStrictEqual({ width: 8, height: 6 });
+  });
+});
+
 describe('heroImageError', () => {
   it('accepts an absent hero, the importer placeholder and a complete hero', () => {
     expect(heroImageError(undefined)).toBeNull();
@@ -195,6 +241,15 @@ describe('normalizeGalleryFences', () => {
     const out = (await normalizeGalleryFences(fence(`${A} | alt="Later"`), { [A]: { width: 10, height: 20, caption: 'kept' } }));
     expect(out.images[A]).toEqual({ width: 10, height: 20, alt: 'Later', caption: 'kept' });
     expect(out.bodyMarkdown).toBe(fence(A));
+  });
+
+  it('carries only non-nullish existing text forward (#726)', async () => {
+    // Legacy stored jsonb: `null` is what older saves persisted for absent text.
+    const stored = JSON.parse(JSON.stringify({ [A]: { width: 10, height: 20, alt: null, caption: null }, [B]: { width: 30, height: 40, alt: '', caption: null } })) as Record<string, ImageMeta>;
+    const out = await normalizeGalleryFences(fence(`${A} | 10x20\n${B} | caption-override="Hier"`), stored);
+    expect(out.images[A]).toStrictEqual({ width: 10, height: 20 });
+    expect(out.images[B]).toStrictEqual({ width: 30, height: 40, alt: '' });
+    expect(out.bodyMarkdown).toBe(fence(`${A}\n${B} | caption-override="Hier"`));
   });
 
   it('leaves an unresolvable line untouched rather than destroying what was typed', async () => {

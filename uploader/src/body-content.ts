@@ -86,6 +86,32 @@ export function imagesMapError(images: unknown): string | null {
   return null;
 }
 
+/** An `images` entry as `imagesMapError` accepts it: `alt`/`caption` may still be stored `null`. */
+export type ValidatedImageMeta = Omit<ImageMeta, 'alt' | 'caption'> & { alt?: string | null; caption?: string | null };
+
+/**
+ * The one representation of absent photo text (#726): the key is absent.
+ * `null` and `undefined` mean absent; `''` is an authored empty override and
+ * is kept. Call only after `imagesMapError` accepted the map, at the save
+ * chokepoints of posts (`fillLocale`) and pages (`mergePageUpdate`).
+ *
+ * @ai-warning Containment for the post-sanitize gallery/picture render path:
+ * this removes nullish `alt`/`caption` keys and nothing else. It adds no value,
+ * validates nothing and drops no other key. It returns a fresh map of fresh
+ * entries so stored pairs, disabled-locale rows and pre-save revision
+ * snapshots are never mutated; `Object.fromEntries` and object spread define
+ * own properties, so a `__proto__` URL key stays data, never a prototype.
+ */
+export function canonicalImagesMap(images: Readonly<Record<string, ValidatedImageMeta>> | null | undefined): Record<string, ImageMeta> {
+  if (images === undefined || images === null) return {};
+  return Object.fromEntries(Object.entries(images).map(([src, entry]) => {
+    const fresh = { ...entry };
+    if (fresh.alt === undefined || fresh.alt === null) delete fresh.alt;
+    if (fresh.caption === undefined || fresh.caption === null) delete fresh.caption;
+    return [src, fresh as ImageMeta];
+  }));
+}
+
 /**
  * Validate an untyped `heroImage` from a request body. Same posture as
  * `imagesMapError`: the hero's `alt` reaches every reader page's markup, and
@@ -224,10 +250,11 @@ export async function normalizeGalleryFences(
       width: w,
       height: hgt,
       ...(format !== undefined ? { format } : existing?.format !== undefined ? { format: existing.format } : {}),
-      ...(alt !== undefined ? { alt } : existing?.alt !== undefined ? { alt: existing.alt } : {}),
+      // Only non-nullish existing text is carried forward (#726): absent is the key's absence.
+      ...(alt !== undefined ? { alt } : existing?.alt != null ? { alt: existing.alt } : {}),
       ...(caption !== undefined
         ? { caption }
-        : existing?.caption !== undefined ? { caption: existing.caption } : {}),
+        : existing?.caption != null ? { caption: existing.caption } : {}),
     };
     return captionOverride === undefined ? src : `${src} | caption-override="${escapeMeta(captionOverride)}"`;
   };

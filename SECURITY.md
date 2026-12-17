@@ -1706,6 +1706,20 @@ protections, so they carry their own:
   matters is that hastscript treats a node-shaped object in a children array **as a node**, so a
   caption of `{"type":"raw","value":"<script>…</script>"}` would emit a live script tag — the
   render boundary additionally coerces with `String()` as a backstop.
+  **Absent text has one representation: the key is absent** (#726). `imagesMapError` still
+  accepts a `null` `alt`/`caption`, so no save that worked before is refused; after it accepts
+  the map, `canonicalImagesMap` builds a fresh map of fresh entries without nullish
+  `alt`/`caption` keys for each locale row the author's save writes (posts `fillLocale`, pages
+  `mergePageUpdate`; an absent or `null` page map becomes `{}`), and `normalizeGalleryFences`
+  carries only non-nullish existing text forward. Stored pairs, disabled-locale rows and
+  revision snapshots are never mutated, and existing rows are not migrated: they converge on
+  their author's next save, and every reader tolerates them (`String(value ?? '')` at render,
+  `!= null` in the MDX exporter). The translation compiler drops a nullish `alt`/`caption` after
+  the entry's key allow-list and dimension checks, so it never becomes a slot or the text
+  `null`. `''` remains an authored empty override everywhere. This only removes keys: it adds
+  no value, loosens no validator (numeric, object and node-shaped text are still refused at save
+  and at `/translation/prepare`), and leaves origin equality, dimension and `format` checks,
+  the foreign-image publish gate and the render-path coercion unchanged.
 - **Gallery link names are serialized text** (#358). A nonblank resolved image alt names the
   link natively; otherwise the resolved visible caption becomes a hast `aria-label` property,
   or an explicitly localized positional action names the accepted photo. Hidden and cleared

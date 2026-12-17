@@ -132,6 +132,32 @@ describe('page gallery normalization', () => {
     expect(saved.de.bodyMarkdown).toBe(`\`\`\`gallery\n${a}\n\`\`\``);
     expect(saved.de.images[a]).toEqual({ width: 3000, height: 2000, alt: 'Blick', caption: 'Tag 1' });
   });
+
+  it.each(['null', 'absent'] as const)('saves null photo text as absent keys beside a %s map in the other locale (#726)', async (other) => {
+    const s = memoryPageStore();
+    s.configureImageOrigin('https://img');
+    const b = 'https://img/g/b-9f8e7d6c';
+    const p = pair();
+    p.de.bodyMarkdown = `\`\`\`gallery\n${a}\n${b} | 2000x3000\n\`\`\``;
+    // Legacy request JSON: `imagesMapError` accepts null text and a null map.
+    p.de.images = JSON.parse(JSON.stringify({
+      [a]: { width: 3000, height: 2000, format: 'jpeg', alt: null, caption: '' },
+      [b]: { width: 2000, height: 3000, alt: 'Berg', caption: null },
+    })) as PagePair['de']['images'];
+    if (other === 'null') p.en.images = null as unknown as PagePair['en']['images'];
+    else delete (p.en as Partial<PagePair['en']>).images;
+    const submitted = structuredClone(p);
+    const saved = await s.save(p);
+    expect(p).toEqual(submitted);
+    for (const read of [saved, await s.get('about')]) {
+      expect(read.de.images).toStrictEqual({
+        [a]: { width: 3000, height: 2000, format: 'jpeg', caption: '' },
+        [b]: { width: 2000, height: 3000, alt: 'Berg' },
+      });
+      expect(read.de.bodyMarkdown).toBe(`\`\`\`gallery\n${a}\n${b}\n\`\`\``);
+      expect(read.en.images).toStrictEqual({});
+    }
+  });
 });
 
 describe('memoryPageStore', () => {

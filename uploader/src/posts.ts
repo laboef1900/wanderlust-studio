@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { heroImageError, imageMarkdown, imagesMapError, normalizeGalleryFences, rewriteOutsideGalleries, type ImageMeta } from './body-content.js';
+import { canonicalImagesMap, heroImageError, imageMarkdown, imagesMapError, normalizeGalleryFences, rewriteOutsideGalleries, type ImageMeta } from './body-content.js';
 import type { GalleryWarning, GalleryDiagnostic } from '../public/gallery-photo-line.js';
 import { lockPostPair, touchPostPair } from './post-pair-lock.js';
 import { safePairHash, type GpxFiles } from './gpx-files.js';
@@ -556,7 +556,8 @@ async function draftWithDefaults(pair: PostPair, language: LanguageConfig, exist
   // can omit `locale` at runtime despite the TS type, and the error message
   // must still name which side failed.
   const fillLocale = async (l: PostLocale, locale: Locale): Promise<PostLocale> => {
-    if (!language.locales.includes(locale)) {
+    const enabled = language.locales.includes(locale);
+    if (!enabled) {
       // A disabled locale keeps its stored row; it is never re-validated here.
       l = existing?.[locale] ?? { locale, slug: '', title: '', excerpt: '', country: '',
         heroImage: PLACEHOLDER_HERO, bodyMarkdown: '', images: {} };
@@ -583,7 +584,9 @@ async function draftWithDefaults(pair: PostPair, language: LanguageConfig, exist
       slug: l.slug ?? '', title: l.title ?? '', excerpt: l.excerpt ?? '', country: l.country ?? '',
       heroImage: l.heroImage ?? PLACEHOLDER_HERO,
       bodyMarkdown: l.bodyMarkdown ?? '',
-      images: l.images ?? {},
+      // Validated above; the author's map is rebuilt without nullish alt/caption keys (#726).
+      // A disabled locale's stored row is carried as stored, never canonicalized.
+      images: enabled ? canonicalImagesMap(l.images) : l.images ?? {},
     };
     const n = await normalizeBodyImages(filled.bodyMarkdown, filled.images);
     galleryWarnings.push(...n.galleryWarnings.map((warning) => ({ ...warning, locale })));

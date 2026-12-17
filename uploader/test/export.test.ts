@@ -137,6 +137,25 @@ describe('renderPostToMdx', () => {
     expect((await normalizeBodyImages(body, {})).images).toEqual(images);
   });
 
+  it('exports a legacy stored null alt/caption as absent and re-imports to the canonical map (#726)', async () => {
+    const a = 'https://img/g/a-1a2b3c4d';
+    const b = 'https://img/g/b-9f8e7d6c';
+    // Rows saved before #726 may hold `null` for absent photo text; they are not migrated.
+    const legacy = JSON.parse(JSON.stringify({
+      [a]: { width: 3000, height: 2000, format: 'jpeg', alt: null, caption: '' },
+      [b]: { width: 2000, height: 3000, alt: 'Berg', caption: null },
+    })) as PostPair['de']['images'];
+    const stored: PostPair = { ...pair, de: { ...pair.de, bodyMarkdown: `Intro\n\n\`\`\`gallery\n${a}\n${b}\n\`\`\`\n`, images: legacy } };
+    const mdx = await renderPostToMdx(stored, 'de');
+    expect(mdx).toContain(`${a} | 3000x2000 | format="jpeg" | caption=""\n${b} | 2000x3000 | alt="Berg"\n`);
+    expect(mdx).not.toContain('null');
+    const reimported = await normalizeBodyImages(mdx.slice(mdx.indexOf('Intro')), {});
+    expect(reimported.images).toStrictEqual({
+      [a]: { width: 3000, height: 2000, format: 'jpeg', caption: '' },
+      [b]: { width: 2000, height: 3000, alt: 'Berg' },
+    });
+  });
+
   // Gallery-local captions (2026-10-19): the backup must carry a caption
   // override's exact text, even when that text reads like an inline image of
   // a photo the post hosts — the inline pass would otherwise turn it into a

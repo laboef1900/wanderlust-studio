@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DbPool, DbClient } from './db.js';
-import { imagesMapError, normalizeGalleryFences, type ImageMeta } from './body-content.js';
+import { canonicalImagesMap, imagesMapError, normalizeGalleryFences, type ImageMeta } from './body-content.js';
 import { REVISION_CAP, isSafeSlug, type SaveReceipt, type SaveRead } from './posts.js';
 import { memoryLanguageStore, readLanguage, LanguageError, type LanguageStore, type LanguageState, type LanguageConfig, type LanguageLocale, type LanguageBlocker } from './language.js';
 import { isPageKind, PAGE_KINDS } from '../../site/src/lib/page-kinds.js';
@@ -102,9 +102,11 @@ async function mergePageUpdate(update: PageUpdate, existing: StoredPagePair, mod
   const preparing = options.prepareLocale;
   if (preparing && (mode.locales.includes(preparing) || update[mode.primary] !== undefined)) throw new PageError('Preparation edits only the inactive language.');
   const pair = structuredClone(existing);
+  const written = new Set<Locale>();
   for (const locale of LOCALES) {
     if (update[locale] !== undefined && writableLocale(locale, mode, preparing)) {
       pair[locale] = { ...update[locale]!, slug: update[locale]!.slug ?? existing[locale].slug ?? '', publishedAt: existing[locale].publishedAt ?? null };
+      written.add(locale);
     }
   }
   validatePagePair(pair);
@@ -114,7 +116,10 @@ async function mergePageUpdate(update: PageUpdate, existing: StoredPagePair, mod
   for (const locale of LOCALES) {
     const row = pair[locale];
     if (existing[locale].publishedAt && row.slug !== existing[locale].slug) throw new PageError(`${locale}: a previously published page URL cannot change.`, 'page_slug_locked');
-    const normalized = await normalizeGalleryFences(row.bodyMarkdown, row.images);
+    // Only a row this update writes is rebuilt without nullish alt/caption keys (#726), after
+    // validation; an absent or `null` map becomes `{}`. Rows carried from storage stay as stored.
+    const images = written.has(locale) ? canonicalImagesMap(row.images) : row.images;
+    const normalized = await normalizeGalleryFences(row.bodyMarkdown, images);
     galleryWarnings.push(...normalized.galleryWarnings.map((warning) => ({ ...warning, locale })));
     pair[locale] = { ...row, bodyMarkdown: normalized.bodyMarkdown, images: normalized.images };
   }

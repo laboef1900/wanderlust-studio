@@ -12,6 +12,8 @@ import { pgSessionStore } from '../src/sessions.js';
 import { pgPostStore, PostError, REVISION_CAP } from '../src/posts.js';
 import { lockPostPair } from '../src/post-pair-lock.js';
 import * as bodyContent from '../src/body-content.js';
+import { renderPostToMdx } from '../src/export.js';
+import { prepareTranslation, validateTranslation } from '../../site/src/lib/article-translation.js';
 
 const url = process.env.TEST_DATABASE_URL;
 const maybe = url ? describe : describe.skip;
@@ -769,6 +771,51 @@ maybe('pgPostStore revisions + optimistic concurrency (integration)', () => {
     const { rows } = await pool.query(`SELECT snapshot FROM post_revisions WHERE translation_key=$1`, [tk]);
     expect(rows).toHaveLength(1);
     expect(rows[0].snapshot.de.title).toBe('T');
+  });
+
+  it('tolerates a legacy null photo text row through reload, prepare and export, converging only on its author\'s save (#726)', async () => {
+    const store = pgPostStore(pool);
+    const first = 'https://i/trips/legacy/first';
+    const inline = 'https://i/trips/legacy/inline';
+    const input = base('legacy-text');
+    input.de.bodyMarkdown = `![Weg](${inline})\n\n~~~gallery\n${first}\n~~~\n`;
+    input.en.bodyMarkdown = input.de.bodyMarkdown;
+    const created = await store.upsertDraft(input);
+    const tk = created.translationKey;
+    // A row written before #726 holds `null` for absent text; rows are not migrated.
+    const legacy = { [first]: { width: 30, height: 20, format: 'jpeg', alt: null, caption: '' }, [inline]: { width: 40, height: 30, alt: 'Weg', caption: null } };
+    await pool.query('UPDATE posts SET images=$2::jsonb WHERE translation_key=$1', [tk, JSON.stringify(legacy)]);
+    const reloaded = (await store.get(tk))!;
+    expect(reloaded.de.images).toStrictEqual(legacy);
+
+    const source = { sourceLocale: 'de', targetLocale: 'en',
+      source: { title: reloaded.de.title, excerpt: reloaded.de.excerpt, bodyMarkdown: reloaded.de.bodyMarkdown, images: reloaded.de.images } };
+    const prepared = await prepareTranslation(source);
+    expect(prepared.slots.map((slot) => slot.text).sort()).toEqual(['T', 'Weg', 'Weg', 'e'].sort());
+    const output = { translations: prepared.slots.map(({ id, text }) => ({ id, text: `EN ${text}` })) };
+    expect((await validateTranslation(source, output)).images).toStrictEqual({
+      [first]: { width: 30, height: 20, format: 'jpeg', caption: '' }, [inline]: { width: 40, height: 30, alt: 'EN Weg' } });
+    const mdx = await renderPostToMdx(reloaded, 'de');
+    expect(mdx).toContain(`${first} | 30x20 | format="jpeg" | caption=""\n`);
+    expect(mdx).not.toContain('null');
+
+    // The author's DE-only save converges its own row; the disabled EN row and the pre-save revision keep `null`.
+    const images = async () => Object.fromEntries((await pool.query<{ locale: string; images: unknown }>(
+      'SELECT locale, images FROM posts WHERE translation_key=$1', [tk])).rows.map((row) => [row.locale, row.images]));
+    await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de'], updated_at=clock_timestamp() WHERE id=true`);
+    try {
+      await store.upsertDraft({ ...reloaded, de: { ...reloaded.de, title: 'T2' } }, reloaded.updatedAt);
+    } finally {
+      await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de','en'], updated_at=clock_timestamp() WHERE id=true`);
+    }
+    expect(await images()).toStrictEqual({
+      de: { [first]: { width: 30, height: 20, format: 'jpeg', caption: '' }, [inline]: { width: 40, height: 30, alt: 'Weg' } },
+      en: legacy,
+    });
+    const [revision] = await store.listRevisions(tk);
+    const snapshot = (await store.getRevision(tk, revision!.id))!.snapshot;
+    expect(snapshot.de.images).toStrictEqual(legacy);
+    expect(snapshot.en.images).toStrictEqual(legacy);
   });
 
   it('rejects a stale baseUpdatedAt with code "conflict" and leaves the row untouched', async () => {

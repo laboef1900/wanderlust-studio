@@ -7634,3 +7634,121 @@ describe('calendar dates over HTTP on the memory store (#706)', () => {
     return { b, close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
   });
 });
+
+// #726: absent photo text has one representation, the absent key, from save through reload to translation.
+const IMAGE_TEXT_KINDS = { null: null, absent: undefined, empty: '', text: 'text' } as const;
+type ImageTextKind = keyof typeof IMAGE_TEXT_KINDS;
+
+function imageTextContract(open: () => Promise<{ b: Built; close: () => Promise<void> }>) {
+  const IMG = 'https://img.simonswanderlust.com';
+  const photos = { inline: `${IMG}/trips/t/inline`, first: `${IMG}/trips/t/first`, second: `${IMG}/trips/t/second` };
+  const body = `![Inline](${photos.inline})\n\n~~~gallery\n${photos.first}\n${photos.second} | 1200x900\n~~~\n`;
+  const kinds = Object.keys(IMAGE_TEXT_KINDS) as ImageTextKind[];
+  const field = (label: string, name: 'alt' | 'caption', kind: ImageTextKind, translated = '') =>
+    kind === 'absent' ? {} : { [name]: kind === 'text' ? `${translated}${label} ${name}` : IMAGE_TEXT_KINDS[kind] };
+  const canonical = (label: string, name: 'alt' | 'caption', kind: ImageTextKind, translated = '') =>
+    kind === 'null' ? {} : field(label, name, kind, translated);
+  const payload = (slug: string, images: Record<string, unknown>, deBody = body) => ({
+    translationKey: '', status: 'draft',
+    shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+    de: { locale: 'de', slug: `de-${slug}`, title: 'Titel', excerpt: 'Kurz', country: 'X', heroImage: { src: `${IMG}/trips/t/hero`, width: 9, height: 9, alt: 'a' }, bodyMarkdown: deBody, images },
+    en: { locale: 'en', slug: `en-${slug}`, title: 'Title', excerpt: 'Short', country: 'X', heroImage: { src: `${IMG}/trips/t/hero`, width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+  });
+  const save = (b: Built, cookie: { sid: string }, body: unknown) =>
+    injectAuthoring(b.app, { method: 'POST', url: '/posts', headers: { 'content-type': 'application/json' }, cookies: cookie, payload: body as Record<string, unknown> });
+  const translation = (b: Built, cookie: { sid: string }, action: 'prepare' | 'validate', source: unknown, output?: unknown) =>
+    b.app.inject({ method: 'POST', url: `/translation/${action}`, cookies: cookie,
+      payload: { sourceLocale: 'de', targetLocale: 'en', source, ...(output === undefined ? {} : { output }) } });
+  const reload = async (b: Built, cookie: { sid: string }, tk: string) =>
+    (await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie })).json<PostPair>().de;
+
+  it('saves null as an absent key and prepares, validates and keeps empty overrides for every alt/caption combination', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      for (const alt of kinds) for (const caption of kinds) {
+        const label = `${alt}/${caption}`;
+        const images = Object.fromEntries(Object.entries(photos).map(([name, src]) =>
+          [src, { width: 1200, height: 900, format: 'jpeg', ...field(name, 'alt', alt), ...field(name, 'caption', caption) }]));
+        const created = await save(b, cookie, payload(`${alt}-${caption}`, images));
+        expect(created.statusCode, label).toBe(200);
+        const de = await reload(b, cookie, created.json().translationKey as string);
+        expect(de.bodyMarkdown, label).toBe(body.replace(' | 1200x900', ''));
+        expect(de.images, label).toStrictEqual(Object.fromEntries(Object.entries(photos).map(([name, src]) =>
+          [src, { width: 1200, height: 900, format: 'jpeg', ...canonical(name, 'alt', alt), ...canonical(name, 'caption', caption) }])));
+        const source = { title: de.title, excerpt: de.excerpt, bodyMarkdown: de.bodyMarkdown, images: de.images };
+        const prepared = await translation(b, cookie, 'prepare', source);
+        expect(prepared.statusCode, label).toBe(200);
+        const slots = prepared.json<{ slots: { id: string; text: string }[] }>().slots;
+        expect(slots.map((slot) => slot.text).filter((text) => / (?:alt|caption)$/.test(text)).sort(), label).toEqual(
+          Object.keys(photos).flatMap((name) => [...(alt === 'text' ? [`${name} alt`] : []), ...(caption === 'text' ? [`${name} caption`] : [])]).sort());
+        expect(JSON.stringify(slots), label).not.toContain('null');
+        const output = { translations: slots.map(({ id, text }) => ({ id, text: `EN ${text}` })) };
+        const validated = await translation(b, cookie, 'validate', source, output);
+        expect(validated.statusCode, label).toBe(200);
+        expect(validated.json().images, label).toStrictEqual(Object.fromEntries(Object.entries(photos).map(([name, src]) =>
+          [src, { width: 1200, height: 900, format: 'jpeg', ...canonical(name, 'alt', alt, 'EN '), ...canonical(name, 'caption', caption, 'EN ') }])));
+      }
+    } finally { await close(); }
+  });
+
+  it.each([7, { text: 'x' }, { type: 'raw', value: '<script>alert(1)</script>' }])('still refuses %j as photo text at save and at prepare', async (bad) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      for (const name of ['alt', 'caption'] as const) {
+        const images = { [photos.first]: { width: 1200, height: 900, [name]: bad } };
+        const refused = await save(b, cookie, payload(`bad-${name}`, images));
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().error).toBe(`de: images["${photos.first}"].${name} must be a string`);
+        const prepared = await translation(b, cookie, 'prepare', { title: 'T', excerpt: '', bodyMarkdown: body, images });
+        expect(prepared.statusCode).toBe(400);
+        expect(prepared.json().code).toBe('translation_invalid_input');
+      }
+      expect(await b.posts.list()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it('saves and prepares a wrong-origin photo with null text, which still never renders and still blocks publishing', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const foreign = `${IMG}.evil.example/trips/t/foreign`;
+      const images = { [foreign]: { width: 1200, height: 900, alt: 'Fremd', caption: null }, [photos.first]: { width: 1200, height: 900, alt: null, caption: null } };
+      const created = await save(b, cookie, payload('foreign', images, `~~~gallery\n${foreign}\n${photos.first}\n~~~`));
+      expect(created.statusCode).toBe(200);
+      const tk = created.json().translationKey as string;
+      const de = await reload(b, cookie, tk);
+      expect(de.images).toStrictEqual({ [foreign]: { width: 1200, height: 900, alt: 'Fremd' }, [photos.first]: { width: 1200, height: 900 } });
+      const prepared = await translation(b, cookie, 'prepare', { title: de.title, excerpt: de.excerpt, bodyMarkdown: de.bodyMarkdown, images: de.images });
+      expect(prepared.statusCode).toBe(200);
+      const preview = await b.app.inject({ method: 'GET', url: `/posts/${tk}/preview?locale=de`, cookies: cookie });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.body).toContain(`${photos.first}-`);
+      expect(preview.body).not.toMatch(/(?:src|href|srcset)="https:\/\/img\.simonswanderlust\.com\.evil/);
+      const publish = await b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie, payload: await publishBody(b.posts, tk) });
+      expect(publish.statusCode).toBe(409);
+      expect(publish.json()).toMatchObject({ code: 'foreign_images', foreignImages: [foreign] });
+      expect((await b.posts.get(tk))?.status).toBe('draft');
+    } finally { await close(); }
+  });
+}
+
+describe('absent photo text over HTTP on the memory store (#726)', () => {
+  imageTextContract(async () => { const b = build(); return { b, close: () => b.app.close() }; });
+});
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('absent photo text over HTTP on the pg store (#726)', () => {
+  imageTextContract(async () => {
+    const url = process.env.TEST_DATABASE_URL!;
+    const schema = `img_${randomUUID().replaceAll('-', '')}`;
+    const owner = new pg.Pool({ connectionString: url });
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const connection = new URL(url);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: connection.href });
+    await ensureSchema(pool);
+    const b = build({ posts: pgPostStore(pool) });
+    return { b, close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
+  });
+});

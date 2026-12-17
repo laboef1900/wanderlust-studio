@@ -110,6 +110,39 @@ maybe('pgPageStore (Postgres)', () => {
     expect(p.en.bodyMarkdown).toBe('EN body');
   });
 
+  it('stores null photo text and a null map as absent keys, leaving carried rows and revisions as stored (#726)', async () => {
+    const store = pgPageStore(pool, { imageOrigin: 'https://img' });
+    const key = 'contact';
+    const src = 'https://img/contact-photo';
+    const rows = async () => Object.fromEntries((await pool.query<{ locale: string; images: unknown }>(
+      'SELECT locale, images FROM pages WHERE key=$1', [key])).rows.map((row) => [row.locale, row.images]));
+    await pool.query('DELETE FROM page_revisions WHERE key=$1', [key]);
+    await pool.query('DELETE FROM pages WHERE key=$1', [key]);
+    try {
+      const legacy = JSON.parse(JSON.stringify({ [src]: { width: 30, height: 20, format: 'jpeg', alt: null, caption: '' } })) as PagePair['de']['images'];
+      await store.save({
+        key,
+        de: { locale: 'de', title: 'Kontakt', bodyMarkdown: `~~~gallery\n${src} | 30x20\n~~~`, images: legacy },
+        en: { locale: 'en', title: 'Contact', bodyMarkdown: 'EN', images: null as unknown as PagePair['en']['images'] },
+      });
+      expect(await rows()).toStrictEqual({ de: { [src]: { width: 30, height: 20, format: 'jpeg', caption: '' } }, en: {} });
+      expect((await store.get(key)).de.images).toStrictEqual({ [src]: { width: 30, height: 20, format: 'jpeg', caption: '' } });
+
+      // Rows written before #726 hold null; only the author's own save converges them.
+      const stored = { [src]: { width: 30, height: 20, alt: null, caption: 'Keep' } };
+      await pool.query(`UPDATE pages SET images=$2::jsonb WHERE key=$1`, [key, JSON.stringify(stored)]);
+      const before = await store.get(key);
+      expect(before.en.images).toStrictEqual(stored);
+      await store.save({ key, de: { ...before.de } }, before.updatedAt ?? undefined);
+      expect(await rows()).toStrictEqual({ de: { [src]: { width: 30, height: 20, caption: 'Keep' } }, en: stored });
+      const [revision] = await store.listRevisions(key);
+      expect((await store.getRevision(key, revision!.id))?.snapshot).toMatchObject({ de: { images: stored }, en: { images: stored } });
+    } finally {
+      await pool.query('DELETE FROM page_revisions WHERE key=$1', [key]);
+      await pool.query('DELETE FROM pages WHERE key=$1', [key]);
+    }
+  });
+
   it('keys() lists every saved key exactly once', async () => {
     const store = pgPageStore(pool);
     // Save a second key to prove keys() is neither hardcoded nor duplicated

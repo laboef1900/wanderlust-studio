@@ -7971,6 +7971,36 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(h.api.buildPayload()).toEqual(before);
   });
 
+  it('translates a reopened story whose photo text was stored as null without applying null or an invented key, and undoes exactly (#726)', async () => {
+    const calls: TranslationRequest[] = [];
+    const h = await loadEditor({ fetch: network(), translate: async (request) => { calls.push(request); return translated(request); } });
+    const pair = editablePair();
+    // A row saved before #726: `null` is how absent photo text was stored, and rows are not migrated.
+    pair.de.images = JSON.parse(JSON.stringify({
+      'https://img/photo': { width: 900, height: 600, alt: null, caption: '', format: 'jpeg' },
+      'https://img/inline': { width: 700, height: 400, alt: 'Weg', caption: null },
+    })) as PostPair['de']['images'];
+    h.api.populateForm(pair);
+    const before = h.api.buildPayload();
+    await start(h);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.slots.map((slot) => slot.text)).toContain('Weg');
+    expect(JSON.stringify(calls[0]!.slots)).not.toContain('null');
+    consent(h); h.el('translationApply').click();
+    const after = h.api.buildPayload();
+    expect(after.de).toEqual(before.de);
+    // The editor's map crosses a JSON realm, so compare values and own keys rather than prototypes.
+    expect(after.en.images).toEqual({
+      ...before.en.images,
+      'https://img/photo': { width: 900, height: 600, caption: '', format: 'jpeg' },
+      'https://img/inline': { width: 700, height: 400, alt: 'EN Weg' },
+    });
+    expect(Object.keys(after.en.images['https://img/photo']!).sort()).toEqual(['caption', 'format', 'height', 'width']);
+    expect(Object.keys(after.en.images['https://img/inline']!).sort()).toEqual(['alt', 'height', 'width']);
+    h.el('translationUndo').click();
+    expect(h.api.buildPayload()).toEqual(before);
+  });
+
   it('refreshes country guidance on translation Apply and Undo without filling empty shared coordinates', async () => {
     const h = await loadEditor({ fetch: network(), translate: async request => ({
       translations: request.slots.map(({ id, text }) => ({ id, text: text === 'Rumänien' ? 'Romania' : text })),

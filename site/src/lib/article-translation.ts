@@ -160,10 +160,13 @@ function inputOf(input: unknown): TranslationInput {
     keys(meta, ['width', 'height'], ['alt', 'caption', 'format'], code);
     if (!Number.isSafeInteger(meta.width) || Number(meta.width) <= 0 || !Number.isSafeInteger(meta.height) || Number(meta.height) <= 0) fail(code);
     if (own(meta, 'format') && meta.format !== 'jpeg') fail(code);
+    // One representation of absent image text (#726): after the allow-list and dimension checks a
+    // nullish alt/caption is dropped, never validated as text, never a slot and never the string
+    // "null". Any other non-string still fails `text()`; `''` stays an authored empty override.
     images[src] = {
       width: meta.width as number, height: meta.height as number,
-      ...(own(meta, 'alt') ? { alt: text(meta.alt, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
-      ...(own(meta, 'caption') ? { caption: text(meta.caption, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
+      ...(own(meta, 'alt') && meta.alt != null ? { alt: text(meta.alt, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
+      ...(own(meta, 'caption') && meta.caption != null ? { caption: text(meta.caption, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
       ...(meta.format === 'jpeg' ? { format: meta.format } : {}),
     };
   }

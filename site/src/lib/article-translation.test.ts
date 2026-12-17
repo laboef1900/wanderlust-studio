@@ -762,3 +762,92 @@ describe('article translation internal link mapping', () => {
       .toEqual(['/en/map/']);
   });
 });
+
+describe('absent image text (#726)', () => {
+  // `null` is the legacy stored representation; `undefined` marks an absent key.
+  const kinds = { null: null, absent: undefined, empty: '', text: 'text' } as const;
+  type Kind = keyof typeof kinds;
+  const pairs = (Object.keys(kinds) as Kind[]).flatMap((alt) => (Object.keys(kinds) as Kind[]).map((caption): [Kind, Kind] => [alt, caption]));
+  const body = `![Inline](${inline})\n\n~~~gallery\n${first}\n${second} | 1200x900\n~~~\n`;
+  const sources = { [inline]: 'inline', [first]: 'first', [second]: 'second' };
+  function entry(label: string, alt: Kind, caption: Kind): Record<string, unknown> {
+    const value = (kind: Kind, field: string) => kind === 'text' ? `${label} ${field}` : kinds[kind];
+    return {
+      width: 1600, height: 1000, format: 'jpeg',
+      ...(alt === 'absent' ? {} : { alt: value(alt, 'alt') }),
+      ...(caption === 'absent' ? {} : { caption: value(caption, 'caption') }),
+    };
+  }
+  function input(alt: Kind, caption: Kind, bodyMarkdown = body): unknown {
+    const images = Object.fromEntries(Object.entries(sources).map(([src, label]) => [src, entry(label, alt, caption)]));
+    return { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown, images } };
+  }
+
+  it.each(pairs)('treats alt %s and caption %s by one representation, inline and in bare and dimension-only gallery lines', async (alt, caption) => {
+    const source = input(alt, caption);
+    const prepared = await prepareTranslation(source);
+    const expected = ['Inline', ...Object.values(sources).flatMap((label) => [
+      ...(alt === 'text' ? [`${label} alt`] : []), ...(caption === 'text' ? [`${label} caption`] : [])])];
+    expect(prepared.slots.map((slot) => slot.text).sort()).toEqual(expected.sort());
+    expect(prepared.slots.some((slot) => slot.text.includes('null'))).toBe(false);
+    const output = { translations: prepared.slots.map(({ id, text }) => ({ id, text: `Translated ${text}` })) };
+    const result = await validateTranslation(source, output);
+    for (const [src, label] of Object.entries(sources)) {
+      expect(result.images[src]).toStrictEqual({
+        width: 1600, height: 1000, format: 'jpeg',
+        ...(alt === 'empty' ? { alt: '' } : alt === 'text' ? { alt: `Translated ${label} alt` } : {}),
+        ...(caption === 'empty' ? { caption: '' } : caption === 'text' ? { caption: `Translated ${label} caption` } : {}),
+      });
+    }
+    expect(JSON.stringify(result.images)).not.toContain('null');
+    expect(result.bodyMarkdown).toBe(body.replace('![Inline]', '![Translated Inline]'));
+  });
+
+  it.each([7, 0, true, {}, [], { type: 'raw', value: '<script>alert(1)</script>' }, { type: 'text', value: 'x' }])(
+    'still refuses non-string, non-nullish text %j at prepare and validate', async (bad) => {
+      for (const field of ['alt', 'caption']) {
+        const source = input('text', 'text');
+        (source as { source: { images: Record<string, Record<string, unknown>> } }).source.images[first]![field] = bad;
+        await rejectInput(source);
+        await expect(validateTranslation(source, { translations: [] })).rejects.toMatchObject({ code: 'translation_invalid_input' });
+      }
+    });
+
+  it('still reports a source character and a rejected map with their own codes when a caption is null (#725)', async () => {
+    await expect(prepareTranslation(input('null', 'null', 'Zeile\u0085zwei'))).rejects.toMatchObject({ code: 'translation_invalid_input' });
+    await expect(prepareTranslation({ ...(input('null', 'null') as object), links: [{ from: '/a', to: '/b/' }] }))
+      .rejects.toMatchObject({ code: 'translation_links_invalid' });
+    await expect(prepareTranslation({ ...(input('null', 'null') as object), links: [] })).resolves.toMatchObject({ slots: [{ text: 'Inline' }] });
+  });
+
+  it('keeps library fallback, a hidden occurrence caption and an empty override distinct, rendering null like an absent key', async () => {
+    const galleries = [
+      '```gallery', first, `${second} | caption-override=""`, second, '```', '',
+      '```gallery', '#captions: hidden', `${second} | caption-override="Versteckt"`, '```',
+    ].join('\n');
+    const library = new Map([[first, { alt: 'Library alt', caption: 'Library caption' }]]);
+    async function render(images: Record<string, unknown>) {
+      const source = { sourceLocale: 'de', targetLocale: 'en', source: { title: '', excerpt: '', bodyMarkdown: galleries, images } };
+      const prepared = await prepareTranslation(source);
+      const output = { translations: prepared.slots.map(({ id, text }) => ({ id, text: `Translated ${text}` })) };
+      const result = await validateTranslation(source, output);
+      const normalized = await normalizeGalleryFences(result.bodyMarkdown, result.images);
+      return { slots: prepared.slots.map((slot) => slot.text), images: result.images,
+        rendered: await transformBodyImagesWithUses(await renderMarkdown(normalized.bodyMarkdown), normalized.images, origin,
+          { locale: 'en', inlineSizes: STORY_BODY_SIZES }, library) };
+    }
+    const legacy = await render({ [first]: { width: 1600, height: 1000, alt: null, caption: null }, [second]: { width: 1200, height: 900, alt: null, caption: null } });
+    const absent = await render({ [first]: { width: 1600, height: 1000 }, [second]: { width: 1200, height: 900 } });
+    expect(legacy).toEqual(absent);
+    expect(legacy.slots).toEqual(['Versteckt']);
+    expect(legacy.images).toStrictEqual({ [first]: { width: 1600, height: 1000 }, [second]: { width: 1200, height: 900 } });
+    expect(legacy.rendered.gallery).toEqual([
+      { src: first, alt: 'Library alt', caption: 'Library caption', captionFollowsLibrary: true },
+      { src: second, alt: '', caption: null, captionFollowsLibrary: false },
+      { src: second, alt: '', caption: '', captionFollowsLibrary: true },
+      { src: second, alt: '', caption: null, captionFollowsLibrary: false },
+    ]);
+    expect(elements(legacy.rendered.html, 'figcaption').map(textOf)).toEqual(['Library caption']);
+    expect(legacy.rendered.html).not.toContain('null');
+  });
+});
