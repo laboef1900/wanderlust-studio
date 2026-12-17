@@ -339,7 +339,7 @@
         installedVersion: () => storedPage?.updatedAt,
         validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
         onPageAbsent: clearRevisions,
-        onBaseVerified: () => setSlugLocks(false),
+        setSlugLocks,
         onAvailabilityChange() {
           if (!pendingDraft) return;
           const button = $('reviewDraftBtn');
@@ -1024,13 +1024,7 @@
         // translation. Keep the source intact; persist no token for the pair.
         const recovery = expanding && !sameVersion
           ? { ...stash.recovery, baseUpdatedAt: undefined } : stash.recovery;
-        const valid = writeRecovery.restore(recovery);
-        // A receipt for another base could install a newly public URL.
-        // Never invite typing into a field that may already be locked.
-        if (!valid || !sameVersion || recovery.attempts.some(attempt => attempt.baseUpdatedAt !== offer.page.updatedAt)) {
-          setSlugLocks(true);
-        }
-        if (!valid) {
+        if (!writeRecovery.restore(recovery)) {
           loadBlocked = true;
           showErr(editorCopy.writeUnsafeBase);
         }

@@ -357,6 +357,8 @@ window.WriteRecovery = (function () {
         && (options.kind !== 'pages' || body.key === resource());
     }
     function compareStored(saved) {
+      // An incomplete acknowledgement can also open comparison without a probe.
+      options.setSlugLocks?.(true);
       if (hasLocalCopy()) options.guard.stashNow();
       comparison = saved;
       needsProbe = false;
@@ -413,6 +415,9 @@ window.WriteRecovery = (function () {
       const epoch = ownerEpoch;
       verifiedScope = null;
       needsProbe = true;
+      // Even a matching draft base can have been published in another tab
+      // while Restore was open. Keep the local URL visible until resolution.
+      options.setSlugLocks?.(true);
       status = copy.writeChecking; render();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15000);
@@ -458,7 +463,7 @@ window.WriteRecovery = (function () {
           const version = options.languageUpdatedAt?.();
           if (pageVersion(version)) verifiedScope = { base: body.updatedAt, time: Date.parse(version) };
           needsProbe = false;
-          if (!comparison) options.onBaseVerified?.();
+          if (!comparison) options.setSlugLocks?.(false);
           status = attempts.some(pendingAttempt) ? copy.writeNotVisible : '';
           render();
         }

@@ -183,6 +183,6 @@ Even if a new check matches the recovered version, require a comparison when the
 
 After confirmed Publish or Unpublish, a late revision response must not obscure a refusal. Sign-in still takes priority. Cover first publication, deletion and recreation, recovery after interruption, and a failed check followed by a successful replacement. No change to public URLs, publication policy or server behavior. The previous boundaries, rollback and scoped design authorization still apply.
 
-## D29 — protect provisional URL fields and newer alerts
+## D29–D30 — protect provisional URL fields and newer alerts
 
-A restored draft or pending receipt can belong to a different publication state. Keep the affected URL fields read-only while their locks are uncertain. Heading and manuscript edits remain available. Apply the actual locks after a verified matching read, acknowledgement or explicit comparison choice. An earlier revision or deletion review cannot replace a more recent Save refusal. Expired sessions and confirmed deletion outcomes retain priority. The D26 safety boundaries, rollback and design-only authorization apply.
+A sibling can publish while Restore is open, even if the draft and the editor started at the same version. Keep URL fields visible but read-only throughout the recovery check and any subsequent comparison. Heading and manuscript edits remain available. Apply the actual locks after a verified matching read without a conflict, acknowledgement or explicit comparison choice. An earlier revision or deletion review cannot replace a more recent Save refusal. Expired sessions and confirmed deletion outcomes retain priority. The D26 safety boundaries, rollback and design-only authorization apply.

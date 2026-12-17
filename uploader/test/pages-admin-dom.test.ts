@@ -1341,6 +1341,46 @@ describe('page consent across other operations', () => {
     });
   });
 
+  it.each(['published', 'unchanged', 'created then deleted'])('protects URLs through same-base Restore when the page is %s', async outcome => {
+    const absent = outcome === 'created then deleted';
+    const draft = await editor('contact', 'draft', false, { intercept(url) {
+      if (absent && url === '/pages/contact') return response(absentContact());
+    } });
+    draft.el('deSlug').value = 'local-only'; draft.el('deSlug').fire('input');
+    draft.flushStash();
+    const probe = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { storage: draft.storage, nativeConfirm: true, intercept(url) {
+      if (url !== '/pages/contact') return;
+      if (++reads === 2) return probe.promise;
+      if (absent) return response(absentContact());
+    } });
+    await answer(h.dom, 'ok');
+    expect(h.el('deSlug').value).toBe('local-only');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    if (outcome === 'unchanged') {
+      probe.resolve(undefined); await settle();
+      expect(h.el('deSlug').readOnly).toBe(false);
+      expect(h.el('deSlug').value).toBe('local-only');
+      return;
+    }
+    probe.resolve(response({ ...h.page, status: 'published', updatedAt: nextNavigation, ownerUserId: owner,
+      lastSaveId: null, de: { ...h.page.de, slug: 'public-url', publishedAt: nextNavigation } }));
+    await settle();
+    h.choice(copy.en.writeKeepEditing!).click(); await settle();
+    if (absent) { h.check().click(); await settle(); expect(reads).toBe(3); }
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('deSlug').value).toBe('local-only');
+    h.el('deTitle').value = 'Local during comparison'; h.el('deTitle').fire('input');
+    h.choice(copy.en.writeRebase!).click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(!absent);
+    expect(h.el('deSlug').value).toBe(absent ? 'local-only' : 'public-url');
+    expect(h.el('deTitle').value).toBe('Local during comparison');
+    expect([...h.storage.values()].map(raw => JSON.parse(raw).payload.de)).toContainEqual(
+      expect.objectContaining({ slug: 'local-only', title: 'Local during comparison' }));
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it.each(['match', 'retry', 'unmatched'])('holds possible URL locks while recovering a live save behind an older draft: %s', async outcome => {
     const storage = new Map<string, string>();
     const initial = Promise.withResolvers<Reply>(), probe = Promise.withResolvers<Reply>(), put = Promise.withResolvers<Reply>();
@@ -2027,6 +2067,7 @@ describe('recovering a single-language draft in a bilingual page', () => {
     expect(mine.disabled).toBe(false);
     expect(stored.disabled).toBe(false);
     if (resume) { h.dispatch('focus'); await settle(); }
+    if (resume) expect(h.el('deSlug').readOnly).toBe(true);
     (resume ? h.resume() : h.check()).click(); await settle();
     expect(reads).toBe(3);
     expect(mine.disabled).toBe(true);
@@ -2035,6 +2076,7 @@ describe('recovering a single-language draft in a bilingual page', () => {
     h.expectPageRetry(copy.en.writeUnknown);
     h.editors[1]!.codemirror.replaceSelection('Typing ');
     h.choice(copy.en.writeKeepEditing!).click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(true);
     for (const choice of [stored, mine]) {
       expect(choice.disabled).toBe(true);
       choice.fire('click'); await settle();
@@ -2052,6 +2094,7 @@ describe('recovering a single-language draft in a bilingual page', () => {
     const comparison = h.dom.document.querySelector('.write-recovery')!.querySelector('details')!;
     expect(comparison.textContent).toContain('Current translation');
     (resume ? mine : stored).click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(false);
     expect(h.editors[1]!.value()).toBe(resume ? 'Typing en body' : 'Current translation');
     expect(storage.get(key)).toBe(original);
     expect(pageWrites(h.requests)).toEqual([]);
