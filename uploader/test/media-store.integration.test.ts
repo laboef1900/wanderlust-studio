@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { createPool, ensureSchema, type DbPool } from '../src/db.js';
@@ -448,6 +448,40 @@ maybe('pgMediaStore (integration)', () => {
     expect(out.get('bare')).toEqual({ alt: { de: '', en: '' }, caption: { de: '', en: '' } });
     expect(out.has('never-uploaded')).toBe(false);
     expect((await store.descriptions([])).size).toBe(0);
+  });
+
+  // #723: the Media page's encoding poll — one statement for the whole batch,
+  // the item read's encoding facts per key, request order, exact matching.
+  it('encodingStatus answers a batch in one statement, in request order, marking only absent keys', async () => {
+    await add('ready');
+    await store.setVariantBytes('ready', 2048);
+    await add('narrow-jpeg', { width: 500, format: 'jpeg', encoding: { convertJpeg: false, webpQuality: 82, avifQuality: 62 } });
+    await add('encoding', { status: 'processing' });
+    await add('failed', { status: 'processing' });
+    await store.setStatus('failed', 'failed', 'encode_failed');
+    await add('gone');
+    await store.setStatus('gone', 'missing');
+    await add('Odd/../Key', { status: 'processing' });
+    const keys = ['gone', 'absent', 'Odd/../Key', 'failed', 'ready', 'encoding', 'narrow-jpeg', 'ODD/../KEY'];
+    const query = vi.spyOn(pool, 'query');
+    const answer = await store.encodingStatus(keys);
+    const statements = query.mock.calls.map((call) => String(call[0]));
+    query.mockRestore();
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/SELECT key, status, error, width, variant_bytes, format FROM media WHERE key = ANY\(\$1::text\[\]\)/);
+    expect(answer.map((entry) => entry.key)).toEqual(keys);
+    expect(answer[1]).toEqual({ key: 'absent', missing: true });
+    expect(answer[7]).toEqual({ key: 'ODD/../KEY', missing: true });
+    for (const entry of answer) {
+      if ('missing' in entry) continue;
+      const item = (await store.get(entry.key))!;
+      expect(entry).toEqual({ key: item.key, status: item.status, error: item.error,
+        thumbSrc: item.thumbSrc, fullSrc: item.fullSrc, variantBytes: item.variantBytes });
+    }
+    expect(answer[4]).toMatchObject({ thumbSrc: `${BASE}/ready-640.webp`, fullSrc: `${BASE}/ready-800.webp`, variantBytes: 2048 });
+    expect(answer[6]).toMatchObject({ thumbSrc: `${BASE}/narrow-jpeg-500.jpeg`, fullSrc: `${BASE}/narrow-jpeg-500.jpeg` });
+    expect(answer[0]).toMatchObject({ status: 'missing', thumbSrc: null });
+    expect(answer[3]).toMatchObject({ status: 'failed', error: 'encode_failed' });
   });
 
   // The query encodeQueue.recover() re-seeds the backlog from.
