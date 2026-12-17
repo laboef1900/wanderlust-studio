@@ -190,7 +190,7 @@ test('Media polls encoding in one status request per round and settles tiles and
     expect(media.paths()).toEqual([]);
     await expect(page.locator('#detail')).toBeHidden();
     for (const key of keys) await expect(badge(key)).toHaveText('processing');
-    // The first poll starts 3 s after the last relist; from here every tile is the one on screen.
+    // Full rounds have run since the last upload was listed; from here every tile is the one on screen.
     const nodes = Object.fromEntries(await Promise.all(keys.map(async key => [key, await tile(key).elementHandle()] as const)));
     // A full reload would drop this marker; in-place updates keep it.
     await page.evaluate(() => { document.documentElement.dataset.e2eSamePage = 'true'; });
@@ -230,8 +230,10 @@ test('Media polls encoding in one status request per round and settles tiles and
     // Exactly one versions read follows the flip, counted until the next answered
     // round (the last photo alone, 3 s later). A read the panel's own 30 s timer
     // started is not caused by the flip and is left out by its initiator.
-    const flip = media.rounds.findIndex((round, index) => index >= roundsBeforeFlip && round.answer?.some(item => item.key === opened && item.status === 'ready'));
-    expect(flip).toBeGreaterThanOrEqual(roundsBeforeFlip);
+    // Wait for the round whose stored answer reports the flip; the answer is recorded after its body is read.
+    const flipRound = () => media.rounds.findIndex((round, index) => index >= roundsBeforeFlip && round.answer?.some(item => item.key === opened && item.status === 'ready'));
+    await expect.poll(flipRound).toBeGreaterThanOrEqual(roundsBeforeFlip);
+    const flip = flipRound();
     await expect.poll(() => media.rounds[flip + 1]?.answeredAt).toBeDefined();
     expect(media.rounds[flip + 1]!.keys).toEqual([last]);
     const closedAt = media.rounds[flip + 1]!.answeredAt!;
