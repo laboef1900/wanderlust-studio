@@ -78,7 +78,7 @@ export function registerJourneyAdmin(app: FastifyInstance, opts: Options): void 
       const claimed = await store.claiming(request.query.member);
       return claimed ? summary(claimed) : null;
     }
-    return { journeys: await await summaries(await store.list()) };
+    return { journeys: await summaries(await store.list()) };
   });
   app.get<{ Params: { id: string } }>('/journey-admin/:id', read, async (request, reply) => {
     reply.header('cache-control', 'no-store');
