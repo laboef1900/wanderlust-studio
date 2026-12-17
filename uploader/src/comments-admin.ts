@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DbPool } from './db.js';
 import type { Locale, PostStore } from './posts.js';
 import { cleanBody, cleanName, CommentError, type CommentStatus } from './comments.js';
+import { publishedLocalesFor } from './published-locales.js';
 import { DEFAULT_LANGUAGE, type LanguageStore } from './language.js';
 
 /**
@@ -34,16 +35,7 @@ export async function withPublicLocaleMetadata(
   rows: AdminComment[],
   posts: Pick<PostStore, 'getPublishedLocales'> & Partial<Pick<PostStore, 'getPublishedLocalesBatch'>>,
 ): Promise<(AdminComment & { publicLocale: boolean })[]> {
-  const uniqueKeys = [...new Set(rows.map((row) => row.translationKey))];
-  let locales: Map<string, Locale[]>;
-  if (posts.getPublishedLocalesBatch) {
-    locales = await posts.getPublishedLocalesBatch(uniqueKeys);
-  } else {
-    locales = new Map<string, Locale[]>();
-    await Promise.all(uniqueKeys.map(async (key) => {
-      locales.set(key, await posts.getPublishedLocales(key));
-    }));
-  }
+  const locales = await publishedLocalesFor(posts, rows.map((row) => row.translationKey));
   return rows.map((row) => ({ ...row, publicLocale: (locales.get(row.translationKey) ?? []).includes(row.locale) }));
 }
 export interface CommentAdminStore {
