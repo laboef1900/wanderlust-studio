@@ -540,3 +540,19 @@ incomplete. Accepted:
    keeps its own other point keys.
 9. **#705 — after reconciling a rebase, the country-lookup status and its centre action are
    refreshed** without filling a value or changing an affirmation.
+
+Third review at `cf99687` confirmed corrections 7–9 and found two further cases. Accepted:
+
+10. **#705 — an unavailable baseline is not a new story.** Only a story that has no stored pair
+    because it was never saved lets a copy without `confirmedDetails` count its complete values
+    as affirmed. For an existing story whose stored pair could not be read, such a copy's details
+    stay visible, local and unaffirmed, and a later backup of the form never records
+    confirmations the author did not make. **Invariant:** a detail enters the affirmed set only
+    from an authored stored detail, the author's own change of that input (including the country
+    lookup's fill that follows one), a recorded `confirmedDetails` list, or a copy compared
+    against its own base or belonging to a never-saved story.
+11. **#705 — a row's own point keys are overridden only by keys the request supplies.** For a
+    physical row whose numeric point is unchanged, the stored row's other keys are merged with
+    the extras the caller actually sent, then the resolved point and recomputed provenance are
+    applied; the primary row's stored extras are never treated as request values for the other
+    row. A moved point takes only the request's keys, as before.
