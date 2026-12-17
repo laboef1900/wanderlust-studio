@@ -1,6 +1,6 @@
 # Reduce repeated work in the CMS, site builds and backup listings (#734)
 
-Design D1 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
+Design D2 · `laboef1900/wanderlust-studio` · `dev` 641d9c2 · #711, #712, #713, #723, #714, #715, #728.
 
 Routine actions must stop processing a whole collection when one item, one batch or one reusable
 snapshot value is enough. Every child keeps its observable results: the same responses, ordering,
@@ -19,8 +19,13 @@ copy or visual change is part of this epic.
    performs the authoritative dump read, cleanup still refuses when a retained manifest is untrusted.
 4. **Independent delivery.** The children share no interface. Each lands as its own merge on the
    integration branch, in the order #715, #711, #712, #713, #723, #714, #728, and can be reverted
-   alone. The only shared file is `uploader/src/posts.ts` (#713 adds one store method; #712 reads the
-   existing batch method and must not edit that file).
+   alone. Source files have one owner each: `uploader/src/posts.ts` belongs to #713 (#712 reads the
+   existing batch method and must not edit it), `uploader/src/server.ts` to #723, and
+   `MapPage.astro` to #714 for prop forwarding only. #713 and #723 each add a required store method,
+   so both may touch hand-written fakes in shared test files (`uploader/test/server.test.ts`, the
+   publication and media suites). Each child edits only the hunks its own method needs; textual
+   conflicts are resolved at the sequential merge, and a conflict that needs judgment goes back to
+   the later child's worker.
 
 ## Contracts
 
@@ -82,48 +87,66 @@ copy or visual change is part of this epic.
 - Proof: `publication.test.ts` compares `one(key)` with `from(await read(), key)` for present,
   absent, invalid and failing facts under `none`, `unknown` and `known` releases, and asserts the
   full fact read is not used by `one()`; `publication.integration.test.ts` compares point and
-  aggregate answers on PostgreSQL across digest and locale outcomes and shows unrelated pairs are
-  not selected. A projection failure after a committed write still returns the acknowledgement.
+  aggregate answers on PostgreSQL across digest and locale outcomes and, through a recording pool,
+  checks the statement text (`WHERE translation_key = $1`) and that only the requested pair's rows
+  come back, not merely that the answers agree. A projection failure after a committed write still
+  returns the acknowledgement.
 
 ### Media: status-only encoding poll (#723)
 
-- New `POST /media/status` — `requireAuth`, `bodyLimit` 32 KiB, `Cache-Control: no-store`, body
-  `{ keys }` with 1–100 distinct keys that pass `assertSafeKey` (400 otherwise, the `/media/lookup`
-  rules). Response `{ items }` in request order, each
-  `{ key, status, error, thumbSrc, fullSrc, variantBytes }` or `{ key, missing: true }`.
+- New `POST /media/status` — `requireAuth`, `bodyLimit` 32 KiB, `Cache-Control: no-store`. The body
+  is `{ keys }` with 1–100 distinct strings; any other shape is 400. Response `{ items }` in request
+  order, each `{ key, status, error, thumbSrc, fullSrc, variantBytes }` or `{ key, missing: true }`.
+- One key never fails the batch. A key that does not pass `assertSafeKey` is answered
+  `{ key, missing: true }` without reaching the store, as is a key with no row; safe keys are read
+  together. The marker means "no such photo here". It is not the stored status `missing` that
+  media-sync sets on a row whose files are gone; that status is reported in `status` like any other.
 - One store read backs it: `MediaStore.encodingStatus(keys)` in both stores. The handler must not
   call the usage corpus, the impact corpus, the publication projection, gallery-pending or the
   variant listing, and must not write.
-- It is a read sent as POST, so it joins `/media/lookup` in one shared constant that the two
-  write-admission hooks in `server.ts` and the `canWrite` gate in `media-api.js` consult. Polling
-  therefore keeps working while storage is read-only, exactly as the item GET does today.
+- It is a read sent as POST, so it joins `/media/lookup` in one constant that both write-admission
+  hooks in `server.ts` consult: polling keeps working while storage is read-only, as the item GET
+  does today. `media-api.js` exempts the same two routes from its `canWrite` gate (session present
+  and queue not paused), so a poll is still sent and still receives its 401 while the queue is
+  paused, as a GET is today. Define the list once and share it the way `media-conditional.js` is
+  shared; if that is not clean, keep one list per side and pin them equal with a test.
 - The response carries no EXIF, GPS, uploader identity, usage or impact, so it needs no admin
   redaction and is identical for every signed-in user.
 - `media-browser.js` polls all visible processing keys (plus a dirty open photo) in one request per
   round, chunked by 100. A status observation updates encoding facts only; it must not replace or
   reorder usage, impact or pending facts. The request goes through the same client path as other
   Media requests so 401, owner change, hidden-page pause, `poll.running` and the request-order checks
-  behave as today. `missing` takes the transition a 404 takes today. When the open photo leaves
-  `processing`, the existing detail refresh still asks for `?versions=1` once.
+  behave as today.
+- A `missing: true` answer never sets a status and is never counted as ready or failed. For a tile
+  that is not open it changes nothing, which is what a 404 does today. For the open photo it starts
+  the existing detail refresh, whose `GET /media/items/*` receives the real 404 and reports the
+  panel unavailable as today.
+- When the open photo leaves `processing`, the existing detail refresh still asks for `?versions=1`
+  once.
 - `GET /media/items/*` is unchanged for the detail panel.
 - Preserved: typed metadata in an open form, focus, selection, scroll, the ready/failed
   announcement.
 - Proof: the polling scenario in `media-browser-dom.test.ts` asserts one status request per round
-  for several tiles, no item reads while the panel is closed, in-place tile updates, the ready flip
-  and the single versions refresh; `media-routes.test.ts` covers processing, ready, failed and
-  missing keys, validation, non-admin access, read-only storage, and spies proving no usage,
-  impact or publication reads.
+  for several tiles, no item reads while the panel is closed, in-place tile updates, the ready flip,
+  the single versions refresh, a `missing` answer for a closed and for an open photo, and a round
+  that contains one unaddressable key while the other tiles still update; `media-routes.test.ts`
+  covers processing, ready, failed, stored-`missing` and absent keys, an unsafe key answered per key
+  beside safe ones, malformed bodies, non-admin access, read-only storage (status and lookup answer,
+  a real write gets 503), and spies proving no usage, impact or publication reads.
 
 ### Site build: one route and navigation inventory per content snapshot (#714)
 
 - New pure module in `site/src/lib/` builds, from one set of collections, the validated
-  `publicRoutes` inventory and a prepared navigation lookup per enabled locale (hrefs, labels,
-  external flag; no `current`). `[...path].astro` builds it once in `getStaticPaths`, from the same
+  `publicRoutes` inventory and a prepared navigation lookup per enabled locale. Each prepared item
+  carries its href, label, external flag and whether it may ever be marked current: only `builtin`
+  and `page` items may, a `path` or `external` item never is, exactly as `resolveNavigation` decides
+  today. `[...path].astro` builds the inventory once in `getStaticPaths`, from the same
   `getCollection`/`getEntry` reads, and passes the layout data through props next to `route`.
-- `Base.astro` receives that prepared data and computes only the page-specific `current` flag from
-  `Astro.url.pathname`. It no longer reads the collections or calls `publicRoutes`. A page outside
-  the dispatcher (`404.astro`) builds its own value once. `BasicPage.astro` takes its alternates
-  from the same inventory instead of rebuilding routes.
+- `Base.astro` receives that prepared data and computes only the page-specific `current` flag: true
+  when the item may be current and `normalizePublicPath(href)` equals
+  `normalizePublicPath(Astro.url.pathname)`. It no longer reads the collections or calls
+  `publicRoutes`. A page outside the dispatcher (`404.astro`) builds its own value once.
+  `BasicPage.astro` takes its alternates from the same inventory instead of rebuilding routes.
 - The value lives exactly as long as the `route` prop Astro already carries, so a new build or a
   development reload that re-runs `getStaticPaths` gets a new inventory. There is no module-level
   or cross-request memo.
@@ -132,11 +155,15 @@ copy or visual change is part of this epic.
   are still dropped, relative targets must still be emitted paths, labels and order are unchanged.
   Warnings are emitted once per inventory instead of once per page.
 - Proof: unit tests port the expectations in `public-routes.test.ts` and
-  `resolve-navigation.test.ts` to the new entry points, compare routes and active links with the
-  current functions in all four modes, build two consecutive inventories with changed content and
-  navigation and show neither leaks into the other, and count inventory constructions and route
-  validations as the number of rendered pages grows. `astro check`, `npm run build` and
-  `npm run test:built-contracts` stay green.
+  `resolve-navigation.test.ts` to the new entry points and compare routes and active links with the
+  current functions in all four modes, including a `path` item whose href equals the rendered page
+  (not current) and the `stories` builtin on the home page (`/#stories`, current); two consecutive
+  inventories with changed content and navigation show neither leaks into the other; a spy on the
+  real module counts inventory constructions and route validations as rendered pages grow.
+- The same bound is shown on the real render path: in a populated multi-page fixture build, a
+  relative-target navigation warning and a grandfathered-story warning each appear once per
+  inventory, not once per page. `astro check`, `npm run build` and `npm run test:built-contracts`
+  stay green.
 
 ### Overview map: number pins in one pass (#715)
 
@@ -154,23 +181,39 @@ copy or visual change is part of this epic.
   identity (`dev:ino:size:mtimeNs:ctimeNs` of a regular, single-link, non-symlink file) and the
   minimal manifest facts: the route archive name and the pinned source ids. It never holds tables,
   rows or any other dump content, and it is never persisted.
-- A file whose identity is unchanged is not read again. A new, replaced or touched file is read with
-  the full `readDump` validation, and a removed file's entry is dropped. A hit must never return
-  facts for content older than the identity it observed.
-- A dump whose bytes were read and then failed decoding or validation is remembered as
-  **untrusted** for that identity, so an unchanged damaged dump is not decoded on every request. An
-  open, stat or read failure is never remembered.
+- Reading is split in two stages. The I/O stage opens the file without following links, takes the
+  identity with `fstat` on that descriptor, checks type and link count, then reads the bytes from
+  the same descriptor. The decode stage gunzips, parses and validates those bytes. `readDump` stays
+  the composition of both, with its current error messages, for restore and the CLI.
+- A hit requires a path `lstat` that shows a regular, single-link, non-symlink file with exactly the
+  recorded identity; this check runs on every call. Because the identity is taken before the bytes
+  are read, a replacement during a read can only leave newer facts under an older identity, and the
+  next call reads again. A hit never returns facts for content older than its identity.
+- An entry recorded less than two seconds after its file's change time is not served as a hit; it
+  is read again. This covers filesystems whose timestamps are too coarse to show a same-size
+  rewrite in place. Reads repeat only inside that window; the first call after it records an entry
+  that later calls use. The clock is injectable so tests stay deterministic.
+- A new, replaced or touched file is read with the full validation, and a removed file's entry is
+  dropped.
+- A dump whose bytes were read and then failed the decode stage is remembered as **untrusted** for
+  that identity, so an unchanged damaged dump is not decoded on every request. A failure in the I/O
+  stage (open, stat, type or link count, read) is never remembered.
 - Consumers: `listRouteArchives` is tolerant (an untrusted or unreadable dump contributes no
   archive, valid sets stay listed); the pin reader, `sweepOrphanRouteArchives` and `pruneBackups`
   are strict (any untrusted or unreadable retained dump throws `BackupError` before anything is
   deleted). `main.ts` creates one index for the `db` backup directory and gives it to the backup
-  service and the pin reader. The exported functions keep working without an index, with today's
-  uncached behavior.
+  service and the pin reader.
+- Without an index argument the exported functions behave as today: listing, sweep and prune read
+  every dump on each call, and `createRouteManifestPinReader(dir)` keeps a private index of its own,
+  since it already caches by identity today.
 - Restore and the CLI keep the authoritative `readDump`; they never consult the index.
-- Proof: `gpx-backup.test.ts` counts full decodes for two listings of an unchanged set (second
-  listing: zero), an added dump, a dump replaced under its name, a removed dump, an unreadable dump
-  and a damaged dump (decoded once, never advertised, cleanup still throws); shared archives stay
-  until their last referring dump is pruned; an empty directory decodes nothing.
+- Proof: `gpx-backup.test.ts` counts decodes on the real path (a pass-through spy on `gunzipSync`
+  or on the read, never a test-only counter beside `readDump`) for two listings of an unchanged set
+  (second listing after the two-second rule: zero), an added dump, a dump replaced under its name by
+  rename or with a different size, a removed dump, an unreadable dump (retried every call) and a
+  damaged dump (decoded once, never advertised, sweep and prune still throw and delete nothing);
+  shared archives stay until their last referring dump is pruned; an empty directory decodes
+  nothing; the index holds no tables.
 - **Rollback:** revert the #728 merge. Nothing is persisted and no file format changes, so the
   previous build reads the same backup directory.
 
@@ -194,15 +237,25 @@ exemption (#723). #711 and #715 are normal risk.
 
 `CLAUDE.md` “Change Risk and Required Rigor” (High), “Git Workflow” and “Definition of Done”
 require explicit human approval of high-risk changes, and #728 asks for owner approval before
-merging. Only a pre-implementation human design pause is replaced here, by the owner's explicit
-“Scoped authorization for AI design approval” in the #734 request, for this repository and the
-eight issues above, to allow autonomous implementation. Impeccable is used in `optimize` mode for
-#711 and #723, which has no design pause of its own. Risk: an AI reviewer may miss a race, a stale
-reuse or a fail-open cleanup. Controls: independent high-effort review of this revision before any
-code and of material revisions, equivalence and bounded-count tests, PostgreSQL integration and
-real-browser verification, independent integrated review, required CI and an unmerged draft PR.
-Expires at final PR handoff or abandonment. No policy change: owner approval before merge remains
-required.
+merging. Only a pre-implementation human design pause is replaced here. The source is the owner's
+task prompt of 2026-12-17 to the orchestrating agent for parent issue #734, section “Scoped
+authorization for AI design approval”; it is not part of the GitHub issue text. It covers this
+repository and the eight issues above, to allow autonomous implementation. Impeccable is used in
+`optimize` mode for #711 and #723, which has no design pause of its own. Risk: an AI reviewer may
+miss a race, a stale reuse or a fail-open cleanup. Controls: independent high-effort review of
+this revision before any code and of material revisions, equivalence and bounded-count tests,
+PostgreSQL integration and real-browser verification, independent integrated review, required CI
+and an unmerged draft PR. Expires at final PR handoff or abandonment. No policy change: owner
+approval before merge remains required.
+
+**Independent decision.** Claude Opus 5.5 (high) blocked D1 (`599d1096`) on one finding: the
+prepared navigation item did not say whether it may be current, so a manual relative link to the
+rendered page would have gained `aria-current`. D2 carries that flag and adds the two equivalence
+cases. D2 also settles the reviewer's non-blocking findings: the exact `missing` mapping and
+per-key isolation for #723, the read stages, identity order, two-second rule and uncached defaults
+for #728, proofs on the real render, decode and statement paths, shared test files at merge, the
+`canWrite` wording and the source of this authorization. A first review attempt on GPT-6.3 Astra
+ended on a provider usage limit before any finding and has no bearing on the decision.
 
 ## Delivery and proof
 
