@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { Trip } from './trips';
+import { describe, expect, it, vi } from 'vitest';
+import { entryNumberOf, type Trip } from './trips';
 import { tripPins, tripGeometry, type TripGeometry } from './map-data';
 import type { PublicTrack } from './public-track';
 import type { PublicStopRoute } from './public-stop-route';
@@ -13,6 +13,16 @@ const track: PublicTrack = {
   version: 1, type: 'MultiLineString',
   coordinates: [[[1.1234, 2.3456], [2, 3]], [[20, 30], [21, 31]]],
 };
+
+const passes = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./trips', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./trips')>();
+  return {
+    ...actual,
+    byLocale: (...args: Parameters<typeof actual.byLocale>) => { passes.count++; return actual.byLocale(...args); },
+    entryNumberOf: (...args: Parameters<typeof actual.entryNumberOf>) => { passes.count++; return actual.entryNumberOf(...args); },
+  };
+});
 
 // Minimal Trip stub — only the fields the helpers read.
 function trip(id: string, data: Partial<Trip['data']>): Trip {
@@ -126,5 +136,49 @@ describe('tripGeometry stop routes (#513)', () => {
     expect(geometry.stops.map((stop) => stop.properties.name)).toEqual(['Athens', 'Corinth', 'Rhodes']);
     expect(JSON.stringify(geometry)).not.toContain('Megara');
     expect(geometry.stopRoute).toEqual(stopRoute);
+  });
+});
+
+describe('tripPins numbering', () => {
+  const numbers = (all: Trip[], locale: 'de' | 'en') =>
+    tripPins(all, locale).features.map((f) => f.properties.number);
+  const sets: Record<string, Trip[]> = {
+    empty: [],
+    single: [trip('en/a', {})],
+    reversed: [
+      trip('en/c', { date: new Date('2024-03-01') }),
+      trip('en/b', { date: new Date('2022-01-01') }),
+      trip('en/a', { date: new Date('2020-01-01') }),
+    ].reverse(),
+    equalDates: [trip('en/z', { translationKey: 'z' }), trip('en/m', { translationKey: 'm' }), trip('en/a', { translationKey: 'a' })],
+    translations: [
+      trip('de/x', { date: new Date('2021-01-01') }), trip('en/x', { date: new Date('2021-01-01') }),
+      trip('de/y', { date: new Date('2023-01-01') }), trip('en/y', { date: new Date('2023-01-01') }),
+    ],
+    missingInOneLocale: [
+      trip('de/only', { date: new Date('2019-01-01') }),
+      trip('de/both', { date: new Date('2022-01-01') }), trip('en/both', { date: new Date('2022-01-01') }),
+      trip('en/late', { date: new Date('2024-01-01') }),
+    ],
+  };
+  for (const [name, all] of Object.entries(sets)) {
+    for (const locale of ['de', 'en'] as const) {
+      it(`matches entryNumberOf: ${name} (${locale})`, () => {
+        const pins = tripPins(all, locale).features;
+        const trips = all.filter((t) => t.id.startsWith(`${locale}/`));
+        expect(pins).toHaveLength(trips.length);
+        for (const pin of pins) {
+          const t = trips.find((x) => `/${locale === 'en' ? 'en/' : ''}${x.id.split('/')[1]}/` === pin.properties.href)!;
+          expect(pin.properties.number).toBe(entryNumberOf(t, all));
+        }
+        expect(numbers(all, locale)).toEqual([...numbers(all, locale)].sort((a, b) => b - a));
+      });
+    }
+  }
+  it('does a fixed number of ordering passes whatever the pin count', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => trip(`en/s${i}`, { date: new Date(2000 + (i % 20), 0, 1) }));
+    const run = (n: number) => { const all = many(n); passes.count = 0; tripPins(all, 'en'); return passes.count; };
+    expect(run(100)).toBe(run(10));
+    expect(run(10)).toBe(1);
   });
 });

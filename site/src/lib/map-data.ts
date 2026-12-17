@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n/ui';
 import type { Region } from './paths';
-import { byLocale, entryNumberOf, heroAltOf, pathOf, type Trip } from './trips';
+import { byLocale, heroAltOf, pathOf, type Trip } from './trips';
 import { focusPercent, smallestVariant } from './images';
 import type { PublicTrack } from './public-track';
 import type { PublicStopRoute } from './public-stop-route';
@@ -34,7 +34,7 @@ function pinOf(trip: Trip): PinFeature {
   };
 }
 
-function overviewPinOf(trip: Trip, all: Trip[]): OverviewPinFeature {
+function overviewPinOf(trip: Trip, number: number): OverviewPinFeature {
   const pin = pinOf(trip);
   const hero = trip.data.heroImage;
   const position = focusPercent(hero);
@@ -42,7 +42,7 @@ function overviewPinOf(trip: Trip, all: Trip[]): OverviewPinFeature {
     ...pin,
     properties: {
       ...pin.properties,
-      number: entryNumberOf(trip, all),
+      number,
       photo: {
         src: smallestVariant(hero),
         width: hero.width,
@@ -55,8 +55,10 @@ function overviewPinOf(trip: Trip, all: Trip[]): OverviewPinFeature {
   };
 }
 
+/** One ordering pass: the oldest pin is 1, as `entryNumberOf` (which stays for single lookups). */
 export function tripPins(trips: Trip[], locale: Locale): PinCollection {
-  return { type: 'FeatureCollection', features: byLocale(trips, locale).map((trip) => overviewPinOf(trip, trips)) };
+  const ordered = byLocale(trips, locale);
+  return { type: 'FeatureCollection', features: ordered.map((trip, index) => overviewPinOf(trip, ordered.length - index)) };
 }
 
 export function tripGeometry(trip: Trip): TripGeometry {
