@@ -940,17 +940,19 @@ export async function prepareImport(xml: string, deps: ImportDeps): Promise<Prep
         const freshEn = en ? await buildLocale(en, attachments, pairRehost, includeHero(stored)) : emptyLocale('en', language);
         assertWritable();
         // #705: a merge reuses the stored shared fields, so an unchanged
-        // outstanding detail stays outstanding (the store's equal-value rule);
-        // the point goes back without its server-owned `generated` key, which
-        // the store recomputes from what it holds. A rebuilt pair omits the
-        // geography (outstanding until the author completes it) and confirms
-        // only a date the export actually carries.
+        // outstanding detail stays outstanding (the store's equal-value rule).
+        // The point goes back as its numbers only: its other keys belong to
+        // each physical row, which the store keeps for an unchanged point, and
+        // sending the primary's would override the other row's own; the
+        // server-owned `generated` key is recomputed from what the store holds.
+        // A rebuilt pair omits the geography (outstanding until the author
+        // completes it) and confirms only a date the export actually carries.
         const date = (language.primary === 'de' ? de! : en!).date;
         let pair: DraftPostPair;
         if (stored) {
-          const { generated: _serverOwned, ...point } = stored.shared.coordinates;
+          const { lat, lng } = stored.shared.coordinates;
           pair = {
-            translationKey: stored.translationKey, status: 'draft', shared: { ...stored.shared, coordinates: point },
+            translationKey: stored.translationKey, status: 'draft', shared: { ...stored.shared, coordinates: { lat, lng } },
             de: await mergeLocale(stored.de, freshDe), en: await mergeLocale(stored.en, freshEn),
           };
         } else {
