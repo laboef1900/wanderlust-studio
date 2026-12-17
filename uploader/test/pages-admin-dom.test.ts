@@ -943,6 +943,20 @@ describe('interrupted page load and owner epochs', () => {
     for (const [key, raw] of original) expect(h.storage.get(key)).toBe(raw);
   });
 
+  it('does not clear completed history when an absent page reply loses to a newer owner epoch', async () => {
+    const { h, held, newer, stored, original } = await restartOffer();
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    newer.resolve(stored); await settle();
+    held.resolve(response(absentContact())); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.el('deTitle').value).toBe('Stored B');
+    expect(h.el('adminConfirm').open).toBe(true);
+    expect([...h.storage]).toEqual(original);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it.each(['success', 'failure', '401'])('does not release a newer restarted GET on stale %s', async result => {
     const { h, held, newer, stored, changed, original } = await restartOffer();
     h.dispatch('focus'); await settle();
@@ -1666,6 +1680,36 @@ describe('page bootstrap and local recovery', () => {
     expect(JSON.parse([...storage.values()].at(-1)!).payload.en).toEqual(candidate.payload.en);
     for (const [k, bytes] of retained) expect(storage.get(k)).toBe(bytes);
     expect(pageWrites(back.requests)).toEqual([]);
+  });
+
+  it.each(['deleted', 'created'])('uses the restarted page for history and suggested slugs after it was %s elsewhere', async change => {
+    const storage = await localDraft(), before = [...storage];
+    const absent = absentContact();
+    const present = { ...absent, updatedAt: stamp, status: 'published',
+      de: { ...absent.de, title: 'Published', slug: 'public-contact', publishedAt: stamp } };
+    let exists = change === 'deleted', auth = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      if (url === '/pages/contact') return response(exists ? present : absent);
+    } });
+    expect(h.el('revisionsCard').hidden).toBe(!exists);
+    expect(h.el('enSlug').value).toBe(exists ? '' : 'contact');
+    h.dispatch('focus'); await settle(); await answer(h.dom, 'ok');
+    exists = !exists;
+    h.resume().click(); await settle();
+    expect(h.el('adminConfirm').open).toBe(true);
+    expect(h.el('deSlug').value).toBe(exists ? 'public-contact' : 'kontakt');
+    expect(h.el('deSlug').readOnly).toBe(exists);
+    expect(h.el('enSlug').value).toBe(exists ? '' : 'contact');
+    expect(h.el('revisionsCard').hidden).toBe(!exists);
+    expect(h.el('revisionsList').textContent.includes(revision.title)).toBe(exists);
+    expect(h.requests.filter(r => r.url.endsWith('/revisions'))).toHaveLength(1);
+    expect([...storage]).toEqual(before);
+    await answer(h.dom, exists ? 'ok' : 'cancel');
+    expect(h.el('deSlug').value).toBe(exists ? 'public-contact' : 'kontakt');
+    if (exists) expect(h.el('deTitle').value).toBe('Local heading');
+    for (const [key, raw] of before) expect(storage.get(key)).toBe(raw);
+    expect(pageWrites(h.requests)).toEqual([]);
   });
 
   it('still suggests both normal slugs for an uncreated page', async () => {
@@ -2412,6 +2456,191 @@ describe('generalized page editor', () => {
     expect(lists).toBe(2);
     expect(pageWrites(h.requests)).toEqual([]);
     for (const [k, original] of retained) expect(storage.get(k)).toBe(original);
+  });
+
+  it.each(['Use mine', 'Load stored'])('retires completed history on Continue without changing the manuscript before %s', async action => {
+    const fresh = { ...revision, id: 'rev-2', title: 'Recreated history' };
+    let lists = 0, auth = 0, deleted = false;
+    const h = await editor('contact', 'draft', false, { revisions: [fresh], intercept(url) {
+      if (url.endsWith('/revisions') && ++lists === 1) return response([revision]);
+      if (url === '/auth/me' && ++auth % 2 === 1) return response({}, 401);
+      if (url === '/pages/contact' && deleted) return response(absentContact());
+    } });
+    const obsolete = h.restore();
+    const evidence = [...await localDraft()];
+    for (const [key, raw] of evidence) h.storage.set(key, raw);
+    h.editors[0]!.codemirror.replaceSelection('Private ');
+    h.dispatch('focus'); await settle();
+    deleted = true;
+    h.resume().click(); await settle();
+    expect(lists).toBe(1);
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(h.el('revisionsList').textContent).toBe('');
+    expect(h.editors[0]!.value()).toBe('Private de body');
+    expect(h.el('deSlug').value).toBe('de-contact');
+    expect(JSON.parse([...h.storage.values()].at(-1)!).recovery.baseUpdatedAt).toBe(stamp);
+    const mine = action === 'Use mine';
+    h.choice(mine ? copy.en.writeRebase! : copy.en.writeUseStored!).click(); await settle();
+    expect(h.editors[0]!.value()).toBe(mine ? 'Private de body' : '');
+    expect(h.el('deSlug').value).toBe(mine ? 'de-contact' : 'kontakt');
+    expect(h.el('saveBtn').disabled).toBe(false);
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    obsolete.click(); await settle();
+    expect(h.requests.some(r => r.url.endsWith('/rev-1'))).toBe(false);
+    deleted = false;
+    h.page.updatedAt = nextNavigation;
+    h.dispatch('focus'); await settle();
+    h.resume().click(); await settle();
+    expect(lists).toBe(2);
+    expect(h.el('revisionsList').textContent).toContain(fresh.title);
+    h.choice(copy.en.writeUseStored!).click(); await settle();
+    obsolete.click(); h.restore().click(); await settle();
+    expect(h.requests.filter(r => r.url.includes('/revisions/')).map(r => r.url)).toEqual(['/pages/contact/revisions/rev-2']);
+    expect(h.el('deTitle').value).toBe(fresh.title);
+    for (const [key, bytes] of evidence) expect(h.storage.get(key)).toBe(bytes);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['lost PUT', 'draft'])('clears completed history on an automatic %s probe and reads the recreation only on Check again', async source => {
+    const storage = source === 'draft' ? await localDraft() : new Map<string, string>();
+    const original = [...storage], probe = Promise.withResolvers<Reply>();
+    let reads = 0, lists = 0;
+    const fresh = { ...revision, id: 'rev-2', title: 'New page history' };
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [fresh], intercept(url, init) {
+      if (url.endsWith('/revisions') && ++lists === 1) return response([revision]);
+      if (url !== '/pages/contact') return;
+      if (init.method === 'PUT') throw new TypeError('Lost reply');
+      if (++reads === 2) return probe.promise;
+    } });
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    if (source === 'draft') await answer(h.dom, 'ok');
+    else {
+      h.editors[0]!.codemirror.replaceSelection('Local ');
+      h.el('saveBtn').click(); await settle();
+    }
+    h.editors[1]!.codemirror.replaceSelection('Later ');
+    probe.resolve(response(absentContact())); await settle();
+    expect(h.el('revisionsList').textContent).toBe('');
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(lists).toBe(1);
+    expect(h.reads()).toBe(2);
+    const state = JSON.parse([...storage.values()].at(-1)!);
+    expect(state.recovery.baseUpdatedAt).toBe(stamp);
+    expect(state.recovery.attempts).toHaveLength(source === 'draft' ? 0 : 1);
+    expect(state.payload.en.bodyMarkdown).toBe('Later en body');
+    h.page.updatedAt = nextNavigation;
+    h.check().click(); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    expect(h.el('revisionsList').textContent).toContain(fresh.title);
+    h.choice(copy.en.writeRebase!).click(); await settle();
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(h.editors[1]!.value()).toBe('Later en body');
+    expect(h.el('revisionsList').textContent).toContain(fresh.title);
+    expect(lists).toBe(2);
+    for (const [key, raw] of original) expect(storage.get(key)).toBe(raw);
+    expect(pageWrites(h.requests)).toHaveLength(source === 'draft' ? 0 : 1);
+  });
+
+  it.each(['delivery', 'decode', '401'])('disowns a pending list on automatic same-epoch absence before late %s', async phase => {
+    const held = Promise.withResolvers<void>();
+    let lists = 0, reads = 0;
+    const h = await editor('contact', 'draft', false, { storage: await localDraft(), nativeConfirm: true, async intercept(url) {
+      if (url === '/pages/contact' && ++reads === 2) return response(absentContact());
+      if (url.endsWith('/revisions') && ++lists === 1) {
+        if (phase !== 'decode') await held.promise;
+        if (phase === '401') return response({}, 401);
+        return { ok: true, status: 200, json: async () => { await held.promise; return [revision]; } };
+      }
+    } });
+    await answer(h.dom, 'ok');
+    expect(h.reads()).toBe(2);
+    held.resolve(); await settle();
+    expect(h.resume().hidden).toBe(phase !== '401');
+    expect(h.el('revisionsList').textContent).toBe('');
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    h.page.updatedAt = nextNavigation;
+    (phase === '401' ? h.resume() : h.check()).click(); await settle();
+    expect(lists).toBe(2);
+    expect(h.el('revisionsEmpty').hidden).toBe(false);
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['404', 'malformed', 'contradictory receipt', 'wrong owner', 'stale epoch', 'pristine conflict'])('keeps completed history on an unproven deletion: %s', async outcome => {
+    const held = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { revisions: [revision], intercept(url, init) {
+      if (url === '/auth/me') return response({}, 401);
+      if (url !== '/pages/contact') return;
+      if (init.method === 'PUT') return response({ code: 'conflict' }, 409);
+      if (++reads === 2) return held.promise;
+    } });
+    if (outcome !== 'pristine conflict') h.editors[0]!.codemirror.replaceSelection('Local ');
+    h.el('saveBtn').click(); await settle();
+    if (outcome === 'stale epoch') { h.dispatch('focus'); await settle(); }
+    const absent = absentContact();
+    if (outcome === '404') held.resolve(response(absent, 404));
+    else if (outcome === 'malformed') held.resolve(response({ ...absent, en: null }));
+    else if (outcome === 'contradictory receipt') held.resolve(response({ ...absent, lastSaveId: owner }));
+    else if (outcome === 'wrong owner') held.resolve(response({ ...absent, ownerUserId: otherOwner }));
+    else held.resolve(response(absent));
+    await settle();
+    expect(h.reads()).toBe(2);
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it('lets a recreated page restore while the previous revision is pending and ignores the old completion', async () => {
+    const old = Promise.withResolvers<Reply>(), next = Promise.withResolvers<Reply>();
+    const fresh = { ...revision, id: 'rev-2', title: 'New revision' };
+    let reads = 0, lists = 0, restores = 0;
+    const h = await editor('contact', 'draft', false, { revisions: [revision, fresh], intercept(url, init) {
+      if (url.endsWith('/revisions')) return response([++lists === 1 ? revision : fresh]);
+      if (url.endsWith('/rev-1')) return old.promise;
+      if (url.endsWith('/rev-2')) { restores++; return next.promise; }
+      if (init.method === 'PUT') return response({}, 503);
+      if (url === '/pages/contact' && ++reads === 2) return response(absentContact());
+    } });
+    h.restore().click(); await settle();
+    h.editors[0]!.codemirror.replaceSelection('Local ');
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    h.page.updatedAt = nextNavigation;
+    h.check().click(); await settle();
+    h.choice(copy.en.writeUseStored!).click(); await settle();
+    h.restore().click(); await settle();
+    expect(restores).toBe(1);
+    old.resolve(undefined); await settle();
+    expect(h.el('actionError').hidden).toBe(true);
+    expect(h.el('deTitle').value).toBe('de title');
+    h.restore().click(); await settle();
+    expect(restores).toBe(1);
+    next.resolve(undefined); await settle();
+    expect(h.el('deTitle').value).toBe(fresh.title);
+    expect(lists).toBe(2);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it('waits for an explicit check when a draft probe finds a newly created page', async () => {
+    const storage = await localDraft(), before = [...storage];
+    let reads = 0, lists = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url.endsWith('/revisions')) lists++;
+      if (url === '/pages/contact' && ++reads === 1) return response(absentContact());
+    } });
+    h.page.updatedAt = nextNavigation;
+    await answer(h.dom, 'ok');
+    expect(h.reads()).toBe(2);
+    expect(lists).toBe(0);
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    h.check().click(); await settle();
+    expect(lists).toBe(1);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    h.choice(copy.en.writeUseStored!).click(); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(false);
+    for (const [key, raw] of before) expect(storage.get(key)).toBe(raw);
+    expect(pageWrites(h.requests)).toEqual([]);
   });
 
   it.each([

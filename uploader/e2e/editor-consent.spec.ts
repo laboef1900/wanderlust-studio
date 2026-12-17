@@ -649,9 +649,12 @@ interruption('Check again recovers revision history when the page read after log
   check();
 });
 
-for (const field of ['deTitle', 'deBodyImgAlt']) {
-  interruption(`placing a Story photo keeps typing in ${field} during gallery analysis`, async ({ page, instance }) => {
-    const check = await openEditor(instance, page, `/admin/editor.html?tk=${instance.tk}`);
+for (const field of ['deTitle', 'deBodyImgAlt', 'retry']) {
+  const scenario = field === 'retry' ? 'restores keyboard focus after failed gallery analysis'
+    : `keeps typing in ${field} during gallery analysis`;
+  interruption(`placing a Story photo ${scenario}`, async ({ page, instance }) => {
+    const errors = field === 'retry' ? ['503 /gallery/analyze'] : [];
+    const check = await openEditor(instance, page, `/admin/editor.html?tk=${instance.tk}`, ...errors);
     await expect(title(page)).toHaveValue('Browser fixture');
     await page.locator('#deMarkdownMode').click();
     const original = await manuscript(page);
@@ -670,17 +673,93 @@ for (const field of ['deTitle', 'deBodyImgAlt']) {
     const insert = page.getByRole('button', { name: 'Insert uploaded photo' });
     await expect(insert).toBeVisible();
     await page.keyboard.press('ArrowRight');
-    const input = page.locator('#' + field);
-    await whileHeld(page, instance.base + '/gallery/analyze', () => insert.press('Enter'), async () => {
-      await expect(insert).toBeDisabled();
-      await input.fill('Newer');
-    });
-    await expect(insert).toHaveCount(0);
-    await expect(input).toBeFocused();
-    await page.keyboard.type(' text');
-    await expect(input).toHaveValue('Newer text');
+    const analysis = instance.base + '/gallery/analyze';
+    if (field === 'retry') {
+      await page.route(analysis, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+      await insert.press('Enter');
+      await expect(page.locator('#deBodyImgStatus')).toHaveText(ui.en['editor.gallery.analysisFailed']);
+      await expect(insert).toBeEnabled();
+      await expect(insert).toBeFocused();
+      expect(await manuscript(page)).toBe(original);
+      await page.keyboard.press('Enter');
+      await expect(source(page).locator('textarea')).toBeFocused();
+    } else {
+      const input = page.locator('#' + field);
+      await whileHeld(page, analysis, () => insert.press('Enter'), async () => {
+        await expect(insert).toBeDisabled();
+        await input.fill('Newer');
+      });
+      await expect(insert).toHaveCount(0);
+      await expect(input).toBeFocused();
+      await page.keyboard.type(' text');
+      await expect(input).toHaveValue('Newer text');
+    }
     expect(await manuscript(page)).toBe(`${original}![First coast](${src})`);
     expect(sends).toBe(1);
+    check();
+  });
+}
+
+for (const choice of ['cancel', 'accept', 'move']) {
+  interruption(`Visual revision consent preserves keyboard ownership: ${choice}`, async ({ page, instance }) => {
+    await seedContact(instance, 'visual');
+    const check = await openEditor(instance, page, '/admin/about.html?key=contact');
+    const visual = page.locator('#deRichBody [contenteditable="true"]');
+    const revision = page.getByRole('button', { name: /Restore the revision/ }).first();
+    const dialog = page.getByRole('dialog', { name: 'Load revision into the editor?' });
+    await expect(revision).toBeVisible();
+    const before = await manuscript(page);
+    await whileHeld(page, '**/pages/contact/revisions/*', () => revision.press('Enter'), async () => {
+      await visual.click();
+      await page.keyboard.type('X');
+      await expect.poll(() => manuscript(page)).toContain('X');
+      expect((await manuscript(page)).replace('X', '')).toBe(before);
+    });
+    const typed = await manuscript(page);
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    if (choice === 'move') {
+      // Move to the heading immediately after remount, before even the first
+      // animation frame. A deferred editor focus must not reclaim the keyboard.
+      await visual.evaluate(previous => {
+        const observer = new MutationObserver(() => {
+          if (previous.isConnected) return;
+          observer.disconnect();
+          document.getElementById('deTitle')!.focus();
+        });
+        observer.observe(previous.parentElement!, { childList: true });
+      });
+    }
+    if (choice === 'cancel') await page.keyboard.press('Escape');
+    else await dialog.getByRole('button', { name: 'Load revision' }).press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => manuscript(page)).toBe(choice === 'cancel' ? typed : 'Earlier paragraph');
+    if (choice === 'move') {
+      await page.evaluate(() => {
+        const frame = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => frame.resolve()));
+        return frame.promise;
+      });
+      await expect(title(page)).toBeFocused();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type('New heading');
+      await expect(title(page)).toHaveValue('New heading');
+      expect(await manuscript(page)).toBe('Earlier paragraph');
+    } else if (choice === 'cancel') {
+      // Undo the edit made during the read before typing anything else:
+      // ProseMirror can group adjacent keystrokes into one history step.
+      await expect(visual).toBeFocused();
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect.poll(() => manuscript(page)).toBe('Latest paragraph');
+    } else {
+      await expect(visual).toBeFocused();
+      await page.keyboard.type('Y');
+      await expect.poll(() => manuscript(page)).toContain('Y');
+      expect((await manuscript(page)).replace('Y', '')).toBe('Earlier paragraph');
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect.poll(() => manuscript(page)).toBe('Earlier paragraph');
+      await page.keyboard.press('ControlOrMeta+z');
+      expect(await manuscript(page)).toBe('Earlier paragraph');
+    }
     check();
   });
 }

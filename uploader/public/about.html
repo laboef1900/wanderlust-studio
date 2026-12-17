@@ -337,6 +337,7 @@
         resourceId: () => KEY, base: () => loadedUpdatedAt,
         languageUpdatedAt: () => language.updatedAt,
         validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
+        onPageAbsent: clearRevisions,
         onAvailabilityChange() {
           if (pendingDraft && pendingDraft.epoch !== writeRecovery.ownerEpoch()) $('reviewDraftBtn').hidden = true;
         },
@@ -689,7 +690,7 @@
           const unchanged = current();
           loadBlocked = true;
           pageDeleted = true;
-          $('revisionsCard').hidden = true;
+          clearRevisions();
           if (!unchanged) {
             // A committed deletion cannot be retried or saved over. Keep the
             // newer form, its unload warning and its recovery records intact.
@@ -712,10 +713,21 @@
       // A validated recovery read in a later owner epoch can retry an
       // interrupted list. Empty lists are complete; receipts start their own read.
       let revisionRead = null;
+      let restoringRevision = null;
+      function clearRevisions() {
+        // External deletion invalidates history, not the local form. A later
+        // read may find a new page under the same key, even in this epoch.
+        revisionRead = null;
+        restoringRevision = null;
+        $('revisionsCard').hidden = true;
+        $('revisionsList').replaceChildren();
+        $('revisionsEmpty').hidden = true;
+      }
       function resumeRevisions(current) {
         // The validated read can confirm deletion even while the old page
         // remains installed for review. An unsafe base alone blocks only writes.
-        if (!storedPage || pageDeleted || currentRead() || current.updatedAt === null) return;
+        if (current.updatedAt === null) { clearRevisions(); return; }
+        if (!storedPage || pageDeleted || currentRead()) return;
         if (revisionRead?.complete || revisionRead?.epoch === writeRecovery.ownerEpoch()) return;
         loadRevisions().catch(() => {});
       }
@@ -745,7 +757,7 @@
           btn.className = 'btn-secondary';
           btn.textContent = 'Restore into editor';
           btn.setAttribute('aria-label', 'Restore the revision from ' + when + ' into the editor');
-          btn.addEventListener('click', () => { restoreRevision(rev.id); });
+          btn.addEventListener('click', () => { restoreRevision(rev.id, btn); });
           li.appendChild(label);
           li.appendChild(btn);
           ul.appendChild(li);
@@ -755,6 +767,7 @@
 
       function validStoredPage(page) {
         return page?.key === KEY && (page.status === 'draft' || page.status === 'published')
+          && (page.updatedAt !== null || page.lastSaveId == null)
           && validPageRow(page.de, 'de') && validPageRow(page.en, 'en');
       }
 
@@ -768,22 +781,23 @@
           && (image.alt == null || typeof image.alt === 'string') && (image.caption == null || typeof image.caption === 'string'));
       }
 
-      let restoringRevision = false;
       // Fills the form from a snapshot; persisting still goes through the
       // normal Save (validation applies, and the overwritten state gets its
       // own revision) — there is no direct server-side restore.
-      async function restoreRevision(id) {
-        if (restoringRevision || loadBlocked) return;
+      async function restoreRevision(id, button) {
+        if (restoringRevision || loadBlocked || !button.isConnected) return;
         const context = pageContext();
         if (!context() || !writeRecovery.pageDecisionReady()) { showErr(PagesUI.text('Changed')); return; }
-        restoringRevision = true;
+        restoringRevision = button;
         showErr('');
         try {
           const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id));
           if (res.status === 401) { onUnauthed(); return; }
+          if (restoringRevision !== button) return;
           if (!context()) { showErr(PagesUI.text('Changed')); return; }
           if (!res.ok) { showErr('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
           const rev = await res.json();
+          if (restoringRevision !== button) return;
           if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
             || !editableLocales.every(locale => validPageRow(rev.snapshot?.[locale], locale))) {
             showErr(PagesUI.text('Failed')); return;
@@ -799,6 +813,7 @@
             const preparation = prepareLocale ? '\n\n' + PagesUI.text('RevisionPreparation', { language: SiteLanguage.names[prepareLocale] }) : '';
             if (!await AdminConfirm.ask({ title: editorCopy.revisionRestoreTitle, body: scope + preparation,
               confirmLabel: editorCopy.revisionRestoreConfirm, danger: true })) return;
+            if (restoringRevision !== button) return;
             if (!current()) { showErr(PagesUI.text('Changed')); return; }
           }
           for (const locale of editableLocales) {
@@ -809,8 +824,10 @@
           setStatus('Restored the revision from ' + time
             + ' into the editor — review it, then ' + $('saveBtn').textContent + ' to keep it.');
         } catch (_) {
-          showErr(PagesUI.text('Failed'));
-        } finally { restoringRevision = false; }
+          if (restoringRevision === button) showErr(PagesUI.text('Failed'));
+        } finally {
+          if (restoringRevision === button) restoringRevision = null;
+        }
       }
 
       function sameLocales(candidate, expected) {
@@ -886,8 +903,8 @@
           }
           pendingDraft = null;
           showErr(''); setStatus('');
-          fill('de', p.de); fill('en', p.en);
           acceptSaved(p);
+          fill('de', p.de); fill('en', p.en);
           enMDE.codemirror.refresh();
           guard.markClean(guard.snapshot(), true);
           loadBlocked = false;

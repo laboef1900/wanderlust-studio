@@ -86,11 +86,13 @@ window.BodyPhoto = (function () {
               focus();
               return;
             }
+            const restoreFocus = AdminFocus.hold(apply);
             apply.disabled = dismiss.disabled = true;
             try {
               if (await place(false)) { resolve(returnToWriting(apply)); return; }
               message.textContent = instruction;
               apply.disabled = dismiss.disabled = false;
+              restoreFocus();
             } catch (error) { reject(error); }
           });
         });

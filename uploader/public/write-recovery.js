@@ -399,6 +399,7 @@ window.WriteRecovery = (function () {
     }
     async function probe(checked = false, awaitingId = null, onRead) {
       if (!owner || paused) return false;
+      const epoch = ownerEpoch;
       verifiedScope = null;
       needsProbe = true;
       status = copy.writeChecking; render();
@@ -440,7 +441,11 @@ window.WriteRecovery = (function () {
           status = attempts.some(pendingAttempt) ? copy.writeNotVisible : '';
           render();
         }
-        onRead?.(body);
+        // Even an automatic check can establish deletion. Consume that fact
+        // here, once, not on a later decision about a retained comparison.
+        if (options.kind === 'pages' && body.updatedAt === null) {
+          if (!paused && epoch === ownerEpoch) options.onPageAbsent?.();
+        } else onRead?.(body);
         return false;
       } catch (_) { status = copy.writeUnknown; render(); return false; }
       finally { clearTimeout(timer); }
