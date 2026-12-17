@@ -80,9 +80,9 @@ into Postgres without manually re-authoring each one:
 4. **What happens** — The importer parses the export, downloads hero + body images from the live
    WordPress site (so the old site must be reachable during import), stores optimized variants
    through the app's image pipeline, and creates **draft posts** in Postgres. Slugs are preserved
-   exactly — the primary language at the root, the secondary under its prefix (on the live site DE at the root, EN under `/en/`). Structured travel fields (country, region,
-   coordinates, keyFacts) are filled with placeholder values — open each draft in the editor to
-   enrich them. Images are already re-hosted, so no manual re-upload is needed.
+   exactly — the primary language at the root, the secondary under its prefix (on the live site DE at the root, EN under `/en/`). The post date is taken from the export. Country code, region
+   and coordinates are not: they open blank in the editor and block **Publish** until you enter
+   them. Images are already re-hosted, so no manual re-upload is needed.
 5. **Refine and publish** — Open each draft in the editor, review the imported content, fill in
    missing details, and hit **Publish** when ready.
 
