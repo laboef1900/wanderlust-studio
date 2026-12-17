@@ -4244,6 +4244,169 @@ describe('Media publication impact and bounded refresh', () => {
     expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaDeleteRefused']);
   });
 
+  async function pendingRemovals(...keys: string[]) {
+    const requests: PromiseWithResolvers<unknown>[] = [];
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/media/move') return reply({ ok: true, moved: 1 });
+      if (init?.method !== 'DELETE') return;
+      const request = Promise.withResolvers<unknown>();
+      requests.push(request);
+      return request.promise;
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    page.confirmAnswer.value = true;
+    for (const key of keys) {
+      if (page.el('detail').dataset.key !== key) tiles(page).find(tile => tile.dataset.key === key)!.click();
+      page.el('dDelete').focus();
+      page.el('dDelete').click();
+      await page.flush();
+    }
+    return { page, requests };
+  }
+
+  describe.each([
+    { reason: 'not found', status: 404, body: { error: 'not found' }, message: 'Error: not found' },
+    { reason: 'in use', status: 409, body: { usedIn: [{ kind: 'release' }] }, message: ui.en['editor.chrome.mediaDeleteRefused'] },
+    { reason: 'busy', status: 409, body: { code: 'build_busy' }, message: ui.en['editor.chrome.mediaDeleteBuildBusy'] },
+  ])('overlapping deletion and $reason', ({ status, body, message }) => {
+    it.each([
+      [0, 'before', false], [0, 'before', true], [0, 'during', false], [0, 'during', true],
+      [1, 'during', false], [1, 'after', true], [0, 'after', false],
+    ] as const)('keeps removal #%i when the duplicate settles %s reconciliation (failed: %s)', async (winner, when, failed) => {
+      const { page, requests } = await pendingRemovals('a', 'a');
+      const duplicate = requests[1 - winner]!;
+      const failure = await reply(body, status);
+      if (when === 'before') {
+        duplicate.resolve(failure);
+        await page.flush();
+        expect(page.el('out').textContent).toBe(message);
+        expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['a', 'b']);
+      }
+      requests[winner]!.resolve(await reply({ ok: true, deleted: 1 }));
+      await page.flush();
+      expect(page.el('out').textContent).toBe('Photo deleted.');
+      expect(page.el('detail').hidden).toBe(true);
+      expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+      expect(page.activeElement()).toBe(tiles(page)[0]);
+      if (when === 'during') {
+        duplicate.resolve(failure);
+        await page.flush();
+        expect(page.el('out').textContent).toBe('Photo deleted.');
+      }
+      const refresh = page.listRequests.shift()!;
+      if (failed) refresh.fail(503, 'offline');
+      else refresh.resolve({ items: [item('b')], total: 1 });
+      await page.flush();
+      if (when === 'after') { duplicate.resolve(failure); await page.flush(); }
+      expect(page.el('out').textContent).toBe('Photo deleted.' + (failed ? ' ' + ui.en['editor.chrome.mediaGridStale'] : ''));
+      expect(page.listRequests).toEqual([]);
+      expect(page.activeElement()).toBe(tiles(page)[0]);
+    });
+  });
+
+  it.each([200, 404, 409])('isolates a replacement photo and its new delete from a delayed duplicate %i', async status => {
+    const { page, requests } = await pendingRemovals('a', 'a');
+    requests[0]!.resolve(await reply({ ok: true, deleted: 1 }));
+    await showLibrary(page, [{ ...item('a'), title: 'Replacement' }, item('b')]);
+    tiles(page)[0]!.click();
+    page.el('dDelete').click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'New edit';
+    title.dispatchBubbling('input');
+    requests[1]!.resolve(await reply(status === 409 ? { usedIn: [{ kind: 'release' }] } : {}, status));
+    await page.flush();
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.listRequests).toEqual([]);
+    page.rows.set('a', { ...item('a'), usageUnavailable: true });
+    requests[2]!.resolve(await reply({ usedIn: [], usageUnavailable: true }, 409));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaDeleteRefused']);
+    expect(page.el('dUsage').textContent).toContain('Usage incomplete');
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('New edit');
+  });
+
+  it('never sends a second confirmation that outlived the removed form', async () => {
+    const { page, requests } = await pendingRemovals('a');
+    const answer = Promise.withResolvers<boolean>();
+    page.win.AdminConfirm = { ask: () => answer.promise };
+    page.el('dDelete').click();
+    requests[0]!.resolve(await reply({ ok: true, deleted: 1 }));
+    await showLibrary(page, [{ ...item('a'), title: 'New copy' }]);
+    tiles(page)[0]!.click();
+    answer.resolve(true);
+    await page.flush();
+    expect(requests).toHaveLength(1);
+    expect(page.el('dTitle').value).toBe('New copy');
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each(['before', 'after'])('never infers removal or transfers a not-found notice %s a same-key reopen', async when => {
+    const { page, requests } = await pendingRemovals('a', 'a');
+    if (when === 'before') page.el('detailBack').click();
+    requests[1]!.resolve(await reply({ error: 'not found' }, 404));
+    await page.flush();
+    if (when === 'after') {
+      expect(page.el('out').textContent).toBe('Error: not found');
+      page.el('detailBack').click();
+    }
+    tiles(page)[0]!.click();
+    requests[0]!.resolve(await reply({ error: 'older failure' }, 404));
+    await page.flush();
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['a', 'b']);
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.listRequests).toEqual([]);
+  });
+
+  it.each(['a', 'b'])('keeps the grid acknowledgement separate from another photo’s refusal (%s settles first)', async first => {
+    const { page, requests } = await pendingRemovals('a', 'b', 'a', 'b');
+    const removed = await reply({ ok: true, deleted: 1 });
+    const busy = await reply({ code: 'build_busy' }, 409);
+    const settle = async (key: string) => {
+      if (key === 'a') requests[0]!.resolve(removed);
+      else requests[3]!.resolve(busy);
+      await page.flush();
+    };
+    await settle(first);
+    await settle(first === 'a' ? 'b' : 'a');
+    requests[1]!.resolve(await reply({ error: 'older failure' }, 404));
+    requests[2]!.resolve(await reply({ error: 'not found' }, 404));
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe('a: Photo deleted. b: ' + ui.en['editor.chrome.mediaDeleteBuildBusy']);
+    expect(page.el('detail').dataset.key).toBe('b');
+    expect(page.el('dDelete').disabled).toBe(false);
+    page.el('detailBack').click();
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it('keeps a different save and move through duplicate responses, stale grid and navigation', async () => {
+    const { page, requests } = await pendingRemovals('a', 'a', 'a');
+    tiles(page)[1]!.click();
+    page.el('dTitle').value = 'Saved B';
+    page.el('dTitle').dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    const saved = page.rows.get('b')!;
+    await showLibrary(page, [item('a'), saved]);
+    page.el('moveSelected').click();
+    await showLibrary(page, [item('a'), saved]);
+    requests[1]!.resolve(await reply({ ok: true, deleted: 1 }));
+    await page.flush();
+    requests[2]!.resolve(await reply({ error: 'not found' }, 404));
+    page.listRequests.shift()!.fail(503, 'offline');
+    await page.flush();
+    const receipt = ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(receipt + ' 1 photo moved. Photo deleted. ' + ui.en['editor.chrome.mediaGridStale']);
+    await relist(page, [saved]);
+    requests[0]!.resolve(await reply({ usedIn: [{ kind: 'release' }] }, 409));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(receipt + ' · 1 photo');
+    expect(page.el('dTitle').value).toBe('Saved B');
+  });
+
   it('does not reapply an old refusal to a newly listed copy after confirmed removal', async () => {
     const first = Promise.withResolvers<unknown>();
     let attempts = 0;

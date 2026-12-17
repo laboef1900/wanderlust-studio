@@ -294,13 +294,18 @@
   function renderStatus() {
     var move = state.moveResult;
     var deletion = state.deleteResult;
+    var failure = state.detailPanel.deleteFailure;
+    // A grid receipt and an inspector failure can coexist only for different photos.
+    var deleteText = deletion && failure
+      ? deletion.name + ': ' + deletion.message + ' ' + failure.name + ': ' + failure.message
+      : deletion?.message || failure?.message;
     var detail = state.detailPanel.result;
-    var text = [state.sessionMessage, detail?.message, move?.message, deletion?.message,
+    var text = [state.sessionMessage, detail?.message, move?.message, deleteText,
       state.gridStale && copy.mediaGridStale, state.notice].filter(Boolean).join(' ');
     // After navigation, a delayed receipt belongs alongside the new total,
     // not in its place. Never pair it with a total from a still-pending view.
     var olderReceipt = (move && move.viewId !== state.viewId) || (detail && detail.viewId !== state.viewId)
-      || (deletion && deletion.viewId !== state.viewId);
+      || (deletion && deletion.viewId !== state.viewId) || (failure && failure.viewId !== state.viewId);
     if (!text) text = photos(state.total);
     else if (olderReceipt && state.listedViewId === state.viewId) {
       text += ' · ' + photos(state.total);
@@ -341,12 +346,17 @@
 
   function errorMessage(err) { return 'Error: ' + (err?.message || String(err)); }
 
-  function fail(err) {
+  function handleSessionFailure(err) {
     // The transport has already handled a server 401. A blocked local
     // action isn't new session evidence and must not supersede Resume.
-    if (err?.status === 401 || err?.notSent) return;
-    if (err?.code === 'owner_changed') { sessionEnded(); return; }
-    say(errorMessage(err));
+    if (err?.status === 401 || err?.notSent) return true;
+    if (err?.code !== 'owner_changed') return false;
+    sessionEnded();
+    return true;
+  }
+
+  function fail(err) {
+    if (!handleSessionFailure(err)) say(errorMessage(err));
   }
 
   // The configured image host (served by /admin/editor-image-copy.js). Only a
@@ -369,9 +379,10 @@
     state.viewId++;
     // A new write can fail before this list settles. Retire receipts on
     // screen now, without clearing an unrelated notice or open form result.
-    if (state.moveResult || state.deleteResult || state.detailPanel.result) {
+    if (state.moveResult || state.deleteResult || state.detailPanel.deleteFailure || state.detailPanel.result) {
       state.moveResult = null;
       state.deleteResult = null;
+      state.detailPanel.deleteFailure = null;
       if (state.detailPanel.key === null) state.detailPanel.result = null;
       renderStatus();
     }
@@ -867,7 +878,6 @@
     if (selectionChanged) {
       clearHeldField();
       detailRefresh.beginAction();
-      if (state.deleteResult?.refused) state.deleteResult = null;
       // When a saved photo leaves the grid automatically, the empty panel
       // keeps only its clean receipt until navigation or the next opening.
       var result = state.detailPanel.result;
@@ -1997,11 +2007,9 @@
     }
   }
 
-  // Only the latest attempt owns feedback. A successful removal is a grid
-  // result; a refusal is advice for the originating inspector and view only.
-  var deletes = api.makeSequence();
-  // Overlapping submissions outlive their tiles, even across page changes.
-  // Keep their order only until the last response or a confirmed removal.
+  // Overlapping submissions for one photo share a lifetime. The first
+  // acknowledgement settles removal for all of them; otherwise keep their
+  // submission order only until the last outstanding response.
   var pendingDeletes = new Map();
   async function deleteOne(item) {
     var panel = state.detailPanel;
@@ -2017,42 +2025,44 @@
       if (action) (deleteReason() || action).focus();
       else focusCell();
     }
-    if (!ok) return;
-    var ticket = deletes.next();
+    if (!ok || state.detailPanel !== panel) return;
     var attempts = pendingDeletes.get(item.key);
     if (!attempts) {
-      attempts = { count: 0, lastRefusal: 0 };
+      attempts = { count: 0, submitted: 0, lastRefusal: 0 };
       pendingDeletes.set(item.key, attempts);
     }
     attempts.count++;
+    var ticket = ++attempts.submitted;
     var viewId = state.listedViewId;
     var epoch = focusEpoch;
-    if (state.deleteResult) {
+    if (state.deleteResult || panel.deleteFailure) {
       state.deleteResult = null;
+      panel.deleteFailure = null;
       renderStatus();
     }
     detailRefresh.beginAction();
     try {
       await client.remove(item.key);
+      // A duplicate must not retire a newly listed copy or its requests.
+      if (pendingDeletes.get(item.key) !== attempts) return;
       pendingDeletes.delete(item.key);
       // Retire before endAction can schedule a versions read.
       retirePhoto(item.key, epoch);
-      if (deletes.isCurrent(ticket)) {
-        state.deleteResult = { viewId: viewId, message: 'Photo deleted.' };
-        say('');
-      }
+      state.deleteResult = { viewId: viewId, name: photoName(item), message: 'Photo deleted.' };
+      say('');
     } catch (e) {
-      if (e.status !== 409) { fail(e); return; }
-      var busy = e.code === 'build_busy';
-      var usage = !busy && (e.usedIn?.length || e.usageUnavailable);
+      if (handleSessionFailure(e) || pendingDeletes.get(item.key) !== attempts) return;
+      var busy = e.status === 409 && e.code === 'build_busy';
+      var usage = e.status === 409 && !busy && (e.usedIn?.length || e.usageUnavailable);
       // Compare refusals by submission, but fence reads through the instant
       // the evidence arrived. Busy and encoding conflicts observe no usage.
-      if (usage && pendingDeletes.get(item.key) === attempts && ticket > attempts.lastRefusal) {
+      if (usage && ticket > attempts.lastRefusal) {
         attempts.lastRefusal = ticket;
         observeUsage(item.key, e, ++usageSequence);
       }
-      if (deletes.isCurrent(ticket) && state.detailPanel === panel && state.viewId === navigation) {
-        state.deleteResult = { viewId: viewId, refused: true,
+      // Errors (including not found) describe this attempt, not the grid.
+      if (ticket === attempts.submitted && state.detailPanel === panel && state.viewId === navigation) {
+        panel.deleteFailure = { viewId: viewId, name: photoName(item),
           message: busy ? copy.mediaDeleteBuildBusy : usage ? copy.mediaDeleteRefused : errorMessage(e) };
         say('');
       }
