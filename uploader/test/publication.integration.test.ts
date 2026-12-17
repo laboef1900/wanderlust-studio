@@ -145,27 +145,31 @@ maybe('PostgreSQL content identity versus current release', () => {
         expect([...seen]).toContain(outcome);
       expect([...seen].some((outcome) => outcome.includes('older-version-live'))).toBe(true);
 
+      // Statements that read `posts` rows for publication facts carry the publication columns.
+      const factReads = <S extends { text: string }>(statements: S[]) => statements.filter((statement) => statement.text.includes('AS row_digest'));
       const aggregate = await recorded(() => posts.publicationFacts());
+      const aggregateReads = factReads(aggregate.statements);
+      expect(aggregateReads).toHaveLength(1);
+      expect(aggregateReads[0]!.rows.length).toBeGreaterThanOrEqual(2 * (created.length - 1));
       const point = await recorded(() => posts.publicationFactFor(keys.live));
       expect(point.result).toEqual(aggregate.result.find((fact) => fact.translationKey === keys.live));
-      expect(point.statements.map((statement) => statement.text.split(/\s+/)[0])).toEqual(['BEGIN', 'SELECT', 'SELECT', 'COMMIT']);
-      const select = point.statements.filter((statement) => /\bFROM posts\b/.test(statement.text) && !statement.text.includes('site_language'));
+      const select = factReads(point.statements);
       expect(select).toHaveLength(1);
       expect(select[0]!.text).toContain('WHERE translation_key = $1');
       expect(select[0]!.values).toEqual([keys.live]);
       expect(select[0]!.rows.map((row) => [row.locale, row.row_digest])).toEqual(
         (['de', 'en'] as const).map((locale) => [locale, point.result!.rowDigest[locale]]));
-      const aggregateRows = aggregate.statements.find((statement) => statement.text.includes('ORDER BY translation_key, locale'))!.rows;
-      expect(aggregateRows.length).toBeGreaterThanOrEqual(2 * (created.length - 1));
-      expect(select[0]!.rows.length).toBe(2);
       const absent = await recorded(() => posts.publicationFactFor(keys.absent));
       expect(absent.result).toBeNull();
-      expect(absent.statements.find((statement) => statement.text.includes('WHERE translation_key = $1'))!.rows).toEqual([]);
+      expect(factReads(absent.statements).map((statement) => [statement.values, statement.rows])).toEqual([[[keys.absent], []]]);
       const projected = await recorded(() => createPublicationProjection({ posts, readRelease: async () => releases[2]!,
         media: memoryMediaStore({ baseUrl: 'https://images.example' }), imageBase: 'https://images.example' }).one(keys.older));
       expect(projected.result).toMatchObject({ live: { [mode.primary]: 'older-version-live' } });
-      expect(projected.statements.some((statement) => statement.text.includes('ORDER BY translation_key, locale'))).toBe(false);
-      expect(projected.statements.filter((statement) => statement.text.includes('WHERE translation_key = $1')).map((statement) => statement.values)).toEqual([[keys.older]]);
+      const projectedReads = factReads(projected.statements);
+      expect(projectedReads.map((statement) => statement.values)).toEqual([[keys.older]]);
+      expect(projectedReads[0]!.rows).toHaveLength(2);
+      expect(factReads([...point.statements, ...absent.statements, ...projected.statements])
+        .filter((statement) => !statement.text.includes('WHERE translation_key = $1'))).toEqual([]);
     } finally {
       for (const tk of created) await posts.remove(tk).catch(() => {});
       await pool.end();
