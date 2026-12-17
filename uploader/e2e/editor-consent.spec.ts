@@ -23,7 +23,7 @@ async function openEditor(studio: StudioFixture, page: Page, path: string, ...ex
   const password = page.getByLabel('Password', { exact: true });
   await password.fill(studio.password);
   await password.press('Enter');
-  await expect(page.getByRole('link', { name: 'Edit Contact' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Edit About' })).toBeVisible();
 
   context.on('weberror', event => errors.push(event.error().name));
   context.on('console', msg => {
@@ -327,7 +327,7 @@ test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo',
 test('an expired session during draft consent cannot reveal or dismiss a private page copy', async ({ page, context }) => {
   const path = '/admin/about.html?key=legal';
   const list = '/pages/legal/revisions';
-  const check = await openEditor(studio, page, path, `401 ${list}`);
+  const check = await openEditor(studio, page, path, `401 ${list}`, '503 /pages/legal');
   const stored = await storedPage('legal');
   await expect(title(page)).toHaveValue(stored.title);
   await title(page).fill('Private local heading');
@@ -335,6 +335,8 @@ test('an expired session during draft consent cannot reveal or dismiss a private
   await page.close();
 
   const review = await context.newPage();
+  let lists = 0;
+  review.on('request', request => { if (request.url() === studio.base + list) lists++; });
   const restore = review.getByRole('button', { name: 'Restore', exact: true });
   const release = Promise.withResolvers<void>();
   await review.route(studio.base + list, async route => {
@@ -359,7 +361,16 @@ test('an expired session during draft consent cannot reveal or dismiss a private
     headers: { Origin: studio.base }, data: { username: studio.username, password: studio.password },
   });
   expect(login.ok()).toBe(true);
-  await whileHeld(review, '**/pages/legal', () => resume.click(), async () => {
+  // A pristine interrupted offer restarts the page load, not the dirty-form
+  // probe. A failed restart must leave a reachable way to finish the offer.
+  await review.route(studio.base + '/pages/legal', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await resume.click();
+  const again = review.getByRole('button', { name: ui.en['editor.chrome.writeCheckAgain'], exact: true });
+  await expect(again).toBeVisible();
+  await expect(again).toBeEnabled();
+  expect(lists).toBe(1);
+  expect(await records(review, 'page:legal')).toEqual(original);
+  await whileHeld(review, '**/pages/legal', () => again.press('Enter'), async () => {
     // The old form is already visible. It must not send even an unchanged
     // PUT or create a new recovery candidate before the refreshed GET lands.
     const save = review.locator('#saveBtn');
@@ -368,6 +379,8 @@ test('an expired session during draft consent cannot reveal or dismiss a private
     check();
   });
   await expect(restore).toBeFocused();
+  await expect.poll(() => lists).toBe(2);
+  await expect(again).toBeHidden();
   await restore.press('Enter');
   await expect(title(review)).toHaveValue('Private local heading');
   await expect(review.locator('#actionStatus')).toContainText('Your local draft is back');
@@ -635,3 +648,39 @@ interruption('Check again recovers revision history when the page read after log
   expect(lists).toBe(2);
   check();
 });
+
+for (const field of ['deTitle', 'deBodyImgAlt']) {
+  interruption(`placing a Story photo keeps typing in ${field} during gallery analysis`, async ({ page, instance }) => {
+    const check = await openEditor(instance, page, `/admin/editor.html?tk=${instance.tk}`);
+    await expect(title(page)).toHaveValue('Browser fixture');
+    await page.locator('#deMarkdownMode').click();
+    const original = await manuscript(page);
+    await page.locator('#dePhotoToggle').click();
+    await page.locator('#deBodyImgFile').setInputFiles({ name: 'story.png', mimeType: 'image/png',
+      buffer: await sharp({ create: { width: 320, height: 240, channels: 3, background: '#416486' } }).png().toBuffer() });
+    await page.locator('#deBodyImgAlt').fill('First coast');
+    const upload = instance.base + '/upload';
+    let sends = 0, src = '';
+    page.on('request', request => { if (request.url() === upload) sends++; });
+    await whileHeld(page, upload, () => page.locator('#deBodyImgUpload').click(), async response => {
+      src = (await response.json()).src;
+      await source(page).click();
+      await page.keyboard.press('ControlOrMeta+a');
+    });
+    const insert = page.getByRole('button', { name: 'Insert uploaded photo' });
+    await expect(insert).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    const input = page.locator('#' + field);
+    await whileHeld(page, instance.base + '/gallery/analyze', () => insert.press('Enter'), async () => {
+      await expect(insert).toBeDisabled();
+      await input.fill('Newer');
+    });
+    await expect(insert).toHaveCount(0);
+    await expect(input).toBeFocused();
+    await page.keyboard.type(' text');
+    await expect(input).toHaveValue('Newer text');
+    expect(await manuscript(page)).toBe(`${original}![First coast](${src})`);
+    expect(sends).toBe(1);
+    check();
+  });
+}

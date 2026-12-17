@@ -130,11 +130,21 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   const start = html.lastIndexOf('<script type="module">');
   vm.runInContext(html.slice(html.indexOf("'use strict'", start), html.lastIndexOf('</script>')), context);
   await settle();
+  const check = () => dom.document.querySelector('.write-recovery')!.querySelectorAll('button').find(b => b.textContent === copy.en.writeCheckAgain)!;
   return {
     dom, el, requests, questions, page, context, storage, session, editors, dispatch,
     restore: (index = 0) => el('revisionsList').querySelectorAll('button')[index]!,
     resume: () => dom.document.querySelector('.write-recovery')!.querySelectorAll('button').find(b => b.textContent === copy.en.writeResume)!,
-    check: () => dom.document.querySelector('.write-recovery')!.querySelectorAll('button').find(b => b.textContent === copy.en.writeCheckAgain)!,
+    check,
+    expectPageRetry(message = copy.en.pagesReadRetry!) {
+      const retry = check();
+      expect(retry.closest('[hidden], [inert]')).toBeNull();
+      expect(retry.disabled).toBe(false);
+      expect(retry.tabIndex).toBe(0);
+      retry.focus();
+      expect(dom.document.activeElement).toBe(retry);
+      expect(dom.document.querySelector('.write-recovery')!.querySelector('[role="status"]')!.textContent).toBe(message);
+    },
     choice: (label: string) => dom.document.querySelector('.write-recovery')!.querySelectorAll('button').find(b => b.textContent === label)!,
     reads: () => requests.filter(({ url, init }) => url === '/pages/' + key && !init.method).length,
     confirm(value: boolean) { confirmed = value; },
@@ -220,6 +230,50 @@ describe('interrupted page load and owner epochs', () => {
     await answer(h.dom, 'ok');
     expect(h.el('deTitle').value).toBe('Local heading');
     expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['unchanged', 'superseded'])('offers only the current %s sibling after a failed restart and explicit retry', async variant => {
+    const sibling = await editor();
+    sibling.el('deTitle').value = 'First draft'; sibling.el('deTitle').fire('input'); sibling.flushStash();
+    const storage = sibling.storage, original = [...storage];
+    const retry = Promise.withResolvers<Reply>();
+    let lists = 0, reads = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url.endsWith('/revisions') && ++lists === 1) return response({}, 401);
+      if (url !== '/pages/contact') return;
+      if (++reads === 2) throw new TypeError('Offline');
+      if (reads === 3) return retry.promise;
+    } });
+    await answer(h.dom, 'ok');
+    expect(h.resume().hidden).toBe(false);
+    h.resume().click(); await settle();
+    h.expectPageRetry();
+    expect(h.reads()).toBe(2);
+    expect(lists).toBe(1);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect([...storage]).toEqual(original);
+    expect(h.session.size).toBe(0);
+    h.check().click(); await settle();
+    expect(h.check().getClientRects()).toHaveLength(0);
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    if (variant === 'superseded') {
+      sibling.el('deTitle').value = 'Replacement draft'; sibling.el('deTitle').fire('input'); sibling.flushStash();
+    }
+    const current = [...storage];
+    retry.resolve(undefined); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.dom.document.querySelector('.write-recovery')!.hidden).toBe(true);
+    expect(h.el('deTitle').value).toBe('de title');
+    await answer(h.dom, 'ok');
+    expect(h.el('deTitle').value).toBe(variant === 'superseded' ? 'Replacement draft' : 'First draft');
+    expect(h.reads()).toBe(4);
+    expect(lists).toBe(2);
+    expect([...storage]).toEqual(current);
+    expect(h.session.size).toBe(0);
     expect(pageWrites(h.requests)).toEqual([]);
   });
 
@@ -423,7 +477,7 @@ describe('interrupted page load and owner epochs', () => {
     expect(pageWrites(h.requests)).toHaveLength(1);
   });
 
-  it('recovers the list when typing prevents a restarted page GET from installing', async () => {
+  it.each(['present', 'absent', 'offline', 'invalid'])('uses only the %s restart for history if typing prevents installation', async outcome => {
     const storage = await localDraft(), [key, raw] = [...storage][0]!;
     const restart = Promise.withResolvers<Reply>();
     let reads = 0, lists = 0;
@@ -435,13 +489,33 @@ describe('interrupted page load and owner epochs', () => {
     h.resume().click(); await settle();
     expect(lists).toBe(1);
     h.editors[0]!.codemirror.replaceSelection('My ');
-    restart.resolve(undefined); await settle();
-    expect(lists).toBe(2);
-    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    if (outcome === 'offline') restart.reject(new TypeError('Offline'));
+    else if (outcome === 'absent') restart.resolve(response(absentContact()));
+    else if (outcome === 'invalid') restart.resolve(response({ ...h.page, ownerUserId: owner, en: null }));
+    else restart.resolve(undefined);
+    await settle();
+    const present = outcome === 'present';
+    expect(lists).toBe(present ? 2 : 1);
+    expect(h.el('revisionsCard').hidden).toBe(!present);
+    h.expectPageRetry(present || outcome === 'absent' ? copy.en.pagesChanged : copy.en.pagesReadRetry);
     expect(h.el('adminConfirm').open).toBe(false);
     expect(h.editors[0]!.value()).toBe('My de body');
     expect(storage.get(key)).toBe(raw);
     expect(h.session.size).toBe(0);
+    h.flushStash();
+    expect(JSON.parse([...storage.values()].at(-1)!).recovery.baseUpdatedAt).toBe(stamp);
+    h.page.updatedAt = nextNavigation;
+    h.page.de.title = 'Saved elsewhere';
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(lists).toBe(2);
+    expect(h.el('revisionsList').textContent).toContain(revision.title);
+    expect(h.dom.document.querySelector('details')!.textContent).toContain('Saved elsewhere');
+    expect(h.editors[0]!.value()).toBe('My de body');
+    expect(h.editors[0]!.undo).toEqual(['de body']);
+    expect(h.el('deTitle').value).toBe('de title');
+    expect(h.el('adminConfirm').open).toBe(false);
+    expect(storage.get(key)).toBe(raw);
     expect(pageWrites(h.requests)).toEqual([]);
   });
 
@@ -848,7 +922,7 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.el('adminConfirm').open).toBe(false);
     expect(h.el('deTitle').value).toBe('New heading');
     expect(h.editors[1]!.value()).toBe('New en body');
-    expect(h.el('actionStatus').textContent).toBe(copy.en.pagesChanged);
+    h.expectPageRetry(copy.en.pagesChanged);
     expect(h.el('actionError').hidden).toBe(true);
     expect(h.beforeUnload().defaultPrevented).toBe(true);
     expect(JSON.parse([...h.storage.values()].at(-1)!)).toMatchObject({
@@ -877,6 +951,7 @@ describe('interrupted page load and owner epochs', () => {
     if (result === 'failure') held.reject(new Error('old request failed'));
     else held.resolve(result === '401' ? response({}, 401) : stored);
     await settle();
+    expect(h.check().disabled || !h.check().getClientRects().length).toBe(true);
     expect(h.resume().hidden).toBe(result !== '401');
     h.el('saveBtn').click(); h.restore().click(); h.check().click(); await settle();
     expect(h.reads()).toBe(3);
@@ -894,6 +969,7 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.el('adminConfirm').open).toBe(true);
     expect([...h.storage]).toEqual(original);
     expect(h.session.size).toBe(0);
+    expect(h.requests.filter(r => r.url.endsWith('/revisions'))).toHaveLength(1);
   });
 
   it.each(['HTTP', 'network', 'decode'])('releases a restarted GET after %s failure without replacing independent identity edits', async failure => {
@@ -907,7 +983,7 @@ describe('interrupted page load and owner epochs', () => {
     else held.resolve(response({}, 503));
     await settle();
     expect(h.el('deTitle').value).toBe('de title');
-    expect(h.el('actionStatus').textContent).not.toBe('');
+    h.expectPageRetry();
     expect([...h.storage]).toEqual(original);
     expect(h.session.size).toBe(0);
     h.check().click(); await settle();
@@ -917,6 +993,49 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.requests.filter(r => r.url === '/settings/identity')).toHaveLength(1);
     expect(h.el('adminConfirm').open).toBe(true);
     expect([...h.storage]).toEqual(original);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['key', 'missing row', 'wrong locale', 'invalid images', 'timestamp'] as const)(
+    'rejects an invalid restart %s before either locale or history is installed', async defect => {
+      const storage = await localDraft(), original = [...storage];
+      const restart = Promise.withResolvers<Reply>();
+      let lists = 0, reads = 0;
+      const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [revision], intercept(url) {
+        if (url.endsWith('/revisions') && ++lists === 1) return response({}, 401);
+        if (url === '/pages/contact' && ++reads === 2) return restart.promise;
+      } });
+      await answer(h.dom, 'cancel');
+      h.resume().click(); await settle();
+      const invalid = {
+        key: { key: 'about' }, 'missing row': { de: null }, 'wrong locale': { en: h.page.de },
+        'invalid images': { en: { ...h.page.en, images: [] } }, timestamp: { updatedAt: extendedYears[0] },
+      };
+      restart.resolve(response({ ...h.page, ownerUserId: owner, de: { ...h.page.de, title: 'Untrusted' },
+        en: { ...h.page.en, bodyMarkdown: 'Untrusted' }, ...invalid[defect] }));
+      await settle();
+      h.expectPageRetry();
+      expect(h.el('deTitle').value).toBe('de title');
+      expect(h.editors[1]!.value()).toBe('en body');
+      expect(h.el('adminConfirm').open).toBe(false);
+      expect(lists).toBe(1);
+      expect(h.session.size).toBe(0);
+      expect([...storage]).toEqual(original);
+      expect(pageWrites(h.requests)).toEqual([]);
+    });
+
+  it('keeps post-failure input on the installed base instead of restarting the pristine offer', async () => {
+    const { h, held, original } = await restartOffer();
+    held.resolve(response({}, 503)); await settle();
+    h.expectPageRetry();
+    h.el('deTitle').value = 'After failure'; h.el('deTitle').fire('input');
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.el('deTitle').value).toBe('After failure');
+    expect(h.dom.document.querySelector('details')!.textContent).toContain('Stored B');
+    expect(JSON.parse([...h.storage.values()].at(-1)!).recovery.baseUpdatedAt).toBe(stamp);
+    expect(h.el('adminConfirm').open).toBe(false);
+    for (const [key, raw] of original) expect(h.storage.get(key)).toBe(raw);
     expect(pageWrites(h.requests)).toEqual([]);
   });
 
@@ -1555,6 +1674,7 @@ describe('page bootstrap and local recovery', () => {
       : undefined });
     expect(h.el('deSlug').value).toBe('kontakt');
     expect(h.el('enSlug').value).toBe('contact');
+    expect(h.requests.some(r => r.url.endsWith('/revisions'))).toBe(false);
     expect(h.beforeUnload().defaultPrevented).toBe(false);
     expect(h.storage.size).toBe(0);
   });

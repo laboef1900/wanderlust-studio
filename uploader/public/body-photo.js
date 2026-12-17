@@ -3,6 +3,12 @@
 window.BodyPhoto = (function () {
   function samePosition(a, b) { return a.line === b.line && a.ch === b.ch; }
 
+  // Disabling the active button moves browser focus to the body. If another
+  // control has taken focus instead, leave it and the photo tray alone.
+  function returnToWriting(action) {
+    return document.activeElement === action || document.activeElement === document.body;
+  }
+
   async function upload({ cm, fileInput, altInput, button, status, prefix, recovery, copy, onUnauthed, insert, focus }) {
     let file = fileInput.files[0];
     if (!file) { status.textContent = copy.uploadPickFile; return false; }
@@ -51,7 +57,7 @@ window.BodyPhoto = (function () {
     }
 
     try {
-      if (await place(true)) return true;
+      if (await place(true)) return returnToWriting(button);
       if (!photo) return false;
       // Other tools can replace the shared status. Keep this one decision
       // beside it and never turn an insertion retry into another upload.
@@ -82,7 +88,7 @@ window.BodyPhoto = (function () {
             }
             apply.disabled = dismiss.disabled = true;
             try {
-              if (await place(false)) { resolve(true); return; }
+              if (await place(false)) { resolve(returnToWriting(apply)); return; }
               message.textContent = instruction;
               apply.disabled = dismiss.disabled = false;
             } catch (error) { reject(error); }

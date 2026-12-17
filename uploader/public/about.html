@@ -336,7 +336,7 @@
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
         languageUpdatedAt: () => language.updatedAt,
-        validateResume: setupPage, resumeInitial, onResumed: resumeRevisions,
+        validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
         onAvailabilityChange() {
           if (pendingDraft && pendingDraft.epoch !== writeRecovery.ownerEpoch()) $('reviewDraftBtn').hidden = true;
         },
@@ -527,7 +527,7 @@
         const editor = bodyEditors[locale];
         const cm = mdeFor(locale).codemirror;
         try {
-          const inserted = await BodyPhoto.upload({
+          const returnToWriting = await BodyPhoto.upload({
             cm, fileInput: $(locale + 'BodyImgFile'), altInput: $(locale + 'BodyImgAlt'),
             button: $(locale + 'BodyImgUpload'), status: statusEl, prefix: 'pages/' + KEY + '/',
             recovery: writeRecovery, copy: editorCopy, onUnauthed, focus: editor.focus,
@@ -541,7 +541,7 @@
               return true;
             },
           });
-          if (!inserted) return;
+          if (!returnToWriting) return;
           closePhotoPanel(locale);
           editor.focus();
         } catch (e) {
@@ -712,7 +712,7 @@
       // A validated recovery read in a later owner epoch can retry an
       // interrupted list. Empty lists are complete; receipts start their own read.
       let revisionRead = null;
-      function resumeRevisions(current = storedPage) {
+      function resumeRevisions(current) {
         // The validated read can confirm deletion even while the old page
         // remains installed for review. An unsafe base alone blocks only writes.
         if (!storedPage || pageDeleted || currentRead() || current.updatedAt === null) return;
@@ -753,7 +753,12 @@
         read.complete = true;
       }
 
-      function validRevisionRow(row, locale) {
+      function validStoredPage(page) {
+        return page?.key === KEY && (page.status === 'draft' || page.status === 'published')
+          && validPageRow(page.de, 'de') && validPageRow(page.en, 'en');
+      }
+
+      function validPageRow(row, locale) {
         if (row?.locale !== locale || typeof row.title !== 'string' || typeof row.bodyMarkdown !== 'string'
           || (row.slug !== undefined && typeof row.slug !== 'string')
           || !row.images || typeof row.images !== 'object' || Array.isArray(row.images)) return false;
@@ -780,7 +785,7 @@
           if (!res.ok) { showErr('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
           const rev = await res.json();
           if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
-            || !editableLocales.every(locale => validRevisionRow(rev.snapshot?.[locale], locale))) {
+            || !editableLocales.every(locale => validPageRow(rev.snapshot?.[locale], locale))) {
             showErr(PagesUI.text('Failed')); return;
           }
           // Typing during the read is allowed. Ask about the form as it is now,
@@ -839,7 +844,7 @@
 
       // Only the page GET is restarted. Identity controls and their unsaved
       // values are independent, and the old GET cannot win after an A→B→A.
-      function resumeInitial() {
+      function resumeInitial(report) {
         // Claim Check again even if typing has since made the form dirty:
         // a probe must not race the current owner's replacement read.
         if (currentRead()) return true;
@@ -847,7 +852,8 @@
           || pendingDraft.generation !== guard.snapshot() || guard.isDirty())) return false;
         const epoch = writeRecovery.ownerEpoch();
         if (setupComplete && pendingDraft?.epoch !== epoch && writeRecovery.canAdopt(writeRecovery.ownerId())) {
-          pageRead = { epoch };
+          pageRead = { epoch, report };
+          report?.('');
           void loadPage(pageRead);
         }
         return true;
@@ -855,21 +861,29 @@
 
       async function loadPage(read) {
         const context = pageContext(read);
+        let current;
         try {
           const res = await fetch('/pages/' + KEY, { cache: 'no-store' });
           if (res.status === 401) { pausePage(); return; }
           if (!context()) return;
-          if (!res.ok) { setStatus('Could not load the page (HTTP ' + res.status + '). Reload to try again.'); return; }
+          if (!res.ok) throw new Error('Could not load the page (HTTP ' + res.status + '). Reload to try again.');
           const p = await res.json();
           if (!context()) return;
           if (!writeRecovery.canAdopt(p.ownerUserId)) {
             writeRecovery.observeOwner(p.ownerUserId);
             return;
           }
-          if (p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) { setStatus(PagesUI.text('Failed')); return; }
+          if (!validStoredPage(p) || p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) {
+            throw new Error(PagesUI.text('Failed'));
+          }
           // A restarted read leaves the installed form editable. Input still
           // belongs to the old base and must not be rebased by a read.
-          if (guard.isDirty()) { showErr(''); setStatus(PagesUI.text('Changed')); return; }
+          if (guard.isDirty()) {
+            showErr('');
+            (read.report ?? setStatus)(PagesUI.text('Changed'));
+            current = p;
+            return;
+          }
           pendingDraft = null;
           showErr(''); setStatus('');
           fill('de', p.de); fill('en', p.en);
@@ -879,18 +893,23 @@
           loadBlocked = false;
           $('saveBtn').disabled = false;
           for (const control of pageContent) control.removeAttribute('inert');
-          loadRevisions().catch(() => {});
+          current = p;
         } catch (error) {
-          if (context()) setStatus(error?.message || PagesUI.text('Failed'));
+          if (context()) {
+            if (read.report) {
+              showErr('');
+              read.report(editorCopy.pagesReadRetry);
+            } else setStatus(error?.message || PagesUI.text('Failed'));
+          }
           return;
         } finally {
           // Release before opening a draft decision, never on behalf of a
           // newer Continue that superseded this read.
           if (pageRead === read) {
             pageRead = null;
-            // Typing or a failed restart can leave the old form installed
-            // without ever reaching the normal list request above.
-            if (read.epoch === writeRecovery.ownerEpoch()) resumeRevisions();
+            // Typing can prevent installation. Only this read, never the old
+            // form still on screen, proves the page has a revision history.
+            if (current && read.epoch === writeRecovery.ownerEpoch()) resumeRevisions(current);
           }
         }
         const stash = guard.tryRestore(item => !eligibleDraft(item));

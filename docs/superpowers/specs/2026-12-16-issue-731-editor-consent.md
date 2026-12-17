@@ -132,3 +132,9 @@ Pages owns both client guards and focused tests. Main verifies the integrated ou
 * When an interrupted revision list outlives sign-in, a failed Continue read does not end recovery. Let a successful same-owner **Check again** establish that the page still exists and request the missing list once. Do not refresh from a stale comparison, failed or absent page, repeat an active or completed list, replace the form, or replay a write.
 
 Exercise both delayed upload delivery and receipt recovery in Chromium with a nonempty selection. Cover interrupted history with a dirty page, real session loss and manual retry. These are client-only changes: the existing upload, authorization and page contracts are unchanged. Roll back the client together; no data migration is needed.
+
+## D16 — finish a failed draft restart and respect the author's current field
+
+If the revision list interrupts a local draft decision, the authenticated replacement page read can itself fail. Keep **Check again** visible and keyboard-operable in that case. A pristine retry must still offer the eligible draft; typing during the read leaves the old base and new text intact. Never infer that history exists from an earlier page. Only a validated current read with a stored version can start the list; do not spend that opportunity on a failed, deleted or superseded read. Preserve independent profile edits, owner checks and newer recovery records.
+
+Successful inline photo placement may return focus to the manuscript only if the author has not moved on to another control. In particular, waiting for gallery analysis must not close the photo tray on a new description or redirect keystrokes from the heading. Test both fields while the response is held, and test the interrupted draft retry in Chromium. These changes share D15's boundaries and rollback.

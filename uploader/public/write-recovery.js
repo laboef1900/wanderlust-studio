@@ -507,13 +507,19 @@ window.WriteRecovery = (function () {
         busy = false; render();
       }
     }
+    // A failed page restart needs Check again, not an unresolved write.
+    // Setting needsProbe here would bypass the next pristine draft offer.
+    function reportPageRead(text) {
+      status = text;
+      render();
+    }
     // Restoring, Check again and resuming the account share the same read
     // lock. An initial restore must not race a second probe from the panel.
     async function checkStored(checked = false, onRead) {
       if (busy || paused) return false;
       // A pristine page without an installed base needs its initial GET and
       // restore offer, not a conflict comparison against an empty manuscript.
-      if (options.resumeInitial && pageDecisionReady() && options.resumeInitial()) return false;
+      if (options.resumeInitial && pageDecisionReady() && options.resumeInitial(reportPageRead)) return false;
       busy = true;
       try { return await probe(checked, null, onRead); } finally { busy = false; render(); }
     }

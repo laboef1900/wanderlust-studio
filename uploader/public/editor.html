@@ -2151,14 +2151,14 @@
         if (!slug) { showErr('Fill in Permalink (' + locale.toUpperCase() + ') before uploading a photo.'); return; }
         const statusEl = $(locale + 'BodyImgStatus');
         try {
-          const inserted = await BodyPhoto.upload({
+          const returnToWriting = await BodyPhoto.upload({
             cm: mdeFor(locale).codemirror, fileInput: $(locale + 'BodyImgFile'), altInput: $(locale + 'BodyImgAlt'),
             button: $(locale + 'BodyImgUpload'), status: statusEl, prefix: 'trips/' + slug + '/',
             recovery: writeRecovery, copy: editorCopy, onUnauthed: () => guard.redirectToLogin(),
             focus: bodyEditors[locale].focus,
             insert: (photo, alt, current) => insertBodyImage(locale, photo, alt, current),
           });
-          if (inserted) finishPhotoInsert(locale);
+          if (returnToWriting) finishPhotoInsert(locale);
         } catch (e) {
           statusEl.textContent = refusal('upload the photo', { error: e && e.message });
         }
