@@ -4,6 +4,7 @@ import type { PostStore } from './posts.js';
 import type { LanguageStore } from './language.js';
 import type { SiteBuilder } from './build.js';
 import { projectBuildReport, type BuildTrigger } from './build-state.js';
+import { publishedLocalesFor } from './published-locales.js';
 import { isPlainObject, isStrictIsoUtc } from './request-guards.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -34,17 +35,24 @@ export function registerJourneyAdmin(app: FastifyInstance, opts: Options): void 
     if (!journey) reply.code(404).send({ code: 'not_found', error: 'not_found' });
     return journey;
   }
-  async function summary(journey: StoredJourney) {
+  /** One language read and one published-locale lookup for the unique published member keys of the whole batch. */
+  async function summaries(journeys: StoredJourney[]) {
+    if (!journeys.length) return [];
     const mode = await language.get();
-    const live = { de: false, en: false };
-    if (journey.status === 'published' && journey.publishedSnapshot) {
-      const visible = await Promise.all(journey.publishedSnapshot.members.map(key => posts.getPublishedLocales(key)));
-      for (const locale of mode.locales) live[locale] = !!journey.publishedSnapshot.locales[locale] && visible.some(locales => locales.includes(locale));
-    }
-    return { id: journey.id, titles: { de: journey.de.title, en: journey.en.title }, slugs: { de: journey.de.slug, en: journey.en.slug },
-      omitted: { de: journey.de.omitted, en: journey.en.omitted },
-      status: journey.status, hasUnpublishedChanges: journey.hasUnpublishedChanges, memberCount: journey.members.length, live, updatedAt: journey.updatedAt };
+    const published = journeys.filter(journey => journey.status === 'published' && journey.publishedSnapshot);
+    const visible = await publishedLocalesFor(posts, published.flatMap(journey => journey.publishedSnapshot!.members));
+    return journeys.map(journey => {
+      const live = { de: false, en: false };
+      const snapshot = journey.status === 'published' ? journey.publishedSnapshot : null;
+      if (snapshot) {
+        for (const locale of mode.locales) live[locale] = !!snapshot.locales[locale] && snapshot.members.some(key => (visible.get(key) ?? []).includes(locale));
+      }
+      return { id: journey.id, titles: { de: journey.de.title, en: journey.en.title }, slugs: { de: journey.de.slug, en: journey.en.slug },
+        omitted: { de: journey.de.omitted, en: journey.en.omitted },
+        status: journey.status, hasUnpublishedChanges: journey.hasUnpublishedChanges, memberCount: journey.members.length, live, updatedAt: journey.updatedAt };
+    });
   }
+  async function summary(journey: StoredJourney) { return (await summaries([journey]))[0]!; }
   function working(journey: StoredJourney) {
     // Serialize the committed result itself; no post-commit read can turn a
     // successful write into a misleading unacknowledged failure.
@@ -70,7 +78,7 @@ export function registerJourneyAdmin(app: FastifyInstance, opts: Options): void 
       const claimed = await store.claiming(request.query.member);
       return claimed ? summary(claimed) : null;
     }
-    return { journeys: await Promise.all((await store.list()).map(summary)) };
+    return { journeys: await await summaries(await store.list()) };
   });
   app.get<{ Params: { id: string } }>('/journey-admin/:id', read, async (request, reply) => {
     reply.header('cache-control', 'no-store');
