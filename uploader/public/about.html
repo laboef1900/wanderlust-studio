@@ -336,6 +336,7 @@
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
         languageUpdatedAt: () => language.updatedAt, editableLocales: () => editableLocales,
+        installedVersion: () => storedPage?.updatedAt,
         validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
         onPageAbsent: clearRevisions,
         onAvailabilityChange() {
@@ -642,6 +643,13 @@
         const context = pageContext(), generation = guard.snapshot();
         return () => !loadBlocked && context() && guard.snapshot() === generation && writeRecovery.pageDecisionReady(saving);
       }
+      function beginLifecycle() {
+        // A confirmed dispatch owns even a refusal. Earlier revision reads
+        // may still report an expired session, but not replace its result.
+        lifecycleEpoch++;
+        restoringRevision = null;
+        return pageContext();
+      }
       $('previewBtn').addEventListener('click', () => {
         if (hasUnsaved()) { showErr(PagesUI.text('SaveFirst')); return; }
         const locale = document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab;
@@ -656,10 +664,7 @@
           confirmLabel: PagesUI.text(name), danger: action === 'unpublish', tone: 'publish' })) return;
         if (!current()) { showErr(PagesUI.text('Changed')); return; }
         await writeRecovery.runPageAction(async () => {
-          // Invalidate even reads that started before a refused action. The
-          // reply belongs to this owner and base, not to a text generation.
-          lifecycleEpoch++;
-          const context = pageContext();
+          const context = beginLifecycle();
           const button = $(action + 'Btn');
           const restoreFocus = AdminFocus.hold(button);
           button.disabled = true; showErr('');
@@ -689,11 +694,7 @@
         $('deleteBtn').disabled = true; showErr('');
         try {
           await PagesUI.remove(KEY, current, pausePage, send => writeRecovery.runPageAction(async () => {
-            // Only confirmed dispatch reserves the page. Invalidate earlier
-            // reads even on failure, but keep genuine typing during deletion.
-            lifecycleEpoch++;
-            restoringRevision = null;
-            const context = pageContext(), generation = guard.snapshot();
+            const context = beginLifecycle(), generation = guard.snapshot();
             const result = await send();
             loadBlocked = true;
             pageDeleted = true;
@@ -998,7 +999,7 @@
         }
         if (!restore) return;
         for (const locale of locales) {
-          fillCopy(locale, stash.payload[locale]);
+          fillCopy(locale, stash.payload[locale], stash.recovery?.baseUpdatedAt === offer.page.updatedAt);
           mdeFor(locale).codemirror.refresh();
         }
         guard.restoreGeneration(stash.generation);
@@ -1015,19 +1016,20 @@
         setStatus(editorCopy.writeRestored);
       }
 
-      // Legacy revisions may omit slugs. Neither a revision nor a local
-      // draft from before publication may change an already public URL.
-      function fillCopy(loc, data) {
+      // A lock from a different version may belong to a since-deleted page.
+      // Keep the draft's slug through comparison; acceptSaved applies the
+      // verified locks before any write. Legacy revisions may omit slugs.
+      function fillCopy(loc, data, sameVersion = true) {
         const stored = storedPage[loc];
-        fill(loc, data, stored.publishedAt ? stored.slug : data?.slug ?? stored.slug);
+        fill(loc, data, sameVersion && stored.publishedAt ? stored.slug : data?.slug ?? stored.slug);
       }
 
-      function fill(loc, data, slug = data?.slug) {
+      function fill(loc, data, slug = data?.slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '')) {
         if (!data) return;
         textInputs.delete($(loc + 'Title'));
         textInputs.delete($(loc + 'Slug'));
         $(loc + 'Title').value = data.title || '';
-        $(loc + 'Slug').value = slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '') || '';
+        $(loc + 'Slug').value = slug || '';
         const images = loc === 'de' ? deImages : enImages;
         for (const key of Object.keys(images)) delete images[key];
         if (data.images) Object.assign(images, data.images);

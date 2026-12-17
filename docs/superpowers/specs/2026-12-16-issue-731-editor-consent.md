@@ -176,3 +176,9 @@ After confirmed deletion starts, an earlier revision cannot replace a navigation
 ## D25 — rechecking a stored version
 
 The earlier Pages comparison remains readable during a recheck or after a failed one. Neither loading that version nor using it as the base for local edits is available until a successful check. This includes resuming after sign-in. A missing page has an authenticated response with a null version; a 404 leaves Check again available even when no write is pending. Retry must show the current translation and recover missing history without sending a write. The D24 boundaries, rollback and scoped design-only authorization still apply.
+
+## D26 — the installed publication state must match the draft base
+
+Even if a new check matches the recovered version, require a comparison when the editor still shows a different version’s publication state. Keep the local slug through interruption; apply the current locks and live Save confirmation before writing. A deleted page’s previous lock must not replace the intended slug of its replacement. A completed comparison starts a new editing context, without carrying over a previous unchanged Save’s conflict. Retain the previous draft and any unresolved evidence.
+
+After confirmed Publish or Unpublish, a late revision response must not obscure a refusal. Sign-in still takes priority. Cover first publication, deletion and recreation, recovery after interruption, and a failed check followed by a successful replacement. No change to public URLs, publication policy or server behavior. The previous boundaries, rollback and scoped design authorization still apply.

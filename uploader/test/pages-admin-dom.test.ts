@@ -1271,6 +1271,7 @@ describe('page consent across other operations', () => {
     }
     await settle();
     if (phase !== 'while publishing') { read.resolve(undefined); await settle(); }
+    if (refused) expect(h.el('actionError').textContent).toBe('Not published');
     expect(h.questions).toHaveLength(1);
     expect(h.editors[0]!.value()).toBe('de body');
     expect(h.el('deSlug').value).toBe('de-contact');
@@ -1300,6 +1301,81 @@ describe('page consent across other operations', () => {
     expect([...h.storage]).toEqual(original);
     h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
     expect(JSON.parse(String(pageWrites(h.requests)[0]!.init.body)).de.slug).toBe('de-contact');
+  });
+
+  it('requires live Save consent when a restarted page read predates the restored draft', async () => {
+    const storage = new Map<string, string>();
+    const restart = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url, init) {
+      if (url !== '/pages/contact' || init.method) return;
+      if (++reads === 1) return response({}, 401);
+      if (reads === 2) return restart.promise;
+    } });
+    h.resume().click(); await settle();
+    const old = structuredClone(h.page);
+    h.page.updatedAt = nextNavigation;
+    h.page.status = 'published';
+    h.page.de.publishedAt = h.page.en.publishedAt = nextNavigation;
+    h.page.de.slug = 'live-slug';
+    const sibling = await editor('contact', 'published', false, { storage, intercept: url => url === '/pages/contact'
+      ? response({ ...h.page, ownerUserId: owner, lastSaveId: null }) : undefined });
+    sibling.editors[0]!.codemirror.replaceSelection('Local '); sibling.flushStash();
+    restart.resolve(response({ ...old, ownerUserId: owner, lastSaveId: null })); await settle();
+    await answer(h.dom, 'ok');
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    h.el('saveBtn').click(); await settle();
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(h.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+    h.choice(copy.en.writeRebase!).click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('deSlug').value).toBe('live-slug');
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesSaveConfirm);
+    await answer(h.dom, 'Escape');
+    expect(pageWrites(h.requests)).toEqual([]);
+    h.el('saveBtn').click(); await settle(); await answer(h.dom, 'ok');
+    expect(pageWrites(h.requests)).toHaveLength(1);
+    expect(JSON.parse(String(pageWrites(h.requests)[0]!.init.body))).toMatchObject({
+      updatedAt: nextNavigation, de: { slug: 'live-slug', bodyMarkdown: 'Local de body' },
+    });
+  });
+
+  it('preserves a replacement draft slug through a stale published load, failed probe and reopen', async () => {
+    const storage = new Map<string, string>();
+    const held = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'published', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url !== '/pages/contact') return;
+      if (++reads === 1) return held.promise;
+      return reads === 2 ? response({}, 503) : response(absentContact());
+    } });
+    const replacement = await editor('contact', 'draft', false, { storage,
+      intercept: url => url === '/pages/contact' ? response(absentContact()) : undefined });
+    replacement.el('deTitle').value = 'Replacement'; replacement.el('deTitle').fire('input');
+    replacement.el('deSlug').value = 'new-contact'; replacement.el('deSlug').fire('input');
+    replacement.flushStash();
+    const [key, raw] = [...storage][0]!;
+    held.resolve(undefined); await settle(); await answer(h.dom, 'ok');
+    h.expectPageRetry(copy.en.writeUnknown);
+    expect(h.el('deSlug').value).toBe('new-contact');
+    h.hide();
+    const interrupted = new Map(storage);
+    expect(JSON.parse([...interrupted.values()].at(-1)!).payload.de.slug).toBe('new-contact');
+    h.check().click(); await settle();
+    expect(h.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+    h.choice(copy.en.writeRebase!).click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(false);
+    expect(h.el('deSlug').value).toBe('new-contact');
+    expect(pageWrites(h.requests)).toEqual([]);
+    expect(storage.get(key)).toBe(raw);
+    const reopened = await editor('contact', 'draft', false, { storage: interrupted, nativeConfirm: true,
+      intercept: url => url === '/pages/contact' ? response(absentContact()) : undefined });
+    await answer(reopened.dom, 'ok');
+    expect(reopened.el('deSlug').value).toBe('new-contact');
+    expect(reopened.el('deSlug').readOnly).toBe(false);
+    expect(reopened.el('deTitle').value).toBe('Replacement');
+    expect(pageWrites(reopened.requests)).toEqual([]);
   });
 
   it('does not install a late publication response after owner loss', async () => {
@@ -3019,6 +3095,33 @@ describe('generalized page editor', () => {
     expect(h.el('revisionsList').textContent).toContain(fresh.title);
     expect(lists).toBe(2);
     expect([...storage]).toEqual(sibling);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it('leaves an uncertain pristine conflict behind after loading a newer page and then resuming after deletion', async () => {
+    let reads = 0, auth = 0;
+    const h = await editor('contact', 'draft', false, { intercept(url, init) {
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      if (url !== '/pages/contact') return;
+      if (init.method === 'PUT') return response({ code: 'conflict' }, 409);
+      if (++reads === 2) return response({}, 503);
+      if (reads === 4) return response(absentContact());
+    } });
+    h.el('saveBtn').click(); await settle();
+    h.expectPageRetry(copy.en.writeUnknown);
+    h.editors[0]!.codemirror.replaceSelection('Local ');
+    h.page.updatedAt = nextNavigation;
+    h.check().click(); await settle();
+    h.choice(copy.en.writeUseStored!).click(); await settle();
+    const retained = [...h.storage];
+    expect(JSON.parse(retained.at(-1)![1]).payload.de.bodyMarkdown).toBe('Local de body');
+    h.dispatch('focus'); await settle(); h.resume().click(); await settle();
+    expect(reads).toBe(4);
+    expect(h.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+    h.choice(copy.en.writeUseStored!).click(); await settle();
+    expect(h.el('deTitle').value).toBe('');
+    expect(h.el('deSlug').value).toBe('kontakt');
+    expect([...h.storage]).toEqual(retained);
     expect(pageWrites(h.requests)).toHaveLength(1);
   });
 

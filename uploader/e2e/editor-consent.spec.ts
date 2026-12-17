@@ -483,6 +483,7 @@ test('an old revision arriving while first Publish is pending cannot replace the
     await route.continue();
   });
   const publish = page.waitForResponse(publishPath, { timeout: 120_000 });
+  const detail = page.waitForResponse('**/pages/legal/revisions/*');
   try {
     await whileHeld(page, '**/pages/legal/revisions/*', () => revision.click(), async () => {
       await page.locator('#publishBtn').click();
@@ -493,7 +494,9 @@ test('an old revision arriving while first Publish is pending cannot replace the
       await expect(slug).not.toBeEditable();
       await title(page).fill('Typing during publish');
     });
-    await expect(page.locator('#actionError')).toHaveText(ui.en['editor.chrome.pagesChanged']);
+    expect((await detail).status()).toBe(200);
+    await afterPaint(page);
+    await expect(page.locator('#actionError')).toBeEmpty();
     await expect(dialog).toBeHidden();
   } finally { proceed.resolve(); }
   expect((await publish).status()).toBe(200);
@@ -535,6 +538,84 @@ async function seedContact(studio: StudioFixture, scenario: string) {
   }
   return pages;
 }
+
+interruption('draft recovery reconciles a held page with first publication and later recreation', async ({ page, context, instance }) => {
+  const pages = await seedContact(instance, 'publication');
+  const path = '/admin/about.html?key=contact', endpoint = instance.base + '/pages/contact';
+  const check = await openEditor(instance, page, path);
+  await expect(title(page)).toHaveValue('Latest publication');
+  const headers = { Origin: instance.base };
+  const held = await context.newPage();
+  const open = async (tab: Page) => { await tab.goto(instance.base + path, { waitUntil: 'domcontentloaded' }); };
+  const restore = (tab: Page) => tab.getByRole('dialog').getByRole('button', { name: 'Restore', exact: true }).press('Enter');
+  const rebase = async (tab: Page) => {
+    await tab.getByText(ui.en['editor.chrome.writeCompare'], { exact: true }).click();
+    await tab.getByRole('button', { name: ui.en['editor.chrome.writeRebase'] }).click();
+  };
+  await whileHeld(held, endpoint, () => open(held), async () => {
+    const publish = await context.request.post(endpoint + '/publish', {
+      headers, data: { updatedAt: (await pages.get('contact')).updatedAt }, timeout: 120_000,
+    });
+    expect((await publish.json()).saved.status).toBe('published');
+    await open(page);
+    await expect(page.locator('#unpublishBtn')).toBeVisible();
+    await title(page).fill('Unsent live edit');
+    await expect.poll(() => records(page, 'page:contact'), { timeout: 10000 }).toMatchObject([{ title: 'Unsent live edit' }]);
+    await page.close();
+  });
+  await restore(held);
+  await expect(title(held)).toHaveValue('Unsent live edit');
+  await rebase(held);
+  await expect(held.locator('#deSlug')).not.toBeEditable();
+  await held.locator('#saveBtn').press('Enter');
+  await expect(held.getByRole('dialog').getByRole('button', { name: 'Save & rebuild' })).toBeVisible();
+  await held.keyboard.press('Escape');
+  await expect(held.getByRole('dialog')).toBeHidden();
+  expect((await pages.get('contact')).de.title).toBe('Latest publication');
+  check();
+
+  // A new browser context has no earlier draft. The held page is genuinely
+  // live; a sibling deletes it before drafting the replacement at a new URL.
+  const clean = await context.browser()!.newContext();
+  try {
+    const stale = await clean.newPage();
+    const recheck = await openEditor(instance, stale, '/admin/pages.html', '404 /pages/contact/revisions', '503 /pages/contact');
+    await expect(stale.getByRole('link', { name: 'Edit About' })).toBeVisible();
+    const history = stale.waitForResponse(endpoint + '/revisions', { timeout: 120_000 });
+    await whileHeld(stale, endpoint, () => open(stale), async () => {
+      const { updatedAt, navigationUpdatedAt, languageUpdatedAt } = await (await clean.request.get(endpoint + '/deletion')).json();
+      const deletion = await clean.request.delete(endpoint, {
+        headers, data: { updatedAt, navigationUpdatedAt, languageUpdatedAt }, timeout: 120_000,
+      });
+      expect(deletion.status()).toBe(200);
+      const draft = await clean.newPage();
+      await open(draft);
+      await expect(draft.locator('#saveBtn')).toBeEnabled();
+      await title(draft).fill('Replacement');
+      await draft.locator('#deSlug').fill('new-contact');
+      await expect.poll(() => records(draft, 'page:contact'), { timeout: 10000 }).toMatchObject([{ title: 'Replacement' }]);
+      await draft.close();
+    });
+    // The bootstrap still reports a published page, but it no longer has history.
+    expect((await history).status()).toBe(404);
+    await expect(stale.getByRole('dialog')).toBeVisible();
+    await stale.route(endpoint, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await restore(stale);
+    await expect(stale.getByText(ui.en['editor.chrome.writeUnknown'], { exact: true })).toBeVisible();
+    await expect(stale.locator('#deSlug')).toHaveValue('new-contact');
+    await stale.getByRole('button', { name: ui.en['editor.chrome.writeCheckAgain'] }).press('Enter');
+    await rebase(stale);
+    await expect(stale.locator('#deSlug')).toBeEditable();
+    await stale.close();
+    const fresh = await clean.newPage();
+    await open(fresh);
+    await restore(fresh);
+    await expect(fresh.locator('#deSlug')).toHaveValue('new-contact');
+    await savePage(fresh);
+    recheck('PUT /pages/contact');
+    expect((await pages.get('contact')).de).toMatchObject({ slug: 'new-contact', title: 'Replacement' });
+  } finally { await clean.close(); }
+});
 
 interruption('a DE-only draft stays recoverable when published URLs prevent returning to DE-only', async ({ page, context, instance }) => {
   const pages = await seedContact(instance, 'single');

@@ -447,7 +447,10 @@ window.WriteRecovery = (function () {
           if (body.updatedAt === null || options.base() !== null && body.updatedAt < options.base()) throw new Error('stale');
           retirePristine();
         }
-        if (unsafeRestore || body.updatedAt !== options.base()) compareStored(body);
+        // Restoring a draft changes the form's base, not the publication
+        // state and slug locks installed by the initial page read.
+        if (unsafeRestore || body.updatedAt !== options.base()
+          || options.installedVersion && body.updatedAt !== options.installedVersion()) compareStored(body);
         else {
           // A pre-creation draft may be back at its null base after deletion.
           // Keep the explicit choice, but never offer the old stored page.
@@ -586,6 +589,13 @@ window.WriteRecovery = (function () {
       // receipt candidate from the previous generation sequence.
       if (options.kind === 'posts') attempts = [];
     }
+    function finishReplacement() {
+      pristineSave = null;
+      attempts = [];
+      comparison = null;
+      needsProbe = false;
+      unsafeRestore = false;
+    }
     useMine.addEventListener('click', async () => {
       if (!comparisonReady() || !hasLocalCopy()) return;
       busy = true;
@@ -596,7 +606,7 @@ window.WriteRecovery = (function () {
         freshContext();
         await options.rebase(saved);
         if (!canAdopt(saved.ownerUserId)) return;
-        attempts = []; comparison = null; needsProbe = false; unsafeRestore = false;
+        finishReplacement();
         options.guard.markDirty();
         options.guard.stashNow();
         status = copy.writeRebased;
@@ -614,7 +624,8 @@ window.WriteRecovery = (function () {
         freshContext();
         await options.useStored(saved);
         if (!canAdopt(saved.ownerUserId)) return;
-        attempts = []; comparison = null; needsProbe = false; unsafeRestore = false; status = '';
+        finishReplacement();
+        status = '';
       } catch (error) {
         options.guard.markDirty();
         status = error?.code === 'draft_recovery_unavailable' ? copy.writeStorageUnavailable : copy.writeUnknown;
