@@ -16,9 +16,7 @@ import { galleryDiagnostics } from '../public/gallery-photo-line.js';
 // unpaired surrogate would be folded, mis-read as a `---` delimiter line, or rejected by a
 // reader, so such a value is written double-quoted on one physical line with those
 // characters and `"`/`\` escaped.
-// eslint-disable-next-line no-control-regex
 const NEEDS_DOUBLE_QUOTES = /[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uFEFF\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-// eslint-disable-next-line no-control-regex
 const DOUBLE_QUOTE_ESCAPES = /["\\]|[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uFEFF\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const hex = (code: number, width: number) => code.toString(16).toUpperCase().padStart(width, '0');
 
