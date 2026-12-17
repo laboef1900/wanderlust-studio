@@ -11,6 +11,7 @@ import type { ImportRunner } from './import-jobs.js';
 import type { PreparedImport, ImportDeps } from './wp-import.js';
 import type { JourneyStore, StoredJourney } from './journeys.js';
 import type { LanguageConfig, LanguageLocale, LanguageStore } from './language.js';
+import type { ImageUsageOptions } from './media-files.js';
 import type { ReconcileReport } from './media-sync.js';
 import type { MediaStore } from './media-store.js';
 import type { NavigationStore } from './navigation.js';
@@ -87,8 +88,8 @@ export interface ServerConfig {
    * The ONE process-wide build/encode mutex (issue #95), so the WordPress
    * importer's encodes never overlap `astro build`. The same instance the
    * builder and the encode queue were constructed with — a second lock would
-   * silently remove the protection. Optional only so route tests that never
-   * encode need not build one.
+   * silently remove the protection. Required for photo deletion as well;
+   * fixtures not exercising those operations may omit it.
    */
   workLock?: WorkLock;
   prepareImport?: (xml: string, deps: ImportDeps) => Promise<PreparedImport>;
@@ -131,7 +132,10 @@ export interface ServerContext {
   isWritable: () => boolean;
   readOnly: (reply: FastifyReply) => FastifyReply;
   cleanupDeletedRoutes: () => Promise<boolean>;
-  usageCorpus: () => Promise<{ posts: PostUsageRow[]; pages: PagePair[]; journeys: StoredJourney[] }>;
+  usageCorpus: () => Promise<{
+    posts: PostUsageRow[]; pages: PagePair[]; journeys: StoredJourney[];
+    options: ImageUsageOptions; usageUnavailable: boolean;
+  }>;
   validatePageImages: (pair: StoredPagePair, mode: LanguageConfig, client?: DbClient) => Promise<void>;
   foreignImagesMessage: (n: number) => string;
   foreignImagesReply: (reply: FastifyReply, foreign: string[]) => FastifyReply;

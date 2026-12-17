@@ -10,9 +10,11 @@ import { browserScript, galleryCodecBindings } from './gallery-browser-module.js
 
 const scripts = ['media-api', 'admin-ui', 'picker-selection', 'media-picker', 'gallery-library', 'gallery-fence']
   .map((name) => browserScript(name + '.js'));
-const copy = Object.fromEntries(Object.entries(ui.en)
+const chromeCopy = (locale: 'de' | 'en') => Object.fromEntries(Object.entries(ui[locale])
   .filter(([key]) => key.startsWith('editor.chrome.'))
   .map(([key, value]) => [key.slice('editor.chrome.'.length), value]));
+const copy = chromeCopy('en');
+const editorCopy = { en: copy, de: chromeCopy('de') };
 const baseUrl = 'https://images.example';
 const noExif = emptyMediaExif();
 interface PickedItem {
@@ -33,6 +35,7 @@ interface Picker { open(options: PickerOptions): void }
 type Entry = { row?: PickedItem; missing?: true; error?: unknown };
 interface Library { lookup(srcs: string[], options?: { fresh?: boolean }): Promise<Map<string, Entry>> }
 interface PageOptions {
+  locale?: 'de' | 'en';
   multiple?: boolean;
   preselect?: PickedItem[];
   compact?: boolean;
@@ -69,7 +72,7 @@ async function seededStore() {
 }
 
 function openPicker(store: MediaStore, options: PageOptions = {}) {
-  const dom = editorDocument('<body><button id="trigger">Library</button></body>');
+  const dom = editorDocument(`<html lang="${options.locale ?? 'en'}"><body><button id="trigger">Library</button></body></html>`);
   const trigger = dom.document.getElementById('trigger')!;
   trigger.focus();
   const picked: (PickedItem | PickedItem[])[] = [];
@@ -99,7 +102,7 @@ function openPicker(store: MediaStore, options: PageOptions = {}) {
   };
   const ctx: Record<string, unknown> = {
     ...galleryCodecBindings,
-    document: dom.document, EditorCopy: { en: copy }, fetch: fetcher, URL, AbortController,
+    document: dom.document, EditorCopy: editorCopy, fetch: fetcher, URL, AbortController,
     matchMedia: () => ({ matches: options.compact ?? false }),
     location: { href: '' },
     setTimeout: (run: () => void) => { timers.push({ run, cancelled: false }); return timers.length; },
@@ -202,6 +205,40 @@ function openPicker(store: MediaStore, options: PageOptions = {}) {
 // Exercise the actual browser API adapter and picker against the real store's
 // filtering/pagination, not a stub that merely echoes the requested query.
 describe('media picker folders', () => {
+  it.each(['de', 'en'] as const)('distinguishes retained and published journey snapshots in %s', async locale => {
+    const store = memoryMediaStore({ baseUrl });
+    await add(store, 'athens', 'Greece', 'Athens market');
+    const page = openPicker(store, { locale, list: async (_, result) => {
+      const data = await result.json();
+      data.items[0].usedIn = [
+        { kind: 'journey', title: 'A', working: false, published: false },
+        { kind: 'journey', title: 'B', working: false, published: true },
+      ];
+      return response(data);
+    } });
+    await page.settle();
+    expect(page.required('.media-cell__used').textContent).toMatch(locale === 'de'
+      ? /A \(aufbewahrte Fassung\).*B \(veröffentlichte Fassung\).*Ein Admin kann die Reise mit einem anderen Titelbild erneut veröffentlichen/
+      : /A \(retained snapshot\).*B \(published snapshot\).*An admin can republish the journey with a different hero photo/);
+  });
+
+  it('shows retained portraits and live usage alongside incomplete evidence without changing the pick', async () => {
+    const store = memoryMediaStore({ baseUrl });
+    await add(store, 'athens', 'Greece', 'Athens market');
+    const page = openPicker(store, { compact: true, list: async (_, result) => {
+      const data = await result.json();
+      data.items[0].usedIn = [{ kind: 'portrait', key: 'de' }, { kind: 'release' }];
+      data.items[0].usageUnavailable = true;
+      return response(data);
+    } });
+    await page.settle();
+    const cell = page.cell('Athens market');
+    expect(cell.querySelector('.media-cell__used')!.textContent).toContain('Usage incomplete · Used in: Saved About portrait (DE); Live site');
+    cell.click();
+    page.choose.click();
+    expect(page.picked).toMatchObject([{ title: 'Athens market' }]);
+  });
+
   it('opens repeated leaves by full path with Enter, retaining focus and gallery selection order', async () => {
     const store = memoryMediaStore({ baseUrl });
     await add(store, 'later', 'Iceland 2024/Reykjavik');

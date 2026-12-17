@@ -161,6 +161,8 @@ export interface PostUsageRow {
    * serve on the next rebuild) even after the working copy dropped it (#115).
    */
   source: 'working' | 'published';
+  /** The row's own route for resolving relative body images (empty for a slugless draft). */
+  slug: string;
   title: string;
   heroImage: HeroImage; bodyMarkdown: string; images: Record<string, ImageDims>;
   titleImage?: HeroImage;
@@ -857,7 +859,7 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
           const snapshot = p.publishedSnapshot[loc];
           if (p.rowStatus[loc] === 'published' && snapshot) sources.push({ source: 'published', from: snapshot });
           return sources.map(({ source, from }) => structuredClone({
-            translationKey: p.translationKey, locale: loc, source, title: from.title,
+            translationKey: p.translationKey, locale: loc, source, slug: from.slug, title: from.title,
             heroImage: from.heroImage, bodyMarkdown: from.bodyMarkdown, images: from.images,
             ...(from.titleImage ? { titleImage: from.titleImage } : {}),
           }));
@@ -1454,18 +1456,18 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
     async usageRows() {
       // The second SELECT mirrors the site loader's filter (postgres-loader.ts:
       // `status = 'published' AND published_snapshot IS NOT NULL`) so the
-      // snapshot rows are exactly what the blog serves. Working rows sort
+      // snapshot rows protect the next build, not necessarily the active release. Working rows sort
       // first per locale so the alt harvest prefers the editable copy.
-      const { rows } = await pool.query<Pick<PostRow, 'translation_key' | 'locale' | 'title' | 'hero_image' | 'title_image' | 'body_markdown' | 'images'> & { source: PostUsageRow['source'] }>(
-        `SELECT translation_key, locale, title, hero_image, title_image, body_markdown, images, 'working' AS source FROM posts
+      const { rows } = await pool.query<Pick<PostRow, 'translation_key' | 'locale' | 'slug' | 'title' | 'hero_image' | 'title_image' | 'body_markdown' | 'images'> & { source: PostUsageRow['source'] }>(
+        `SELECT translation_key, locale, slug, title, hero_image, title_image, body_markdown, images, 'working' AS source FROM posts
          UNION ALL
-         SELECT translation_key, locale, published_snapshot->>'title', published_snapshot->'hero_image',
+         SELECT translation_key, locale, published_snapshot->>'slug', published_snapshot->>'title', published_snapshot->'hero_image',
                 published_snapshot->'title_image', published_snapshot->>'body_markdown', published_snapshot->'images', 'published'
            FROM posts WHERE status = 'published' AND published_snapshot IS NOT NULL
          ORDER BY translation_key, locale, source DESC`,
       );
       return rows.map((r) => ({
-        translationKey: r.translation_key, locale: r.locale, source: r.source, title: r.title ?? '',
+        translationKey: r.translation_key, locale: r.locale, source: r.source, slug: r.slug, title: r.title ?? '',
         heroImage: r.hero_image, bodyMarkdown: r.body_markdown ?? '', images: r.images ?? {},
         ...(r.title_image ? { titleImage: r.title_image } : {}),
       }));

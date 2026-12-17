@@ -181,6 +181,10 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
     await page.reload();
     await expect(page.getByText(`Folders · ${child}`, { exact: true })).toBeVisible();
     await expect(tile).toContainText('Harbour at dawn');
+    const thumbnail = tile.locator('img');
+    await thumbnail.scrollIntoViewIfNeeded();
+    await expect(thumbnail).toBeVisible();
+    await expect.poll(() => thumbnail.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
 
     await page.goto(studio.base + '/admin/about.html');
     const choose = page.getByRole('region', { name: 'Portrait' }).getByRole('button', { name: 'Choose from library' });

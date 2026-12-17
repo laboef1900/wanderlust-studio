@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FileSystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createReleaseManifestReader, publishReleaseManifest, sweepReleaseManifests } from '../src/release-manifest.js';
+import { createReleaseManifestReader, publishReleaseManifest, removeReleaseManifest, sweepReleaseManifests } from '../src/release-manifest.js';
 import { isReleaseManifest, readReleaseManifest, RELEASE_MANIFEST_MAX_BYTES, writeReleaseManifest, type ReleaseManifestV1 } from '../../site/src/lib/publication-manifest.js';
 
 const faults = vi.hoisted(() => ({
@@ -175,6 +175,28 @@ describe('request-time release observations', () => {
 });
 
 describe('storage ownership', () => {
+  it('checks ownership again between removal of publication and media evidence', async () => {
+    await disk.writeFile(join(root, 'manifests', `${a}.json`), '{}');
+    await disk.writeFile(join(root, 'manifests', `${a}.media.json`), '{}');
+    let writable = true;
+    faults.mutation = () => { writable = false; };
+    await expect(removeReleaseManifest(root, a, { isWritable: () => writable })).rejects.toThrow();
+    expect(await disk.readdir(join(root, 'manifests'))).toEqual([`${a}.media.json`]);
+  });
+
+  it('sweeps only owned sidecar names and keeps both current and retained release evidence', async () => {
+    await install();
+    await disk.mkdir(join(root, 'releases', b));
+    await disk.rmdir(join(root, 'releases', a));
+    const keep = [`${a}.media.json`, `${b}.media.json`, '1-1-0000.media.other.json', '.1-1-0001.other.partial'];
+    for (const name of [...keep, '1-1-0000.media.json', `.${b}.media.partial`]) await disk.writeFile(join(root, 'manifests', name), '{}');
+    await sweepReleaseManifests(root, {});
+    expect((await disk.readdir(join(root, 'manifests'))).sort()).toEqual([...keep, `${a}.json`].sort());
+    // A stray release-like directory name must never select another release's media sidecar.
+    await removeReleaseManifest(root, `${a}.media`, {});
+    expect(await disk.readFile(join(root, 'manifests', `${a}.media.json`), 'utf8')).toBe('{}');
+  });
+
   it('admits no manifest mutation when ownership is already lost', async () => {
     await install();
     const source = join(root, `${b}.manifest.json`);

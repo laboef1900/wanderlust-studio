@@ -6,6 +6,7 @@ import {
   largestVariant,
   smallestVariant,
   DEV_IMAGE_ORIGIN,
+  retargetImageOrigin,
   retargetImageOrigins,
   srcset,
   sourceFormats,
@@ -194,6 +195,17 @@ describe('imageOrigin', () => {
   it('falls back on a non-string or unparsable value instead of emitting a broken hint', () => {
     expect(imageOrigin(42)).toBe(DEV_IMAGE_ORIGIN);
     expect(imageOrigin('img.simonswanderlust.com')).toBe(DEV_IMAGE_ORIGIN);
+  });
+});
+
+describe('retargetImageOrigin', () => {
+  it('changes only the origin of a registered HTTP(S) URL', () => {
+    const origin = 'https://images.example';
+    expect(retargetImageOrigin('http://old:3000/mount/trips/x-640.webp?q=1#here', origin))
+      .toBe(`${origin}/mount/trips/x-640.webp?q=1#here`);
+    for (const src of ['ftp://old/trips/x', '//old/trips/x', '/trips/x', 'bad url']) {
+      expect(retargetImageOrigin(src, origin)).toBe(src);
+    }
   });
 });
 

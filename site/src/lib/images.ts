@@ -109,6 +109,13 @@ export function variantWidths(
   return [...smaller, intrinsicWidth];
 }
 
+/** A registered HTTP(S) image keeps its entire path when moving hosts. */
+export function retargetImageOrigin(url: string, origin: string): string {
+  const u = URL.parse(url);
+  if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) return url;
+  return `${origin}${u.pathname}${u.search}${u.hash}`;
+}
+
 /**
  * Re-point a post's own image URLs at `origin`, so one database renders
  * correctly in every environment.
@@ -135,17 +142,10 @@ export function retargetImageOrigins<V>(
   content: { heroSrc: string; titleSrc?: string; images: Record<string, V>; body: string },
   origin: string,
 ): { heroSrc: string; titleSrc?: string; images: Record<string, V>; body: string } {
-  const retarget = (url: string): string => {
-    let u: URL;
-    try { u = new URL(url); } catch { return url; }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return url;
-    return `${origin}${u.pathname}${u.search}${u.hash}`;
-  };
-
   const images: Record<string, V> = {};
   const renames: [string, string][] = [];
   for (const [key, value] of Object.entries(content.images)) {
-    const next = retarget(key);
+    const next = retargetImageOrigin(key, origin);
     images[next] = value;
     if (next !== key) renames.push([key, next]);
   }
@@ -155,8 +155,8 @@ export function retargetImageOrigins<V>(
   for (const [from, to] of renames) body = body.split(from).join(to);
 
   return {
-    heroSrc: content.heroSrc === '' ? '' : retarget(content.heroSrc),
-    ...(content.titleSrc !== undefined ? { titleSrc: retarget(content.titleSrc) } : {}),
+    heroSrc: content.heroSrc === '' ? '' : retargetImageOrigin(content.heroSrc, origin),
+    ...(content.titleSrc !== undefined ? { titleSrc: retargetImageOrigin(content.titleSrc, origin) } : {}),
     images, body,
   };
 }

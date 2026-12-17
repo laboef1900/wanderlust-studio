@@ -4,6 +4,11 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Media deletion (#730, #700, #702, #703):** saved content, About portraits and the active
+  release protect hosted photos across rebuild failures and image-host changes. Legacy releases
+  need a successful rebuild to establish live usage. [Design and recovery](../superpowers/specs/2026-12-16-issue-730-media-protection.md).
+  **Rollback:** suspend photo deletion if reverting to an image without these checks; no migration.
+
 - **Reliable publishing (#729):** Journey review identifies incomplete languages and stops
   on canceled saves. Bulk actions enforce the 100-story limit before confirmation.
   Studio separates CMS changes, build results and public visibility. See the

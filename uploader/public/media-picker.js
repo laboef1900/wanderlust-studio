@@ -86,7 +86,7 @@ window.MediaPicker = (function () {
     var client = api.makeClient({ onUnauthed: o.onUnauthed || function () {
       location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
     } });
-    var copy = window.EditorCopy.en;
+    var copy = window.EditorCopy[document.documentElement?.lang === 'de' ? 'de' : 'en'];
     var state = { items: [], total: 0, q: '', folder: '', page: 1, pageSize: 40, loading: false, failed: false, closed: false,
       resolving: false, resolveFailed: 0 };
     var compact = window.matchMedia('(max-width: 640px)');
@@ -500,11 +500,8 @@ window.MediaPicker = (function () {
         var badge = api.statusLabel(item);
         if (badge) cell.appendChild(el('span', 'media-cell__badge', badge));
         cell.appendChild(el('span', 'media-cell__title', labelOf(item)));
-        if (item.usedIn && item.usedIn.length) {
-          // "Did I already use this shot?" is a picker-time question.
-          cell.appendChild(el('span', 'media-cell__used', 'used in: '
-            + item.usedIn.map(function (u) { return u.title; }).join(', ')));
-        }
+        var usage = api.usageLine(item, copy);
+        if (usage) cell.appendChild(el('span', 'media-cell__used', usage));
         var pick = function () {
           if (multiple) picked.toggle(item);
           else picked.set(item);

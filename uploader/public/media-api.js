@@ -419,6 +419,7 @@ window.MediaApi = (function () {
         }
         if (!res.ok) throw Object.assign(new Error(parsed.error || ('HTTP ' + res.status)), {
           status: res.status, code: parsed.code, current: parsed.current, unknown: res.status >= 500,
+          usedIn: parsed.usedIn, usageUnavailable: parsed.usageUnavailable,
         });
         return parsed;
       };
@@ -735,7 +736,33 @@ window.MediaApi = (function () {
     };
   }
 
+  // Page flags do not establish publication. Only a release ref means live.
+  function usageLabel(use, copy) {
+    if (use.kind === 'release') return copy.mediaLiveSite;
+    if (use.kind === 'portrait') return copy.mediaPortrait.replace('{locale}', use.key.toUpperCase());
+    if (use.kind === 'page') return copy.mediaSavedPage + ': ' + use.title;
+    var versions = [];
+    if (use.working) versions.push(copy.mediaWorking);
+    if (use.published) versions.push(copy.mediaPublished);
+    if (use.kind === 'journey' && !use.working && !use.published) versions.push(copy.mediaRetained);
+    return (use.kind === 'journey' ? copy.mediaJourney : copy.mediaStory) + ': ' + use.title
+      + (versions.length ? ' (' + versions.join(', ') + ')' : '');
+  }
+
+  function usageLine(item, copy) {
+    var parts = [];
+    if (item.usageStale) parts.push(copy.mediaStale);
+    else if (item.usageUnavailable) parts.push(copy.mediaIncomplete);
+    if (item.usedIn?.length) parts.push(copy.mediaUsedIn + ': '
+      + item.usedIn.map(function (use) { return usageLabel(use, copy); }).join('; '));
+    if (!item.usageStale && item.usedIn?.some(use => use.kind === 'journey' && !use.working))
+      parts.push(copy.mediaJourneySnapshotHelp);
+    return parts.join(' · ');
+  }
+
   return {
+    usageLabel: usageLabel,
+    usageLine: usageLine,
     UPLOAD_CONCURRENCY: UPLOAD_CONCURRENCY,
     MAX_UPLOAD_BYTES: MAX_UPLOAD_BYTES,
     uploadRefusal: uploadRefusal,
