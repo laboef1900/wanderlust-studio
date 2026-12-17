@@ -9,9 +9,40 @@ import type { PublishedTrackProjection } from './published-track.js';
 import { analyzeGallerySource } from '../../site/src/lib/gallery-source.js';
 import { galleryDiagnostics } from '../public/gallery-photo-line.js';
 
-// YAML single-quoted scalar: a literal quote is escaped by doubling it ('' ),
-// never with a backslash. Mirrors storage.ts so exported MDX re-parses cleanly.
-const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
+// One encoder for every quoted front-matter string. A value a YAML single-quoted
+// scalar carries losslessly on one line keeps the historical bytes (a literal quote is
+// doubled, never backslash-escaped; mirrors storage.ts). A line break (\n, \r, U+0085,
+// U+2028, U+2029), another C0/C1 control other than tab, DEL, U+FEFF, U+FFFE/U+FFFF or an
+// unpaired surrogate would be folded, mis-read as a `---` delimiter line, or rejected by a
+// reader, so such a value is written double-quoted on one physical line with those
+// characters and `"`/`\` escaped.
+// eslint-disable-next-line no-control-regex
+const NEEDS_DOUBLE_QUOTES = /[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uFEFF\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+// eslint-disable-next-line no-control-regex
+const DOUBLE_QUOTE_ESCAPES = /["\\]|[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uFEFF\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const hex = (code: number, width: number) => code.toString(16).toUpperCase().padStart(width, '0');
+
+function q(s: string): string {
+  if (!NEEDS_DOUBLE_QUOTES.test(s)) return `'${s.replace(/'/g, "''")}'`;
+  return `"${s.replace(DOUBLE_QUOTE_ESCAPES, (c) => {
+    if (c === '"') return '\\"';
+    if (c === '\\') return '\\\\';
+    const code = c.charCodeAt(0);
+    return code <= 0xff ? `\\x${hex(code, 2)}` : `\\u${hex(code, 4)}`;
+  })}"`;
+}
+
+// YAML implicit keys are limited to 1024 characters; a longer emitted key needs `? key`.
+const MAX_IMPLICIT_KEY = 1024;
+
+function keyFactYaml(label: string, value: string): string[] {
+  const key = q(label);
+  return key.length > MAX_IMPLICIT_KEY ? [`  ? ${key}`, `  : ${q(value)}`] : [`  ${key}: ${q(value)}`];
+}
+
+// JSON leaves U+0085, U+2028 and U+2029 raw inside strings; escape them so every line
+// break in the front matter is one this exporter wrote.
+const json = (value: unknown) => JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${hex(c.charCodeAt(0), 4)}`);
 
 function imageYaml(name: string, image: HeroImage): string[] {
   return [
@@ -75,16 +106,16 @@ export async function renderPostToMdx(pair: PostPair, locale: Locale, track?: Pu
   ];
   if (s.route) lines.push(`route: ${q(s.route)}`);
   // `via`/`profile` travel inside each stop object (#513).
-  if (s.stops?.length) lines.push(`stops: ${JSON.stringify(s.stops)}`);
-  if (track !== undefined) lines.push(`track: ${JSON.stringify(validatePublicTrack(track))}`);
-  if (stopRoute !== undefined) lines.push(`stopRoute: ${JSON.stringify(validatePublicStopRoute(stopRoute))}`);
+  if (s.stops?.length) lines.push(`stops: ${json(s.stops)}`);
+  if (track !== undefined) lines.push(`track: ${json(validatePublicTrack(track))}`);
+  if (stopRoute !== undefined) lines.push(`stopRoute: ${json(validatePublicStopRoute(stopRoute))}`);
   // Zod has it as `featured: z.boolean().optional()` (site/src/content.config.ts):
   // absent = not the cover. Writing `featured: false` would be valid but would
   // change every existing backup file, so the key is omitted when unset.
   if (s.featured) lines.push('featured: true');
   if (p.keyFacts && Object.keys(p.keyFacts).length) {
     lines.push('keyFacts:');
-    for (const [k, v] of Object.entries(p.keyFacts)) lines.push(`  ${q(k)}: ${q(v)}`);
+    for (const [k, v] of Object.entries(p.keyFacts)) lines.push(...keyFactYaml(k, v));
   }
   const body = await bodyToMdx(p);
   // Trimming an unterminated gallery's last invalid photo line would destroy

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 import { exportAll, exportPost, renderPostToMdx } from '../src/export.js';
 import { normalizeBodyImages, type PostPair } from '../src/posts.js';
 import { escapeMeta } from '../public/gallery-photo-line.js';
@@ -321,5 +322,123 @@ describe('exportPost', () => {
     }));
     await expect(exportAll([pair], dir, async () => publishedTrackOf(rows, DEFAULT_LANGUAGE))).rejects.toThrow('invalid_published_track');
     expect(await readdir(dir)).toEqual([]);
+  });
+});
+
+// The delimiter reader: first line `---`, front matter up to the next line that is exactly `---`.
+function splitFrontMatter(mdx: string): { data: Record<string, unknown>; rest: string; block: string } {
+  const lines = mdx.split('\n');
+  expect(lines[0]).toBe('---');
+  const end = lines.indexOf('---', 1);
+  expect(end).toBeGreaterThan(0);
+  const block = lines.slice(1, end).join('\n');
+  return { data: parse(block) as Record<string, unknown>, rest: lines.slice(end + 1).join('\n'), block };
+}
+
+describe('renderPostToMdx front matter is YAML-safe', () => {
+  const nasty = [
+    'line one\nline two',
+    'a\n\nb',
+    "it's \"quoted\" \\ back",
+    'literal \\n stays',
+    'before\n---\ntitle: injected',
+    'before\n...\nafter',
+    'crlf\r\nnext',
+    'nel\u0085x',
+    'ls\u2028x ps\u2029y',
+    'ctl\u0001\u007f\u009f\ufeff',
+    'lone\ud800surrogate',
+  ];
+  const bodies = ['Intro\n\n---\n\ntitle: not front matter\n\n---\nend', 'Intro'];
+
+  for (const locale of ['de', 'en'] as const) {
+    for (const value of nasty) {
+      for (const body of bodies) {
+        it(`${locale}: round-trips ${JSON.stringify(value)} with body ${JSON.stringify(body.slice(0, 12))}`, async () => {
+          const src: PostPair = {
+            ...pair,
+            de: { ...pair.de, excerpt: value, title: value, bodyMarkdown: body, keyFacts: { [value]: value } },
+            en: { ...pair.en, excerpt: value, title: value, bodyMarkdown: body, keyFacts: { [value]: value } },
+          };
+          const { data, rest } = splitFrontMatter(await renderPostToMdx(src, locale));
+          expect(data.title).toBe(value);
+          expect(data.excerpt).toBe(value);
+          expect(data.country).toBe(src[locale].country);
+          expect(data.translationKey).toBe('k1');
+          expect(data.keyFacts).toEqual({ [value]: value });
+          expect(rest).toBe(`\n${body}\n`);
+        });
+      }
+    }
+  }
+
+  it('keeps a multiline hero alt and image src lossless and the next field intact', async () => {
+    const alt = 'two\nlines\n---\nx: y';
+    const src: PostPair = { ...pair, de: { ...pair.de, heroImage: { ...pair.de.heroImage, alt }, titleImage: { src: 'https://img/t', width: 1, height: 1, alt: 'T\u2028U' } } };
+    const { data } = splitFrontMatter(await renderPostToMdx(src, 'de'));
+    expect(data.heroImage).toMatchObject({ alt, width: 768, height: 512 });
+    expect(data.titleImage).toMatchObject({ alt: 'T\u2028U' });
+    expect(data.coordinates).toEqual({ lat: 44.4, lng: 26.1 });
+  });
+
+  it('escapes a line separator in a stop name and keeps the stops line single-line', async () => {
+    const stops = [{ name: 'A\u2028B\u0085C\u2029D', lat: 1, lng: 2 }];
+    const src: PostPair = { ...pair, shared: { ...pair.shared, stops, route: 'r\nx' } };
+    const mdx = await renderPostToMdx(src, 'de');
+    const { data, block } = splitFrontMatter(mdx);
+    expect(data.stops).toEqual(stops);
+    expect(data.route).toBe('r\nx');
+    expect(block).not.toMatch(/[\u0085\u2028\u2029]/);
+    expect(block).toContain('\\u2028');
+  });
+
+  describe('key-fact labels at the 1024-character emitted-key boundary', () => {
+    const labelOf = (emitted: number) => 'a'.repeat(emitted - 2); // plain label: quotes add 2
+    for (const emitted of [1023, 1024, 1025, 1026]) {
+      it(`emitted key of ${emitted} characters parses`, async () => {
+        const label = labelOf(emitted);
+        const src: PostPair = { ...pair, de: { ...pair.de, keyFacts: { [label]: 'v', next: 'n' } } };
+        const mdx = await renderPostToMdx(src, 'de');
+        const { data } = splitFrontMatter(mdx);
+        expect(data.keyFacts).toEqual({ [label]: 'v', next: 'n' });
+        expect(mdx.includes(`\n  ? '${label}'\n  : 'v'\n`)).toBe(emitted > 1024);
+      });
+    }
+
+    it('600 apostrophes (1202 emitted characters) use explicit-key syntax', async () => {
+      const label = "'".repeat(600);
+      const src: PostPair = { ...pair, de: { ...pair.de, keyFacts: { [label]: "it's", next: 'n' } } };
+      const { data } = splitFrontMatter(await renderPostToMdx(src, 'de'));
+      expect(data.keyFacts).toEqual({ [label]: "it's", next: 'n' });
+    });
+
+    it('a long multiline label is escaped and the boundary counts the escaped text', async () => {
+      const label = `${'x'.repeat(1010)}\n${'y'.repeat(20)}`;
+      const src: PostPair = { ...pair, de: { ...pair.de, keyFacts: { [label]: 'v\nw', next: 'n' } } };
+      const mdx = await renderPostToMdx(src, 'de');
+      expect(splitFrontMatter(mdx).data.keyFacts).toEqual({ [label]: 'v\nw', next: 'n' });
+      expect(mdx).toContain('\n  ? "');
+    });
+  });
+
+  it('keeps single-line output byte-identical to the historical encoding', async () => {
+    const src: PostPair = {
+      ...pair,
+      shared: { ...pair.shared, route: "Ro's \\route\ttab" },
+      de: { ...pair.de, title: "Bukarest's \"Tor\" \\ ä\t€", keyFacts: { "Ein'wohner": "19'M" } },
+    };
+    const mdx = await renderPostToMdx(src, 'de');
+    expect(mdx).toContain("title: 'Bukarest''s \"Tor\" \\ ä\t€'\n");
+    expect(mdx).toContain("route: 'Ro''s \\route\ttab'\n");
+    expect(mdx).toContain("keyFacts:\n  'Ein''wohner': '19''M'\n---\n");
+  });
+
+  it('keeps an invalid-gallery body byte-for-byte after the closing delimiter', async () => {
+    const body = '```gallery\nhttps://img/a | not-a-size  \n';
+    const src: PostPair = { ...pair, de: { ...pair.de, excerpt: 'a\nb', bodyMarkdown: body } };
+    const mdx = await renderPostToMdx(src, 'de');
+    const { data, rest } = splitFrontMatter(mdx);
+    expect(data.excerpt).toBe('a\nb');
+    expect(rest).toBe(`\n${body}`);
   });
 });
