@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, type MockInstance } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import pg from 'pg';
 import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -177,12 +178,15 @@ maybe('PostgreSQL content identity versus current release', () => {
   });
 
   it('keeps answering other stories when another story has a row that fails the aggregate fact read', async () => {
-    const pool = createPool(url!);
+    // The malformed row would break every later aggregate read of a shared schema, so it lives in its own.
+    const owner = new pg.Pool({ connectionString: url });
+    const schema = `publication_${randomUUID().replaceAll('-', '')}`;
+    const pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
     const posts = pgPostStore(pool);
     const healthy = randomUUID();
     const malformed = randomUUID();
-    let original: { locale: string; published_snapshot: unknown } | undefined;
     try {
+      await owner.query(`CREATE SCHEMA ${schema}`);
       await ensureSchema(pool);
       for (const tk of [healthy, malformed]) {
         await posts.upsertDraft({ translationKey: tk, status: 'draft',
@@ -206,8 +210,6 @@ maybe('PostgreSQL content identity versus current release', () => {
 
       // A scalar snapshot makes the publication columns throw ('cannot delete from scalar') for that row.
       const mode = await posts.language.get();
-      original = (await pool.query<{ locale: string; published_snapshot: unknown }>(
-        'SELECT locale,published_snapshot FROM posts WHERE translation_key=$1 AND locale=$2', [malformed, mode.primary])).rows[0]!;
       await pool.query(`UPDATE posts SET published_snapshot='1'::jsonb WHERE translation_key=$1 AND locale=$2`, [malformed, mode.primary]);
       await expect(posts.publicationFacts()).rejects.toThrow('cannot delete from scalar');
 
@@ -221,12 +223,9 @@ maybe('PostgreSQL content identity versus current release', () => {
       expect(await projection.one(malformed)).toEqual({ availability: 'unavailable' });
       expect(diagnostics).toBe(1);
     } finally {
-      if (original) await pool.query('UPDATE posts SET published_snapshot=$3::jsonb WHERE translation_key=$1 AND locale=$2',
-        [malformed, original.locale, JSON.stringify(original.published_snapshot)]).catch(() => {});
-      for (const tk of [healthy, malformed]) await posts.remove(tk).catch(() => {});
-      const leftover = (await pool.query('SELECT 1 FROM posts WHERE translation_key=ANY($1::text[])', [[healthy, malformed]])).rowCount;
       await pool.end();
-      expect(leftover).toBe(0);
+      await owner.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await owner.end();
     }
   });
 });
