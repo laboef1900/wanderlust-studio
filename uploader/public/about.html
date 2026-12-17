@@ -23,7 +23,7 @@
           </div>
         </div>
         <div class="commandbar__actions">
-          <button id="saveBtn" type="button" class="commandbar__save" data-pages-copy="Save"></button>
+          <button id="saveBtn" type="button" class="commandbar__save" data-pages-copy="Save" disabled></button>
           <button id="publishBtn" type="button" class="btn-primary-publish" data-pages-copy="Publish" hidden></button>
           <button id="previewBtn" type="button" class="btn-secondary" data-pages-copy="Preview" disabled></button>
           <button id="unpublishBtn" type="button" class="btn-secondary" data-pages-copy="Unpublish" hidden></button>
@@ -33,6 +33,7 @@
           <p id="pageState" class="muted" role="status"></p>
           <p id="actionStatus" class="muted" role="status"></p>
           <p id="actionError" class="err" role="alert" hidden></p>
+          <button id="reviewDraftBtn" type="button" class="btn-secondary" data-pages-copy="ReviewDraft" hidden></button>
         </div>
       </div>
       <p id="legalNote" class="muted" data-pages-copy="LegalNote" hidden></p>
@@ -42,15 +43,15 @@
 
       <section id="tab-de" class="card locale-tab" role="tabpanel" aria-labelledby="tabbtn-de">
         <label for="deTitle">Heading (DE)</label>
-        <input id="deTitle" type="text" />
-        <div id="deSlugFields" hidden><label id="deSlugLabel" for="deSlug"></label>
+        <input id="deTitle" type="text" data-page-content inert />
+        <div id="deSlugFields" data-page-content inert hidden><label id="deSlugLabel" for="deSlug"></label>
           <input id="deSlug" type="text" pattern="[a-z0-9][a-z0-9-]*" aria-describedby="deSlugHelp">
           <p id="deSlugHelp" class="muted" data-pages-copy="SlugHelp"></p></div>
         <!-- The story editor's manuscript: one toolbar, a Photo tray, and the
              Visual and Markdown views of the same body. The bar pins under the
              command bar; inserts go in at the cursor. A roving toolbar: one Tab
              stop, arrow keys inside. -->
-        <div class="page-manuscript">
+        <div class="page-manuscript" data-page-content inert>
           <h2 class="section-label" id="deBodyLabel">Body (DE)</h2>
           <div class="manuscript-tools" data-locale="de">
             <div class="manuscript-bar" id="deManuscriptBar" role="toolbar" aria-label="Body tools (DE)">
@@ -141,11 +142,11 @@
 
       <section id="tab-en" class="card locale-tab" role="tabpanel" aria-labelledby="tabbtn-en" hidden>
         <label for="enTitle">Heading (EN)</label>
-        <input id="enTitle" type="text" />
-        <div id="enSlugFields" hidden><label id="enSlugLabel" for="enSlug"></label>
+        <input id="enTitle" type="text" data-page-content inert />
+        <div id="enSlugFields" data-page-content inert hidden><label id="enSlugLabel" for="enSlug"></label>
           <input id="enSlug" type="text" pattern="[a-z0-9][a-z0-9-]*" aria-describedby="enSlugHelp">
           <p id="enSlugHelp" class="muted" data-pages-copy="SlugHelp"></p></div>
-        <div class="page-manuscript">
+        <div class="page-manuscript" data-page-content inert>
           <h2 class="section-label" id="enBodyLabel">Body (EN)</h2>
           <div class="manuscript-tools" data-locale="en">
             <div class="manuscript-bar" id="enManuscriptBar" role="toolbar" aria-label="Body tools (EN)">
@@ -260,6 +261,7 @@
     <script src="/admin/media-picker.js"></script>
     <script src="/admin/upload-recovery.js"></script>
     <script src="/admin/image-markdown.js"></script>
+    <script src="/admin/body-photo.js"></script>
     <!-- PostsFilter.thumbUrl(): the Visual view's gallery previews use the same
          never-upscale variant rule the posts list does. -->
     <script src="/admin/posts-filter.js"></script>
@@ -281,17 +283,22 @@
       Auth.setPageTitle($('pageHeading').textContent);
       for (const locale of ['de', 'en']) $(locale + 'SlugLabel').textContent = PagesUI.text('Slug', { code: locale.toUpperCase() });
       let storedPage = null;
+      let pageDeleted = false;
       let pageDefaults = null;
-      const deImages = {}, enImages = {};
+      const deImages = Object.create(null), enImages = Object.create(null);
       // updatedAt of the page as loaded/last saved in THIS tab. Echoed back on
       // every save so the server can 409 when another tab saved meanwhile (#141).
-      let loadedUpdatedAt = null;
+      let loadedUpdatedAt;
       let language = null;
       const prepareLocale = new URLSearchParams(location.search).get('prepareLocale');
       let editableLocales = [];
       let writeRecovery = null;
       let loadBlocked = true;
       let confirmingSave = false;
+      let setupComplete = false;
+      let pageRead = null;
+      let lifecycleEpoch = 0;
+      let pendingDraft = null;
 
       // ---- the manuscript: EasyMDE holds the one Markdown body; the bridge adds the Visual view ----
       // EasyMDE's built-in autosave stays disabled — DraftGuard below stashes the
@@ -317,12 +324,28 @@
       const guard = DraftGuard.createDraftGuard({
         // A save sends only this mode's locales; it must never clean another mode's copy.
         resource: 'page:' + KEY + (prepareLocale ? ':prepare:' + prepareLocale : ''),
-        recovery: () => writeRecovery?.exportState(),
+        recovery: () => {
+          const state = writeRecovery.exportState();
+          if (!prepareLocale && editableLocales.length) state.editableLocales = editableLocales;
+          return state;
+        },
+        onChange: () => writeRecovery?.refreshComparison(),
         collect: () => ({ de: localeObj('de'), en: localeObj('en') }),
       });
       writeRecovery = WriteRecovery.create({
         kind: 'pages', guard, copy: editorCopy, anchor: $('actionError'),
         resourceId: () => KEY, base: () => loadedUpdatedAt,
+        languageUpdatedAt: () => language.updatedAt, editableLocales: () => editableLocales,
+        installedVersion: () => storedPage?.updatedAt,
+        validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
+        onPageAbsent: clearRevisions,
+        setSlugLocks,
+        onAvailabilityChange() {
+          if (!pendingDraft) return;
+          const button = $('reviewDraftBtn');
+          if (pendingDraft.epoch !== writeRecovery.ownerEpoch()) button.hidden = true;
+          button.disabled = !writeRecovery.pageDecisionReady();
+        },
         collect: () => ({ de: localeObj('de'), en: localeObj('en') }),
         // A conflict is compared field by field, in words; only the fields that differ are shown.
         describe: (version) => editableLocales.flatMap((locale) => {
@@ -334,7 +357,12 @@
           ];
         }),
         restoreBase: (value) => { loadedUpdatedAt = value; },
-        error: (body, status) => { showErr(body?.error || (editorCopy.writeRefused + ' ' + status)); setStatus(''); },
+        error: (body, status) => {
+          if (status === 409 && body?.code === 'page_scope_changed') {
+            showErr(editorCopy.pagesScopeChanged);
+          } else showErr(body?.error || (editorCopy.writeRefused + ' ' + status));
+          setStatus('');
+        },
         adopt: async (saved, attempt, acknowledgement) => {
           acceptSaved(saved);
           // Gallery diagnostics ride only on this tab's own acknowledgement, never a probe.
@@ -369,8 +397,13 @@
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
       const shortcutLabel = (key) => (isMac ? '⌘' : 'Ctrl+') + key;
       const compactEditor = window.matchMedia('(max-width: 52rem)');
+      function pausePage() { writeRecovery.observeOwner(null); }
+      function onUnauthed() {
+        pausePage();
+        guard.redirectToLogin();
+      }
       const galleryLibrary = GalleryLibrary.create({
-        client: MediaApi.makeClient({ onUnauthed: () => guard.redirectToLogin() }),
+        client: MediaApi.makeClient({ onUnauthed }),
         imageOrigin: EditorGalleryImageOrigin,
       });
       const bodyEditors = {};
@@ -386,7 +419,7 @@
       }
       const linkDialog = InternalLinkDialog.create({
         copy: editorCopy,
-        onUnauthed: () => guard.redirectToLogin(),
+        onUnauthed,
       });
       function wireManuscriptBar(locale) {
         const bar = $(locale + 'ManuscriptBar');
@@ -467,51 +500,61 @@
         activate: (locale) => { tabsApi.select(locale); mdeFor(locale).codemirror.refresh(); },
         // A diagnostic names a source line, so it is shown in the Markdown view.
         reveal: (locale) => bodyEditors[locale].setMode('markdown'),
-        onUnauthed: () => guard.redirectToLogin(),
+        onUnauthed,
       });
 
-      const mainEl = document.querySelector('main');
-      mainEl.addEventListener('input', (event) => {
-        guard.markDirty();
-        if (event.target.hasAttribute('aria-invalid')) AdminField.valid(event.target);
-        syncTabStates();
-      });
-      mainEl.addEventListener('change', () => guard.markDirty());
+      const pageContent = document.querySelectorAll('[data-page-content]');
+      // Opening a native dialog blurs the active field. Its change event
+      // commits the last input, not a second edit after the question opened.
+      const textInputs = new WeakMap();
+      for (const control of pageContent) {
+        control.addEventListener('input', (event) => {
+          if (event.target.type === 'text') textInputs.set(event.target, event.target.value);
+          guard.markDirty();
+          if (event.target.hasAttribute('aria-invalid')) AdminField.valid(event.target);
+          syncTabStates();
+        });
+        control.addEventListener('change', ({ target }) => {
+          if (target.type === 'text') {
+            const previous = textInputs.get(target);
+            textInputs.delete(target);
+            if (previous === target.value) return;
+          }
+          guard.markDirty();
+        });
+      }
       for (const mde of [deMDE, enMDE]) mde.codemirror.on('change', () => { guard.markDirty(); syncTabStates(); });
 
       function showErr(msg) { const el = $('actionError'); el.textContent = msg; el.hidden = !msg; }
+      // Revision and deletion reads clear this alert at dispatch. A warning
+      // visible after a wait belongs to a newer action, such as a refused Save.
+      function readError(message) {
+        if ($('actionError').hidden) showErr(message);
+      }
       function setStatus(msg) { $('actionStatus').textContent = msg; }
 
       async function uploadBodyImg(locale) {
-        const fileInput = $(locale + 'BodyImgFile'), altInput = $(locale + 'BodyImgAlt'), statusEl = $(locale + 'BodyImgStatus');
-        const file = fileInput.files[0];
-        if (!file) { statusEl.textContent = 'Pick a file first.'; return; }
-        const imgSlug = file.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase();
-        statusEl.textContent = 'Uploading…';
-        const ownerId = writeRecovery.ownerId();
-        const alt = altInput.value;
+        const statusEl = $(locale + 'BodyImgStatus');
+        const editor = bodyEditors[locale];
+        const cm = mdeFor(locale).codemirror;
         try {
-          const body = await UploadRecovery.run({
-            file, fields: { key: 'pages/' + KEY + '/' + imgSlug, alt }, ownerId, recovery: writeRecovery,
-            status: statusEl, button: $(locale + 'BodyImgUpload'), copy: editorCopy,
-            onUnauthed: () => guard.redirectToLogin(),
+          const returnToWriting = await BodyPhoto.upload({
+            cm, fileInput: $(locale + 'BodyImgFile'), altInput: $(locale + 'BodyImgAlt'),
+            button: $(locale + 'BodyImgUpload'), status: statusEl, prefix: 'pages/' + KEY + '/',
+            recovery: writeRecovery, copy: editorCopy, onUnauthed, focus: editor.focus,
+            insert(body, alt) {
+              (locale === 'de' ? deImages : enImages)[body.src] = {
+                width: body.width, height: body.height,
+                ...(body.format === 'jpeg' ? { format: body.format } : {}),
+              };
+              cm.replaceSelection(ImageMarkdown.image(alt, body.src));
+              statusEl.textContent = 'Inserted: ' + body.src;
+              return true;
+            },
           });
-          if (!body || !writeRecovery.canAdopt(ownerId)) return;
-          (locale === 'de' ? deImages : enImages)[body.src] = {
-            width: body.width,
-            height: body.height,
-            ...(body.format === 'jpeg' ? { format: body.format } : {}),
-          };
-          // The caret is mirrored between the two views, so this goes in where the
-          // author is writing in either one; the CodeMirror change marks the guard dirty.
-          mdeFor(locale).codemirror.replaceSelection(ImageMarkdown.image(alt, body.src));
-          statusEl.textContent = 'Inserted: ' + body.src;
-          // Clear only what this upload consumed; a newer pick or alt stays.
-          if (fileInput.files[0] === file) fileInput.value = '';
-          if (altInput.value === alt) altInput.value = '';
-          // The tray has done its job: back to writing, right after the photo.
+          if (!returnToWriting) return;
           closePhotoPanel(locale);
-          bodyEditors[locale].focus();
+          editor.focus();
         } catch (e) {
           const detail = String(e?.message || e);
           statusEl.textContent = 'Could not upload the photo: ' + detail + (detail.endsWith('.') ? '' : '.');
@@ -540,6 +583,8 @@
       $('saveBtn').addEventListener('click', async () => {
         if (!language || loadBlocked || confirmingSave || $('saveBtn').disabled) return;
         if (!requireHeading()) return;
+        const current = pageDecision({ saving: true });
+        if (!current()) { showErr(PagesUI.text('Changed')); return; }
         confirmingSave = true;
         let ok = true;
         try {
@@ -550,13 +595,14 @@
           });
         } finally { confirmingSave = false; }
         if (!ok) return;
+        if (!current()) { showErr(PagesUI.text('Changed')); return; }
         showErr(''); setStatus(PagesUI.text('Busy'));
         const snap = guard.snapshot();
-        const payload = { updatedAt: loadedUpdatedAt,
+        const payload = { updatedAt: loadedUpdatedAt, languageUpdatedAt: language.updatedAt,
           ...Object.fromEntries(editableLocales.map((locale) => [locale, localeObj(locale)])),
           ...(prepareLocale ? { prepareLocale } : {}) };
         const btn = $('saveBtn');
-        const restoreFocus = AdminFocus.hold(btn);
+        const restoreFocus = AdminFocus.holdAction(btn);
         btn.disabled = true;
         let adopted = false;
         try {
@@ -569,7 +615,20 @@
         }
       });
 
+      // A refused Publish ends only its own temporary lock. It cannot verify
+      // an earlier interrupted read of the installed draft.
+      let pendingSlugCheck = false;
+      function setSlugLocks(pending) {
+        pendingSlugCheck = pending;
+        applySlugLocks(false);
+      }
+      function applySlugLocks(publishing) {
+        for (const locale of editableLocales) {
+          $(locale + 'Slug').readOnly = publishing || pendingSlugCheck || !!storedPage[locale].publishedAt;
+        }
+      }
       function acceptSaved(pair) {
+        pendingSlugCheck = false;
         storedPage = pair; loadedUpdatedAt = pair.updatedAt || null;
         const live = pair.status === 'published';
         $('pageState').textContent = PagesUI.text(live ? 'Published' : 'Draft');
@@ -582,10 +641,34 @@
         $('previewBtn').disabled = !pair.updatedAt;
         for (const locale of ['de', 'en']) {
           $(locale + 'SlugFields').hidden = KEY === 'about';
-          $(locale + 'Slug').readOnly = !!pair[locale].publishedAt;
+          const slug = $(locale + 'Slug');
+          slug.readOnly = !!pair[locale].publishedAt;
+          if (slug.readOnly) slug.value = pair[locale].slug;
         }
       }
       function hasUnsaved() { return !storedPage || guard.isDirty(); }
+      function currentRead() {
+        return pageRead?.epoch === writeRecovery.ownerEpoch() ? pageRead : null;
+      }
+      // A receipt, rebase or stored-form replacement can change the page even
+      // if the guard generation happens to match the one at dialog opening.
+      function pageContext(read = null) {
+        const page = storedPage, base = loadedUpdatedAt, owner = writeRecovery.ownerId(), epoch = writeRecovery.ownerEpoch();
+        const lifecycle = lifecycleEpoch;
+        return () => currentRead() === read && lifecycle === lifecycleEpoch && storedPage === page && loadedUpdatedAt === base
+          && writeRecovery.ownerEpoch() === epoch && writeRecovery.canAdopt(owner);
+      }
+      function pageDecision({ saving = false } = {}) {
+        const context = pageContext(), generation = guard.snapshot();
+        return () => !loadBlocked && context() && guard.snapshot() === generation && writeRecovery.pageDecisionReady(saving);
+      }
+      function beginLifecycle() {
+        // A confirmed dispatch owns even a refusal. Earlier revision reads
+        // may still report an expired session, but not replace its result.
+        lifecycleEpoch++;
+        restoringRevision = null;
+        return pageContext();
+      }
       $('previewBtn').addEventListener('click', () => {
         if (hasUnsaved()) { showErr(PagesUI.text('SaveFirst')); return; }
         const locale = document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab;
@@ -593,49 +676,111 @@
       });
       for (const action of ['publish', 'unpublish']) $(action + 'Btn').addEventListener('click', async () => {
         if (hasUnsaved()) { showErr(PagesUI.text('SaveFirst')); return; }
+        const current = pageDecision();
+        if (!current()) { showErr(PagesUI.text('Changed')); return; }
         const name = action === 'publish' ? 'Publish' : 'Unpublish';
         if (!await AdminConfirm.ask({ title: PagesUI.text(name), body: PagesUI.text(name + 'Scope', { paths: PagesUI.paths(storedPage, language).join(' · ') }),
           confirmLabel: PagesUI.text(name), danger: action === 'unpublish', tone: 'publish' })) return;
-        const button = $(action + 'Btn');
-        const restoreFocus = AdminFocus.hold(button);
-        button.disabled = true; showErr('');
-        try {
-          const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ updatedAt: loadedUpdatedAt }) });
-          acceptSaved(result.saved);
-          BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
-        } catch (error) { showErr(error.message); }
-        finally {
-          button.disabled = false;
-          // The action just taken hides its own button; Save is the next thing to do.
-          restoreFocus($('saveBtn'));
-        }
+        if (!current()) { showErr(PagesUI.text('Changed')); return; }
+        await writeRecovery.runPageAction(async () => {
+          const context = beginLifecycle();
+          const button = $(action + 'Btn');
+          const restoreFocus = AdminFocus.hold(button);
+          button.disabled = true; showErr('');
+          if (action === 'publish') applySlugLocks(true);
+          try {
+            const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ updatedAt: loadedUpdatedAt }) }, pausePage);
+            if (!context()) return;
+            if (!WriteRecovery.pageVersion(result.saved.updatedAt)) throw new Error(PagesUI.text('Failed'));
+            acceptSaved(result.saved);
+            if (guard.isDirty()) guard.stashNow();
+            BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
+          } catch (error) { if (context()) showErr(error.message); }
+          finally {
+            applySlugLocks(false);
+            button.disabled = false;
+            // The action just taken hides its own button; Save is the next thing to do.
+            restoreFocus($('saveBtn'));
+          }
+        });
       });
       $('deleteBtn').addEventListener('click', async () => {
         if (hasUnsaved()) { showErr(PagesUI.text('SaveFirst')); return; }
+        const current = pageDecision();
+        if (!current()) { showErr(PagesUI.text('Changed')); return; }
+        let confirmingDelete = false;
+        const restoreFocus = AdminFocus.holdAction($('deleteBtn'), () => confirmingDelete ? $('adminConfirm') : null);
+        async function ask(question) {
+          confirmingDelete = true;
+          try { return await AdminConfirm.ask(question); }
+          finally { confirmingDelete = false; }
+        }
         $('deleteBtn').disabled = true; showErr('');
-        let cancelled = false;
+        let dispatched = false;
         try {
-          const result = await PagesUI.remove(KEY);
-          if (result) {
-            // The page is gone: nothing left here is worth a stash or an unload prompt.
-            // Its outcome is shown by the Pages list this editor returns to.
-            guard.markClean(); loadBlocked = true;
+          const dispatch = send => writeRecovery.runPageAction(async () => {
+            const context = beginLifecycle(), generation = guard.snapshot();
+            dispatched = true;
+            const result = await send();
+            loadBlocked = true;
+            pageDeleted = true;
+            pendingDraft = null;
+            $('reviewDraftBtn').hidden = true;
+            clearRevisions();
+            if (!context() || guard.snapshot() !== generation) {
+              for (const id of ['saveBtn', 'publishBtn', 'unpublishBtn', 'previewBtn']) $(id).disabled = true;
+              BuildReporting.renderOutcome($('actionStatus'), 'delete', result, { title: PagesUI.kind(KEY) });
+              showErr(PagesUI.text('DeletedWithEdits'));
+              return;
+            }
             AdminFlash.set(BuildReporting.describeOutcome('delete', result, { title: PagesUI.kind(KEY) }));
             location.href = $('pagesBack').getAttribute('href');
-          } else cancelled = true;
+          });
+          await PagesUI.remove(KEY, current, pausePage, { ask, dispatch });
         } catch (error) {
-          showErr(error.message);
+          if (error.status === 401) return;
+          if (dispatched) showErr(error.message);
+          else readError(error.message);
         } finally {
-          $('deleteBtn').disabled = false;
-          if (cancelled) $('deleteBtn').focus();
+          $('deleteBtn').disabled = loadBlocked;
+          restoreFocus();
         }
       });
 
       // ---- revisions (#141): same shape as the post editor's card ----
+      // A validated recovery read in a later owner epoch can retry an
+      // interrupted list. Empty lists are complete; receipts start their own read.
+      let revisionRead = null;
+      let restoringRevision = null;
+      function clearRevisions() {
+        // External deletion invalidates history, not the local form. A later
+        // read may find a new page under the same key, even in this epoch.
+        revisionRead = null;
+        restoringRevision = null;
+        $('revisionsCard').hidden = true;
+        $('revisionsList').replaceChildren();
+        $('revisionsEmpty').hidden = true;
+      }
+      function resumeRevisions(current) {
+        // The validated read can confirm deletion even while the old page
+        // remains installed for review. An unsafe base alone blocks only writes.
+        if (current.updatedAt === null) { clearRevisions(); return; }
+        if (!storedPage || pageDeleted || currentRead()) return;
+        if (revisionRead?.complete || revisionRead?.epoch === writeRecovery.ownerEpoch()) return;
+        loadRevisions().catch(() => {});
+      }
       async function loadRevisions() {
+        const read = { epoch: writeRecovery.ownerEpoch(), complete: false };
+        revisionRead = read;
+        const current = () => !pageDeleted && revisionRead === read && read.epoch === writeRecovery.ownerEpoch();
         const res = await fetch('/pages/' + KEY + '/revisions');
-        if (!res.ok) return; // non-fatal: the card just stays as-is
+        // Listing revisions is optional, but losing the owner invalidates
+        // even a local-copy question that is already on screen.
+        if (res.status === 401) { pausePage(); return; }
+        if (!res.ok || !current()) return;
         const revs = await res.json();
+        if (!current() || !Array.isArray(revs)) return;
         $('revisionsCard').hidden = false;
         $('revisionsEmpty').hidden = revs.length > 0;
         const ul = $('revisionsList');
@@ -645,82 +790,324 @@
           li.className = 'revision-row';
           const label = document.createElement('span');
           const when = AdminFormat.dateTime(rev.savedAt);
-          label.textContent = when + ' — ' + (rev.title || '(untitled)');
+          label.textContent = when + ' — ' + (rev.title || editorCopy.revisionUntitled);
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'btn-secondary';
           btn.textContent = 'Restore into editor';
           btn.setAttribute('aria-label', 'Restore the revision from ' + when + ' into the editor');
-          btn.addEventListener('click', () => { restoreRevision(rev.id); });
+          btn.addEventListener('click', () => { restoreRevision(rev.id, btn); });
           li.appendChild(label);
           li.appendChild(btn);
           ul.appendChild(li);
         });
+        read.complete = true;
+      }
+
+      function validStoredPage(page) {
+        return page?.key === KEY && (page.status === 'draft' || page.status === 'published')
+          && (page.updatedAt !== null || page.lastSaveId == null)
+          && validPageRow(page.de, 'de') && validPageRow(page.en, 'en');
+      }
+
+      function validPageRow(row, locale) {
+        if (row?.locale !== locale || typeof row.title !== 'string' || typeof row.bodyMarkdown !== 'string'
+          || (row.slug !== undefined && typeof row.slug !== 'string')
+          || !row.images || typeof row.images !== 'object' || Array.isArray(row.images)) return false;
+        return Object.values(row.images).every(image =>
+          Number.isInteger(image?.width) && image.width > 0 && Number.isInteger(image.height) && image.height > 0
+          && (image.format === undefined || image.format === 'jpeg')
+          && (image.alt == null || typeof image.alt === 'string') && (image.caption == null || typeof image.caption === 'string'));
       }
 
       // Fills the form from a snapshot; persisting still goes through the
       // normal Save (validation applies, and the overwritten state gets its
       // own revision) — there is no direct server-side restore.
-      async function restoreRevision(id) {
+      async function restoreRevision(id, button) {
+        // Continue can keep the same button, and Save can replace it. Only a
+        // request for the current page context still owns the restore slot.
+        if (loadBlocked || !button.isConnected || restoringRevision?.()) return;
+        const context = pageContext();
+        if (!context() || !writeRecovery.pageDecisionReady()) { showErr(PagesUI.text('Changed')); return; }
+        restoringRevision = context;
         showErr('');
-        const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id));
-        if (res.status === 401) { guard.redirectToLogin(); return; }
-        if (!res.ok) { showErr('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
-        const rev = await res.json();
-        for (const locale of editableLocales) fill(locale, rev.snapshot[locale]);
-        enMDE.codemirror.refresh();
-        guard.markDirty();
-        setStatus('Restored the revision from ' + AdminFormat.dateTime(rev.savedAt)
-          + ' into the editor — review it, then ' + $('saveBtn').textContent + ' to keep it.');
-      }
-
-      async function loadPage() {
-        const res = await fetch('/pages/' + KEY);
-        if (res.status === 401) { guard.redirectToLogin(); return; }
-        if (!res.ok) { setStatus('Could not load the page (HTTP ' + res.status + '). Reload to try again.'); return; }
-        const p = await res.json();
-        if (!writeRecovery.canAdopt(p.ownerUserId)) {
-          writeRecovery.observeOwner(p.ownerUserId);
-          throw new Error(editorCopy.writeOwnerChanged);
+        try {
+          const rev = await WriteRecovery.withReadDeadline(async signal => {
+            const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id), { cache: 'no-store', signal });
+            if (res.status === 401) { onUnauthed(); return; }
+            if (restoringRevision !== context) return;
+            if (!context()) { readError(PagesUI.text('Changed')); return; }
+            if (!res.ok) { readError('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
+            return res.json();
+          });
+          if (rev === undefined || restoringRevision !== context || !context()) return;
+          if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
+            || !editableLocales.every(locale => validPageRow(rev.snapshot?.[locale], locale))) {
+            readError(PagesUI.text('Failed')); return;
+          }
+          // Typing during the read is allowed. Ask about the form as it is now,
+          // never about the one that happened to start the read.
+          const current = pageDecision();
+          if (!current()) { readError(PagesUI.text('Changed')); return; }
+          const time = AdminFormat.dateTime(rev.savedAt);
+          if (guard.isDirty()) {
+            const scope = PagesUI.text('RevisionScope', { title: rev.title || editorCopy.revisionUntitled,
+              time, locales: editableLocales.map(locale => locale.toUpperCase()).join(', ') });
+            const preparation = prepareLocale ? '\n\n' + PagesUI.text('RevisionPreparation', { language: SiteLanguage.names[prepareLocale] }) : '';
+            if (!await AdminConfirm.ask({ title: editorCopy.revisionRestoreTitle, body: scope + preparation,
+              confirmLabel: editorCopy.revisionRestoreConfirm, danger: true })) return;
+            if (restoringRevision !== context) return;
+            if (!current()) { readError(PagesUI.text('Changed')); return; }
+          }
+          for (const locale of editableLocales) {
+            fillCopy(locale, rev.snapshot[locale]);
+            mdeFor(locale).codemirror.refresh();
+          }
+          guard.markDirty();
+          setStatus('Restored the revision from ' + time
+            + ' into the editor — review it, then ' + $('saveBtn').textContent + ' to keep it.');
+        } catch (_) {
+          if (restoringRevision === context && context()) readError(PagesUI.text('RevisionRetry'));
+        } finally {
+          if (restoringRevision === context) restoringRevision = null;
         }
-        fill('de', p.de); fill('en', p.en);
-        loadedUpdatedAt = p.updatedAt || null;
-        loadBlocked = false;
-        acceptSaved(p);
-        enMDE.codemirror.refresh();
-        loadRevisions().catch(() => {});
       }
 
-      function fill(loc, data) {
+      function sameLocales(candidate, expected) {
+        return Array.isArray(candidate) && candidate.length === expected.length
+          && expected.every(locale => candidate.includes(locale));
+      }
+
+      function eligibleDraft({ payload, recovery }) {
+        const scope = recovery?.editableLocales;
+        const expanding = editableLocales.length === 2 && Array.isArray(scope)
+          && scope.length === 1 && editableLocales.includes(scope[0]);
+        if (scope !== undefined && !expanding && !sameLocales(scope, editableLocales)) return false;
+        // Preparation already has a separate, locale-specific resource key.
+        if (prepareLocale) return true;
+        if (scope === undefined && editableLocales.length === 1) {
+          // Legacy records contain both rows even for a one-language form.
+          // A hidden difference might be the author's only unsaved edit.
+          const hidden = editableLocales[0] === 'de' ? 'en' : 'de';
+          // Form values may contain suggested slugs or trimmed titles. Compare
+          // only persisted manuscript fields, excluding publication metadata.
+          const { locale, title, slug, bodyMarkdown, images } = storedPage[hidden];
+          if (!WriteRecovery.sameJSON(payload[hidden], { locale, title, slug, bodyMarkdown, images })) return false;
+        }
+        // A wider stash can contain both the original single-language
+        // attempts and later bilingual saves. Never infer a scope for legacy
+        // evidence or widen a PUT that might still pass the language lock.
+        const attempts = recovery?.attempts;
+        if (attempts !== undefined && !Array.isArray(attempts)) return false;
+        let narrow = expanding ? scope[0] : null;
+        for (const attempt of attempts ?? []) {
+          const sent = attempt?.sentPayload;
+          if (!sent || Object.hasOwn(sent, 'prepareLocale')) return false;
+          const submitted = ['de', 'en'].filter(locale => Object.hasOwn(sent, locale));
+          if (!expanding && sameLocales(submitted, editableLocales)) continue;
+          if (!scope || editableLocales.length !== 2 || submitted.length !== 1) return false;
+          const [locale] = submitted;
+          if (narrow && narrow !== locale || !validPageRow(sent[locale], locale)
+            || !Object.keys(sent).every(key => key === locale || key === 'updatedAt' || key === 'languageUpdatedAt')
+            || sent.updatedAt !== attempt.baseUpdatedAt || !WriteRecovery.pageVersion(sent.languageUpdatedAt)
+            || sent.languageUpdatedAt >= language.updatedAt) return false;
+          narrow = locale;
+        }
+        return !narrow || writeRecovery.validEvidence(recovery) && scope.every(locale => validPageRow(payload[locale], locale));
+      }
+
+      // Only the page GET is restarted. Identity controls and their unsaved
+      // values are independent, and the old GET cannot win after an A→B→A.
+      function resumeInitial(report) {
+        // Claim Check again even if typing has since made the form dirty:
+        // a probe must not race the current owner's replacement read.
+        if (pageDeleted || currentRead()) return true;
+        if (storedPage && (!pendingDraft || pendingDraft.page !== storedPage
+          || pendingDraft.generation !== guard.snapshot() || guard.isDirty())) return false;
+        const epoch = writeRecovery.ownerEpoch();
+        if (setupComplete && pendingDraft?.epoch !== epoch && writeRecovery.canAdopt(writeRecovery.ownerId())) {
+          if (storedPage) setSlugLocks(true);
+          pageRead = { epoch, report };
+          report?.('');
+          void loadPage(pageRead);
+        }
+        return true;
+      }
+
+      async function loadPage(read) {
+        const context = pageContext(read);
+        let current;
+        try {
+          const p = await WriteRecovery.withReadDeadline(async signal => {
+            const res = await fetch('/pages/' + KEY, { cache: 'no-store', signal });
+            if (res.status === 401) { pausePage(); return; }
+            if (!context()) return;
+            if (!res.ok) throw new Error('Could not load the page (HTTP ' + res.status + '). Reload to try again.');
+            return res.json();
+          });
+          if (!context()) return;
+          if (!writeRecovery.canAdopt(p.ownerUserId)) {
+            writeRecovery.observeOwner(p.ownerUserId);
+            return;
+          }
+          if (!validStoredPage(p) || p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) {
+            throw new Error(PagesUI.text('Failed'));
+          }
+          // A restart can verify URL locks without rebasing intervening edits.
+          if (guard.isDirty()) {
+            if (p.updatedAt === storedPage?.updatedAt && p.updatedAt === loadedUpdatedAt) setSlugLocks(false);
+            showErr('');
+            (read.report ?? setStatus)(PagesUI.text('Changed'));
+            current = p;
+            return;
+          }
+          pendingDraft = null;
+          showErr(''); setStatus('');
+          acceptSaved(p);
+          fill('de', p.de); fill('en', p.en);
+          enMDE.codemirror.refresh();
+          guard.markClean(guard.snapshot(), true);
+          loadBlocked = false;
+          $('saveBtn').disabled = false;
+          for (const control of pageContent) control.removeAttribute('inert');
+          current = p;
+        } catch (error) {
+          if (context()) {
+            if (read.report) {
+              showErr('');
+              read.report(editorCopy.pagesReadRetry);
+            } else setStatus(error?.name !== 'AbortError' && error?.message || PagesUI.text('Failed'));
+          }
+          return;
+        } finally {
+          // Release before opening a draft decision, never on behalf of a
+          // newer Continue that superseded this read.
+          if (pageRead === read) {
+            pageRead = null;
+            // Typing can prevent installation. Only this read, never the old
+            // form still on screen, proves the page has a revision history.
+            if (current && read.epoch === writeRecovery.ownerEpoch()) resumeRevisions(current);
+          }
+        }
+        const stash = guard.tryRestore(item => !eligibleDraft(item));
+        if (!stash || guard.wasDismissed(stash)) return;
+        pendingDraft = { stash, page: storedPage, generation: guard.snapshot(), epoch: writeRecovery.ownerEpoch(), current: pageDecision() };
+        await reviewDraft();
+      }
+
+      $('reviewDraftBtn').addEventListener('click', reviewDraft);
+      async function reviewDraft() {
+        const offer = pendingDraft;
+        if (!offer || !writeRecovery.pageDecisionReady()) return;
+        const { stash, generation, current } = offer;
+        const button = $('reviewDraftBtn');
+        // On explicit retry, check the exact candidate before showing a
+        // question about it. decideRestore checks the bytes again on close.
+        if (!current() || guard.isDirty() || (!button.hidden && guard.tryRestore(item => item.key !== stash.key)?.raw !== stash.raw)) {
+          button.hidden = true;
+          showErr(PagesUI.text('Changed'));
+          return;
+        }
+        if (AdminConfirm.busy()) {
+          button.hidden = false;
+          return;
+        }
+        const locales = stash.recovery?.editableLocales ?? editableLocales;
+        const expanding = locales.length < editableLocales.length;
+        const retainEvidence = expanding && stash.recovery.attempts.length > 0;
+        const time = AdminFormat.dateTime(stash.savedAt);
+        const body = expanding
+          ? PagesUI.text('RestoreLocale', { locale: locales[0].toUpperCase(), time })
+          : 'Found unsaved changes from ' + time + '.';
+        const restore = await AdminConfirm.ask({
+          title: PagesUI.text('Restore'),
+          body: retainEvidence ? body + '\n\n' + PagesUI.text('RetainEvidence') : body,
+          confirmLabel: 'Restore',
+        });
+        if (offer !== pendingDraft || offer.epoch !== writeRecovery.ownerEpoch()) return;
+        pendingDraft = null;
+        if (document.activeElement === button) $('saveBtn').focus({ preventScroll: true });
+        button.hidden = true;
+        // A later bilingual save must not retire the separate narrow evidence.
+        if (!current() || !guard.decideRestore(stash, restore && !retainEvidence ? 'restore' : 'keep', generation)) {
+          showErr(PagesUI.text('Changed')); return;
+        }
+        if (!restore) return;
+        const sameVersion = stash.recovery?.baseUpdatedAt === offer.page.updatedAt;
+        for (const locale of locales) {
+          fillCopy(locale, stash.payload[locale], sameVersion);
+          mdeFor(locale).codemirror.refresh();
+        }
+        guard.restoreGeneration(stash.generation);
+        // A narrow draft and its companion translation must share a base.
+        // Otherwise even a probe matching the draft says nothing about the
+        // translation. Keep the source intact; persist no token for the pair.
+        const recovery = expanding && !sameVersion
+          ? { ...stash.recovery, baseUpdatedAt: undefined } : stash.recovery;
+        if (!writeRecovery.restore(recovery)) {
+          loadBlocked = true;
+          showErr(editorCopy.writeUnsafeBase);
+        }
+        await writeRecovery.probe();
+        setStatus(editorCopy.writeRestored);
+      }
+
+      // A lock from a different version may belong to a since-deleted page.
+      // Keep the draft's slug through comparison; acceptSaved applies the
+      // verified locks before any write. Legacy revisions may omit slugs.
+      function fillCopy(loc, data, sameVersion = true) {
+        const stored = storedPage[loc];
+        fill(loc, data, sameVersion && stored.publishedAt ? stored.slug : data?.slug ?? stored.slug);
+      }
+
+      function fill(loc, data, slug = data?.slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '')) {
         if (!data) return;
+        textInputs.delete($(loc + 'Title'));
+        textInputs.delete($(loc + 'Slug'));
         $(loc + 'Title').value = data.title || '';
-        $(loc + 'Slug').value = data.slug || (!storedPage?.updatedAt && pageDefaults ? pageDefaults[loc] : '') || '';
-        // A whole-form fill is a new undo baseline for both views of the body.
-        bodyEditors[loc].replaceDocument(data.bodyMarkdown || '');
+        $(loc + 'Slug').value = slug || '';
         const images = loc === 'de' ? deImages : enImages;
         for (const key of Object.keys(images)) delete images[key];
         if (data.images) Object.assign(images, data.images);
+        // A whole-form fill is a new undo baseline for both views of the body.
+        bodyEditors[loc].replaceDocument(data.bodyMarkdown || '');
         void galleryMetadataWarnings.reopen(loc);
         syncTabStates();
       }
 
-      (async () => {
-        const s = await Auth.ensureAuthed({ admin: true });
-        if (!s) return;
-        if (!writeRecovery.initialize(s.userId)) return;
-        Auth.renderHeader(s);
+      // Neither the language read nor unfinished catalogue setup can cross an
+      // owner interruption. Keep the original scope once known, even before
+      // the first page GET; never rebuild installed identity controls.
+      async function setupPage(epoch) {
+        const current = () => epoch === writeRecovery.ownerEpoch();
         try {
-          language = await SiteLanguage.get();
-          const catalogue = await PagesUI.request('');
+          const value = await WriteRecovery.withReadDeadline(SiteLanguage.read);
+          if (!current()) return false;
+          SiteLanguage.validate(value);
+          if (!WriteRecovery.pageVersion(value.updatedAt)
+            || language && (value.primary !== language.primary || !sameLocales(value.locales, language.locales))) {
+            throw new Error(editorCopy.pagesScopeChanged);
+          }
+          // Remember the first scope across a pause during the catalogue GET,
+          // but install no new version in the shared cache until both agree.
+          language ??= value;
+          const catalogue = await WriteRecovery.withReadDeadline(signal => PagesUI.request('', { cache: 'no-store', signal }));
+          if (!current()) return false;
+          const scope = catalogue?.language;
+          if (scope?.primary !== value.primary || scope.updatedAt !== value.updatedAt || !sameLocales(scope.locales, value.locales)) {
+            throw new Error(editorCopy.pagesScopeChanged);
+          }
+          language = SiteLanguage.accept(value);
+          if (setupComplete) return true;
           const entry = catalogue.pages.find((page) => page.key === KEY && page.known);
           if (!entry) throw new Error(PagesUI.text('Unknown'));
           pageDefaults = entry.defaults;
           $('legalNote').hidden = KEY !== 'privacy' && KEY !== 'legal';
-          if (prepareLocale) $('pagesBack').href += '?prepareLocale=' + prepareLocale;
           if (prepareLocale && (!['de', 'en'].includes(prepareLocale) || language.locales.includes(prepareLocale))) {
             throw new Error(SiteLanguage.text('PrepInvalid'));
           }
           editableLocales = prepareLocale ? [prepareLocale] : language.locales;
+          if (prepareLocale) $('pagesBack').href += '?prepareLocale=' + prepareLocale;
           SiteLanguage.tabs(document.querySelector('[role="tablist"]'), language, tabsApi, prepareLocale);
           if (prepareLocale) {
             $('preparationNotice').hidden = false;
@@ -732,42 +1119,25 @@
           // Profile fields share an identity revision, separate from the page draft.
           // A translation in preparation has no active identity locale to write.
           if (KEY === 'about' && !prepareLocale) {
-            void AboutIdentity.init({ locales: language.locales, onUnauthed: () => guard.redirectToLogin() });
+            void AboutIdentity.init({ locales: language.locales, onUnauthed });
           }
-          await loadPage();
+          setupComplete = true;
+          return true;
         } catch (e) {
-          setStatus(e?.message || PagesUI.text('Failed'));
-          $('saveBtn').disabled = true;
-          return;
+          if (e?.status === 401) writeRecovery.observeOwner(null, epoch !== 0 ? editorCopy.pagesScopeChanged : undefined);
+          else if (e?.name === 'AbortError') {
+            if (epoch !== 0) throw e; // Continue remains paused and owns its retry message.
+            if (current()) setStatus(PagesUI.text('Failed'));
+          } else if (current() && epoch === 0) setStatus(e?.message || PagesUI.text('Failed'));
+          return false;
         }
-        // Offer to restore locally stashed changes; filling above fired CodeMirror
-        // change events, so settle the guard's dirty state here either way.
-        const stash = guard.tryRestore();
-        if (stash && !guard.wasDismissed(stash)) {
-          const restore = await AdminConfirm.ask({
-            title: PagesUI.text('Restore'),
-            body: 'Found unsaved changes from ' + AdminFormat.dateTime(stash.savedAt) + '.',
-            confirmLabel: 'Restore',
-          });
-          if (restore) {
-            if (!guard.adopt(stash)) return;
-            fill('de', stash.payload.de); fill('en', stash.payload.en);
-            enMDE.codemirror.refresh();
-            guard.restoreGeneration(stash.generation);
-            if (!writeRecovery.restore(stash.recovery)) {
-              loadBlocked = true;
-              showErr(editorCopy.writeUnsafeBase);
-            }
-            await writeRecovery.probe();
-            setStatus(editorCopy.writeRestored);
-          } else {
-            guard.dismissRestore(stash);
-          }
-        } else if (stash) {
-          guard.dismissRestore(stash);
-        } else {
-          guard.markClean();
-        }
+      }
+
+      (async () => {
+        const s = await Auth.ensureAuthed({ admin: true });
+        if (!s || !writeRecovery.initialize(s.userId)) return;
+        Auth.renderHeader(s);
+        if (await setupPage(writeRecovery.ownerEpoch())) resumeInitial();
       })();
     </script>
   </body>

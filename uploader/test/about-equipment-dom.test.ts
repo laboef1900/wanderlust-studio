@@ -106,13 +106,14 @@ async function editor(options: { key?: string; prepare?: boolean; locales?: Lang
 /** Page endpoints like the server's, plus a scripted /settings/identity. */
 function stubbed(options: { locales?: LanguageConfig['locales']; identity?: Identity; revision?: number; put?: (body: { revision: number; identity: Identity }) => Reply | undefined; get?: () => Reply | undefined } = {}) {
   const locales = options.locales ?? ['de', 'en'];
+  const language = { primary: locales[0], locales, updatedAt: stamp, lockedAt: null };
   let current = { revision: options.revision ?? 7, identity: options.identity ?? identity() };
   const page = { key: 'about', status: 'draft', updatedAt: stamp,
     de: { locale: 'de', title: 'Über mich', bodyMarkdown: 'Hallo', images: {}, slug: '', publishedAt: null },
     en: { locale: 'en', title: 'About me', bodyMarkdown: 'Hello', images: {}, slug: '', publishedAt: null } };
   const route: Route = (url, init) => {
-    if (url === '/language') return { status: 200, body: { primary: locales[0], locales, updatedAt: stamp, lockedAt: null } };
-    if (url === '/pages') return { status: 200, body: { pages: [{ key: 'about', known: true, defaults: null }, { key: 'contact', known: true, defaults: { de: 'kontakt', en: 'contact' } }] } };
+    if (url === '/language') return { status: 200, body: language };
+    if (url === '/pages') return { status: 200, body: { language, pages: [{ key: 'about', known: true, defaults: null }, { key: 'contact', known: true, defaults: { de: 'kontakt', en: 'contact' } }] } };
     if (url.endsWith('/revisions')) return { status: 200, body: [] };
     if (url === '/settings/identity' && init.method === 'PUT') {
       const body = JSON.parse(String(init.body)) as { revision: number; identity: Identity };

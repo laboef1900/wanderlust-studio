@@ -8,7 +8,7 @@ import { loadGalleryMetadata } from './gallery-metadata.js';
 import { PageError, isSafePageKey, pagePaths, type ImageDims, type PageUpdate } from './pages.js';
 import { saveReceiptFromRequest } from './posts-routes.js';
 import { renderPagePreviewHtml } from './preview.js';
-import { isPlainObject } from './request-guards.js';
+import { isPlainObject, parseStrictIsoUtc } from './request-guards.js';
 import type { ServerContext } from './server-context.js';
 
 export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
@@ -128,7 +128,9 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
       const key = req.params.key;
       if (!isPlainObject(req.body)) throw new PageError('Invalid page payload.');
       const body = req.body;
-      if (Object.keys(body).some((k) => !['de', 'en', 'updatedAt', 'prepareLocale', 'saveId', 'expectedOwnerId'].includes(k))) throw new PageError('Invalid page fields.');
+      if (Object.keys(body).some((k) => !['de', 'en', 'updatedAt', 'prepareLocale', 'languageUpdatedAt', 'saveId', 'expectedOwnerId'].includes(k))) throw new PageError('Invalid page fields.');
+      const languageUpdatedAt = body.languageUpdatedAt === undefined ? undefined : parseStrictIsoUtc(body.languageUpdatedAt);
+      if (languageUpdatedAt === null) throw new PageError('Invalid languageUpdatedAt.');
       const pair: PageUpdate = { key };
       for (const locale of ['de', 'en'] as const) if (body[locale] !== undefined) {
         const value = body[locale];
@@ -140,7 +142,7 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
       if (body.prepareLocale !== undefined && body.prepareLocale !== 'de' && body.prepareLocale !== 'en') throw new PageError('Invalid preparation locale.');
       if (body.prepareLocale !== undefined && !Object.hasOwn(body, 'updatedAt')) throw new PageError('Preparation requires the loaded updatedAt token.');
       const { galleryWarnings, ...saved } = await cfg.pages.save(pair, pageToken(body.updatedAt), {
-        prepareLocale: body.prepareLocale, receipt, expectAbsent: body.updatedAt === null, validate: validatePageImages,
+        prepareLocale: body.prepareLocale, languageUpdatedAt, receipt, expectAbsent: body.updatedAt === null, validate: validatePageImages,
       });
       return pageRebuild(reply, saved, saved.status === 'published', {
         galleryWarnings, ownerUserId: receipt.ownerUserId, saveId: receipt.saveId,
@@ -162,13 +164,22 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
   }
 
   app.get<PageRoute>('/pages/:key/deletion', { preHandler: requireAdmin }, async (req, reply) => {
-    try { return reply.send(await cfg.pages.removalInfo(req.params.key)); }
+    try { return reply.header('cache-control', 'no-store').send(await cfg.pages.removalInfo(req.params.key)); }
     catch (error) { return pageFailure(error, reply); }
   });
 
   app.delete<PageRoute>('/pages/:key', { preHandler: requireAdmin }, async (req, reply) => {
     try {
-      const removed = await cfg.pages.remove(req.params.key, pageMutationToken(req.body));
+      const body = req.body;
+      if (!isPlainObject(body) || Object.keys(body).length !== 3 || !Object.hasOwn(body, 'updatedAt')
+        || !Object.hasOwn(body, 'navigationUpdatedAt') || !Object.hasOwn(body, 'languageUpdatedAt')) {
+        throw new PageError('Invalid page deletion payload.');
+      }
+      const updatedAt = parseStrictIsoUtc(body.updatedAt);
+      const navigationUpdatedAt = parseStrictIsoUtc(body.navigationUpdatedAt);
+      const languageUpdatedAt = parseStrictIsoUtc(body.languageUpdatedAt);
+      if (!updatedAt || !navigationUpdatedAt || !languageUpdatedAt) throw new PageError('Invalid page deletion timestamps.');
+      const removed = await cfg.pages.remove(req.params.key, { updatedAt, navigationUpdatedAt, languageUpdatedAt });
       return pageRebuild(reply, removed, removed.published);
     } catch (error) { return pageFailure(error, reply); }
   });

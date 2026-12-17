@@ -621,6 +621,28 @@ describe('MediaApi upload queue', () => {
     expect(calls[1]!.fields).toEqual(calls[2]!.fields);
     expect(calls.every(call => call.fields.expectedOwnerId === owner)).toBe(true);
   });
+
+  it('retains a batch transfer in flight across explicit same-owner resume without sending it again', async () => {
+    const owner = randomUUID(), transfer = Promise.withResolvers<void>();
+    let sends = 0, probes = 0;
+    const q = load().createUploadQueue({
+      me: async () => ({ userId: owner }),
+      uploadOne: async (_file: unknown, fields: { uploadId: string }) => {
+        sends++;
+        await transfer.promise;
+        return { state: 'accepted', ownerUserId: owner, uploadId: fields.uploadId,
+          key: 'a', src: 'https://images.test/a', width: 20, height: 30 };
+      },
+      receipt: async () => { probes++; },
+    });
+    q.initialize(owner); q.add([file('a.jpg')]);
+    q.observeOwner(null);
+    await q.resume();
+    transfer.resolve(); await flush();
+    expect(q.snapshot().done).toBe(1);
+    expect(sends).toBe(1);
+    expect(probes).toBe(0);
+  });
 });
 
 describe('MediaApi fetch client', () => {

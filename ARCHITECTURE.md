@@ -545,8 +545,10 @@ Draft saves do not build. Publish, live save/revision restore, unpublish and del
 of a published pair commit first, then invoke one ordinary rebuild. A failed build
 returns HTTP 200 with the committed `saved` value and the projected #297 `build`
 outcome (`ok: false`); the previous release remains served. PUT also acknowledges
-the captured owner and save ID. Rebuild is recovery, not resubmitting an obsolete
-editor token. Inactive locales are retained and ordinarily hidden;
+the captured owner and save ID. Studio sends the loaded language version so a
+mode switch cannot silently drop one submitted translation and still acknowledge
+the whole edit. Rebuild is recovery, not resubmitting an obsolete editor token.
+Inactive locales are retained and ordinarily hidden;
 the explicit Prepare translations flow can save them in stages before activation.
 Activation validates published pairs and stamps newly public locales in the same
 language-first transaction.
@@ -560,7 +562,11 @@ renaming, deleting or rendering them.
 
 Deletion removes the pair, its revisions and exact `kind: page` navigation
 references atomically. Its confirmation reports localized paths/titles, revision
-count, inbound navigation and best-effort body references. Images and arbitrary
+count, inbound navigation and best-effort body references. DELETE requires
+`updatedAt`, `navigationUpdatedAt` and `languageUpdatedAt` from the impact read.
+The language version protects the reviewed set of public paths. The locked navigation
+row supplies the version, reported impact and pruning input. A conflict requires
+a fresh review, not automatic retry. Images and arbitrary
 body links are not removed or rewritten. Unknown legacy page keys remain readable
 for recovery and deletable, but cannot be authored as new kinds.
 

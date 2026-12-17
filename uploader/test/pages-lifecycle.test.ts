@@ -25,7 +25,8 @@ describe('closed page lifecycle', () => {
     // A save also reports transient gallery diagnostics, which are never stored.
     const { galleryWarnings: _aboutWarnings, ...about } = await pages.save({ key: 'about', de: { ...content('de', ''), title: '', bodyMarkdown: '' }, en: { ...content('en', ''), title: '', bodyMarkdown: '' } });
     expect(about.status).toBe('published');
-    for (const action of ['remove', 'unpublish'] as const) await expect(pages[action]('about')).rejects.toMatchObject({ code: 'page_fixed' });
+    await expect(pages.remove('about', await pages.removalInfo('about'))).rejects.toMatchObject({ code: 'page_fixed' });
+    await expect(pages.unpublish('about')).rejects.toMatchObject({ code: 'page_fixed' });
     expect(await pages.get('about')).toEqual(about);
     const { galleryWarnings: _contactWarnings, ...draft } = await pages.save({ key: 'contact', de: { ...content('de', ''), bodyMarkdown: '' } });
     expect(draft.status).toBe('draft');
@@ -68,12 +69,46 @@ describe('closed page lifecycle', () => {
     expect(info.bodyReferences).toBe(1);
     expect(info.paths).toEqual([]);
     expect(info.published).toBe(false);
-    await pages.remove('contact', draft.updatedAt!);
+    expect(await pages.remove('contact', info)).toEqual(info);
     expect(await pages.getRevision('contact', revision.id)).toBeNull();
     expect(await pages.listRevisions('contact')).toEqual([]);
     expect(navigation.config.footer).toEqual([{ kind: 'page', target: 'about' }]);
     await expect(pages.save(page(), draft.updatedAt!)).rejects.toMatchObject({ code: 'not_found' });
     expect((await posts.upsertDraft(story('de-contact'))).de.slug).toBe('de-contact');
+  });
+
+  it('returns detached review data and rejects a page edit queued before deletion', async () => {
+    const { pages, navigation } = fixture();
+    navigation.config.footer.push({ kind: 'page', target: 'contact', label: { en: 'Contact' } });
+    await pages.save(page());
+    const copy = await pages.removalInfo('contact');
+    const reviewed = structuredClone(copy);
+    copy.navigation[0]!.label!.en = 'Replaced';
+    copy.updatedAt.setTime(1);
+    copy.navigationUpdatedAt.setTime(2);
+    copy.languageUpdatedAt.setTime(3);
+    expect(await pages.removalInfo('contact')).toEqual(reviewed);
+    const edit = pages.save({ key: 'contact', de: { ...content('de'), title: 'Edited' } }, reviewed.updatedAt);
+    const removal = pages.remove('contact', reviewed);
+    const { galleryWarnings: _warnings, ...saved } = await edit;
+    await expect(removal).rejects.toMatchObject({ code: 'conflict' });
+    expect(await pages.get('contact')).toEqual(saved);
+    expect(await pages.listRevisions('contact')).toHaveLength(1);
+    expect(await pages.removalInfo('contact')).toMatchObject({ navigation: reviewed.navigation, navigationUpdatedAt: reviewed.navigationUpdatedAt });
+  });
+
+  it('rejects a deletion queued behind a language change even when the page and navigation stay unchanged', async () => {
+    const { pages, language } = fixture();
+    await pages.save(page());
+    await pages.publish('contact');
+    const reviewed = await pages.removalInfo('contact');
+    const change = language.update({ primary: 'de', locales: ['de'] });
+    const removal = pages.remove('contact', reviewed);
+    const mode = await change;
+    await expect(removal).rejects.toMatchObject({ code: 'conflict' });
+    const fresh = await pages.removalInfo('contact');
+    expect(fresh).toEqual({ ...reviewed, languageUpdatedAt: mode.updatedAt, paths: ['/de-contact/'] });
+    expect(await pages.remove('contact', fresh)).toEqual(fresh);
   });
 
   it.each(['de', 'en'] as const)('counts assigned draft links in %s-primary namespaces without advertising public paths', async (primary) => {

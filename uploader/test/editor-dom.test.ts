@@ -181,6 +181,7 @@ interface StashRecovery {
 interface StashRecord {
   key: string;
   resource: string;
+  generation: number;
   savedAt: string;
   payload: StashPayload & { updatedAt?: string };
   recovery: StashRecovery | null;
@@ -299,6 +300,7 @@ async function loadEditor(options: EditorOptions = {}) {
         this.undoHistory.splice(0, this.undoHistory.length, ...history.done);
         this.redoHistory.splice(0, this.redoHistory.length, ...history.undone);
       },
+      getDoc: () => this,
       getValue: () => this.text,
       getLine: (line: number) => this.text.split('\n')[line] ?? '',
       setValue: (value: string) => { this.value(value); },
@@ -615,6 +617,7 @@ async function loadEditor(options: EditorOptions = {}) {
   for (const file of ['journeys-ui.js', 'waypoint-lookup.js', 'editor-stop-route.js', 'posts-filter.js', 'editor-title-image.js', 'gallery-fence.js', 'gallery-metadata-warnings.js', 'media-api.js', 'gallery-library.js', 'editor-galleries.js', 'editor-linter.js', 'llm.js', 'editor-excerpt.js', 'country-centers.js', 'country-coordinates.js', 'tabs.js', 'editor-review.js', 'editor-translation.js', 'editor-draft.js', 'editor-alt-audit.js', 'editor-inspector.js', 'image-markdown.js']) {
     runBrowserScript(file, ctx);
   }
+  runBrowserScript('body-photo.js', ctx);
   if (options.review) (ctx.LLM as { reviewStory: Review }).reviewStory = options.review;
   if (options.update && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'updateArticlePracticalDetails', options.update);
   if (options.ask && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'askReviewFollowUp', options.ask);
@@ -2122,6 +2125,83 @@ describe('serialized writes in the real editor', () => {
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveSaved']);
   });
 
+  it.each([
+    { existing: true, beforeDebounce: true }, { existing: true, beforeDebounce: false },
+    { existing: false, beforeDebounce: true }, { existing: false, beforeDebounce: false },
+  ])('recovers typing across a held route read (existing: $existing, release before debounce: $beforeDebounce)', async ({ existing, beforeDebounce }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const storage = new Map<string, string>();
+      const route = Promise.withResolvers<boolean>();
+      const initial = '2026-10-25T10:00:00.000Z', accepted = '2026-10-25T11:00:00.000Z';
+      let tk = 'tk1', saveId = '', lateReceipt = false;
+      const fetch: Fetch = async (url, init) => {
+        if (init?.method === 'PUT' || init?.method === 'POST') {
+          const sent = JSON.parse(String(init.body));
+          tk = sent.translationKey;
+          saveId = sent.saveId;
+          return response({ code: existing ? 'conflict' : 'already_exists' }, 409);
+        }
+        if (url !== '/posts/' + tk) return response([]);
+        return response({ ...fullPair(), translationKey: tk, updatedAt: lateReceipt ? '2026-10-25T12:00:00.000Z' : saveId ? accepted : initial,
+          lastSaveId: lateReceipt ? saveId : null });
+      };
+      const h = await loadEditor({ storage, clock: true, fetch, search: existing ? '?tk=tk1' : '',
+        routeRefresh: () => saveId ? route.promise : Promise.resolve(true) });
+      const edit = (title: string, body: string) => {
+        h.el('deTitle').value = title;
+        h.el('deTitle').fire('input');
+        h.richEditors[0]!.edit(body);
+      };
+      edit('First title', 'First manuscript');
+      expect(await h.api.doSaveDraft()).toBe(false);
+      const comparison = storedComparison(h);
+      expect(comparison.compare.hidden).toBe(false);
+      comparison.useStored.click();
+      await settle();
+      expect(h.el('deTitle').value).toBe(fullPair().de.title);
+      expect(h.el('publishBtn').disabled).toBe(true);
+      const [original] = stashRecords(h.local);
+      const originalBytes = storage.get(original!.key);
+      expect(original).toMatchObject({
+        resource: existing ? 'post:tk1' : 'new', payload: { de: { title: 'First title', bodyMarkdown: 'First manuscript' } },
+        recovery: { resource: tk, baseUpdatedAt: existing ? initial : null, attempts: [{ saveId }] },
+      });
+      edit('Second title', 'Second manuscript');
+      expect(await h.api.doSaveDraft()).toBe(false);
+      if (!beforeDebounce) await vi.advanceTimersByTimeAsync(5100);
+      const midRefresh = [...storage.entries()];
+      expect(midRefresh).toHaveLength(beforeDebounce ? 1 : 2);
+      route.resolve(true);
+      await settle();
+      if (beforeDebounce) await vi.advanceTimersByTimeAsync(5100);
+      else expect([...storage.entries()]).toEqual(midRefresh);
+      expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+      expect(comparison.compare.hidden).toBe(true);
+      expect(h.requests.filter(r => ['POST', 'PUT'].includes(r.options.method ?? ''))).toHaveLength(1);
+      expect(stashRecords(h.local)).toHaveLength(2);
+      const latest = latestStash(h.local, 'post:' + tk)!;
+      expect(latest).toMatchObject({
+        payload: { translationKey: tk, updatedAt: accepted, de: { title: 'Second title', bodyMarkdown: 'Second manuscript' } },
+        recovery: { resource: tk, baseUpdatedAt: accepted, attempts: [] },
+      });
+      // The generation numbers really do collide. A late receipt for the
+      // first save must not settle the second context on its restore probe.
+      expect(original!.recovery!.attempts[0]).toMatchObject({ generation: latest.generation });
+      lateReceipt = true;
+      const reopened = await loadEditor({ search: '?tk=' + tk, storage, fetch, confirm: true });
+      expect(reopened.el('deTitle').value).toBe('Second title');
+      expect(reopened.richEditors[0]!.getMarkdown()).toBe('Second manuscript');
+      expect(reopened.api.buildPayload().updatedAt).toBe(accepted);
+      expect(storedComparison(reopened).compare.hidden).toBe(false);
+      expect(reopened.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveUnsaved']);
+      expect(reopened.requests.some(r => ['POST', 'PUT'].includes(r.options.method ?? ''))).toBe(false);
+      expect(reopened.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      expect(h.document.body!.fire('beforeunload').defaultPrevented).toBe(true);
+      expect(storage.get(original!.key)).toBe(originalBytes);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('rejects Publish during a held conflict reload without replaying the old form against the foreign version', async () => {
     const posts = memoryPostStore();
     await posts.upsertDraft(fullPair());
@@ -2170,6 +2250,9 @@ describe('serialized writes in the real editor', () => {
     expect(h.editors.map((editor) => editor.value())).toEqual(['Foreign German body', 'Foreign English body']);
     expect(h.api.buildPayload().updatedAt).toBe(foreign.updatedAt.toISOString());
     expect(h.el('draftSaveState').textContent).toBe(ui.en['editor.chrome.saveSaved']);
+    expect(h.document.body!.fire('beforeunload').defaultPrevented).toBe(false);
+    expect(stashRecords(h.local)).toMatchObject([{ payload: { de: { title: 'Stale local title' } },
+      recovery: { attempts: [{ resource: 'tk1' }] } }]);
     expect(comparison.compare.hidden).toBe(true);
     expect(h.el('publishBtn').disabled).toBe(false);
 
@@ -6121,6 +6204,66 @@ describe('story images come from the library; body photos keep upload and Sugges
     expect(h.api.buildPayload().de.images[landed.src]).toEqual({ width: 800, height: 600 });
   });
 
+  it.each(['selection', 'edit then undo', 'owner during analysis', 'failed analysis'])(
+    'requires a fresh caret for an accepted upload after %s, without resending', async phase => {
+      const sent = Promise.withResolvers<typeof landed>();
+      const analysis = Promise.withResolvers<Response>();
+      let uploads = 0, analyzing = false;
+      const h = await loadEditor({
+        upload: () => { uploads++; return sent.promise; },
+        galleryFetch: async (_url, init) => {
+          if (analyzing) return analysis.promise;
+          return response(await analyzeGallerySource(JSON.parse(String(init?.body)).bodyMarkdown));
+        },
+      });
+      h.api.populateForm(fullPair());
+      const field = h.editors[0]!, cm = field.codemirror;
+      const original = 'An entire new paragraph';
+      field.value(original);
+      cm.setCursor(cm.posFromIndex(0));
+      await settle();
+      Reflect.set(h.el('deBodyImgFile'), 'files', [new File(['photo'], 'First.jpg')]);
+      h.el('deBodyImgAlt').value = 'Original alt';
+      h.el('deBodyImgUpload').click();
+      const newer = new File(['other'], 'Second.jpg');
+      Reflect.set(h.el('deBodyImgFile'), 'files', [newer]);
+      h.el('deBodyImgAlt').value = 'Newer alt';
+      if (phase === 'selection') cm.setSelection(cm.posFromIndex(0), cm.posFromIndex(original.length));
+      else if (phase === 'edit then undo') {
+        cm.replaceRange('X', cm.posFromIndex(0), cm.posFromIndex(0));
+        cm.undo();
+      } else analyzing = true;
+      sent.resolve(landed);
+      await settle();
+      if (analyzing) {
+        analyzing = false;
+        if (phase === 'owner during analysis') {
+          vm.runInContext('writeRecovery.observeOwner(null); writeRecovery.resumeOwner(writeRecovery.ownerId(), writeRecovery.ownerEpoch())', h.ctx);
+          analysis.resolve(response(await analyzeGallerySource(original)));
+        } else analysis.reject(new Error('offline'));
+      }
+      await settle();
+      const action = h.created.find(node => node.tagName === 'BUTTON' && node.textContent === ui.en['editor.chrome.uploadInsert'])!;
+      expect(action.isConnected).toBe(true);
+      expect(field.value()).toBe(original);
+      expect(h.api.buildPayload().de.images[landed.src]).toBeUndefined();
+      expect(h.el('deBodyImgFile')).toHaveProperty('files.0', newer);
+      expect(h.el('deBodyImgAlt').value).toBe('Newer alt');
+      if (phase === 'selection') {
+        action.click(); await settle();
+        expect(field.value()).toBe(original);
+        expect(action.isConnected).toBe(true);
+      }
+      cm.setCursor(cm.posFromIndex(original.length));
+      action.click(); await settle();
+      expect(field.value()).toBe(original + '![Original alt](https://img/uploaded)');
+      expect(h.api.buildPayload().de.images[landed.src]).toEqual({ width: 800, height: 600 });
+      expect(action.isConnected).toBe(false);
+      expect(uploads).toBe(1);
+      cm.undo();
+      expect(field.value()).toBe(original);
+    });
+
   it('inserts nothing when the account changed while a body upload was pending', async () => {
     const h = await loadEditor({ upload: async ({ recovery }) => {
       recovery.observeOwner('22222222-2222-4222-8222-222222222222');
@@ -6410,6 +6553,33 @@ describe('lossless gallery metadata warning flow', () => {
     expect(editor.undoHistory).toEqual(undo);
     editor.codemirror.undo();
     expect(editor.value()).toBe(source);
+  });
+
+  it('forwards a superseded warning 401 without moving the newer selection or reporting a stale diagnostic', async () => {
+    const held = Promise.withResolvers<Response>();
+    const inspected = 'New paragraph\n' + source;
+    let navigating = false;
+    const h = await loadEditor({ galleryFetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)).bodyMarkdown as string;
+      return navigating && body === inspected ? held.promise : response(await analyzeGallerySource(body));
+    } });
+    h.api.populateForm(pair()); await drain();
+    h.editors[0]!.value(inspected); await drain();
+    // Only the fresh navigation read expires, not the gallery widget's
+    // independent analysis of the same edit.
+    navigating = true;
+    warningButton(h, 'de').click();
+    navigating = false;
+    await settle();
+    warningButton(h, 'en').click(); await settle();
+    const warnings = h.el('galleryMetadataWarnings').textContent;
+    expect(h.document.activeElement).toBe(h.editors[1]!.input);
+    held.resolve(response({}, 401)); await drain();
+    expect(h.redirects()).toBe(1);
+    expect(h.document.activeElement).toBe(h.editors[1]!.input);
+    expect(h.editors[0]!.selection).toBeNull();
+    expect(h.editors[0]!.value()).toBe(inspected);
+    expect(h.el('galleryMetadataWarnings').textContent).toBe(warnings);
   });
 
   it('never jumps to stale coordinates after repair or while current-source analysis is pending', async () => {

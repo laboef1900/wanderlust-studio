@@ -4358,7 +4358,7 @@ body:is(.editor-page, .page-editor) .manuscript-tools__status {
 
 body:is(.editor-page, .page-editor) .manuscript-tools__status:empty { display: none; }
 
-body:is(.editor-page, .page-editor) .manuscript-tools__status button { margin-left: 0.5rem; }
+body:is(.editor-page, .page-editor) .manuscript-tools__status:not(.manuscript-photo__actions) button { margin-left: 0.5rem; }
 
 @media (max-width: 40rem) {
   body:is(.editor-page, .page-editor) .manuscript-photo__fields { grid-template-columns: minmax(0, 1fr); }

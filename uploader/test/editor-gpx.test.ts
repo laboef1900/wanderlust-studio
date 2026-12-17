@@ -1347,6 +1347,8 @@ describe('explicitly adopting the stored version reconciles the real editor and 
     });
     await h.editor.loadPost('pair-1');
     stored = reloadPostFixture('2026-10-28T10:01:00.000Z'); // another tab saved: the probe finds a changed version
+    h.element('deTitle').value = 'Original conflict title';
+    h.element('deTitle').fire('input');
     const save = h.editor.doSaveDraft();
     const queuedSave = h.editor.doSaveDraft(); // queued behind the conflict; refused by the unresolved comparison
     publishThroughDialog(h.element); // confirmed while that save is in flight: same queue, same refusal
@@ -1364,6 +1366,10 @@ describe('explicitly adopting the stored version reconciles the real editor and 
     expect(h.element('enTitle').value).toBe(reloadPostFixture().en.title);
     expect(h.element('gpxRouteStatus').textContent).toBe(ui.en['gpx.statusLoading']);
     for (const id of ['gpxReimport', 'gpxAttach', 'gpxDetach']) expect(h.element(id).disabled).toBe(true);
+    h.element('deTitle').value = 'Edited during route read';
+    h.element('deTitle').fire('input');
+    h.editor.deMDE.value('New manuscript during route read');
+    const edited = h.editor.buildPayload();
     expect(await h.editor.doSaveDraft()).toBe(false);
     h.element('publishBtn').click();
     expect(h.element('publishDialog').open).toBe(false); // the reload barrier: no dialog to confirm
@@ -1382,6 +1388,10 @@ describe('explicitly adopting the stored version reconciles the real editor and 
     expect(h.element('gpxRouteStatus').textContent).toBe(ui.en['gpx.statusUnavailable']);
     expect(h.element('gpxRouteFeedback').textContent).toBe(ui.en['gpx.routeRefreshFailed']);
     expect(h.element('gpxRouteFeedback').hidden).toBe(false);
+    expect(h.editor.guard.isDirty()).toBe(true);
+    expect(h.editor.buildPayload()).toEqual(edited);
+    expect(stashedPayloads(h)).toContain(JSON.stringify(edited));
+    expect(stashedPayloads(h).some(payload => payload.includes('Original conflict title'))).toBe(true);
     expect(() => h.api.publishVersion()).toThrow();
     expect(await h.editor.doSaveDraft()).toBe(false);
     h.element('gpxDetach').fire('click');
@@ -1390,7 +1400,10 @@ describe('explicitly adopting the stored version reconciles the real editor and 
     await settle();
     expect(routeWrites(h)).toEqual([]);
     expect(publicationWrites(h)).toEqual([]);
-    await h.editor.loadPost('pair-1');
+    h.useStored();
+    await settle();
+    expect(stashedPayloads(h)).toContain(JSON.stringify(edited));
+    expect(h.editor.guard.isDirty()).toBe(false);
     expect(h.api.publishVersion()).toBe(attachedRoute.version);
     expect(h.element('gpxRouteStatus').textContent).toBe(ui.en['gpx.statusAttached']);
     expect(h.element('gpxRouteFeedback').hidden).toBe(true);

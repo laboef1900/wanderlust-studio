@@ -13,7 +13,8 @@ describe('navigation single-document contract', () => {
     const row = { config: structuredClone(DEFAULT_NAVIGATION), updatedAt: new Date(0) };
     const navigation = memoryNavigationStore(language, row);
     const pages = memoryPageStore(language, { navigation: row });
-    const page = await pages.save({ key: 'contact', de: { locale: 'de', slug: 'kontakt', title: 'Contact', bodyMarkdown: 'Text', images: {} } });
+    await pages.save({ key: 'contact', de: { locale: 'de', slug: 'kontakt', title: 'Contact', bodyMarkdown: 'Text', images: {} } });
+    const reviewed = await pages.removalInfo('contact');
     const state = await navigation.get();
     state.config.header.length = 0;
     expect((await navigation.get()).config.header).toEqual(DEFAULT_NAVIGATION.header);
@@ -21,7 +22,12 @@ describe('navigation single-document contract', () => {
     const writes = await Promise.allSettled([navigation.save(config, state.updatedAt.toISOString()), navigation.save(config, state.updatedAt.toISOString())]);
     expect(writes.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
     const beforeDelete = await navigation.get();
-    await pages.remove('contact', page.updatedAt!);
+    await expect(pages.remove('contact', reviewed)).rejects.toMatchObject({ code: 'conflict' });
+    expect(await navigation.get()).toEqual(beforeDelete);
+    const fresh = await pages.removalInfo('contact');
+    expect(fresh.navigation).toEqual([{ slot: 'footer', index: 0 }]);
+    expect(fresh.navigationUpdatedAt).toEqual(beforeDelete.updatedAt);
+    expect(await pages.remove('contact', fresh)).toEqual(fresh);
     expect((await navigation.get()).config.footer).toEqual([]);
     await expect(navigation.save(config, beforeDelete.updatedAt.toISOString())).rejects.toMatchObject({ code: 'conflict' });
   });

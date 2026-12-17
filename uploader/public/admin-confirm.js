@@ -172,5 +172,20 @@ window.AdminConfirm = (function () {
     });
   }
 
-  return { ask, prompt, liveUrls };
+  // `open` becomes false before the queued close event delivers the answer.
+  // A second caller must not replace the question or inherit that answer.
+  let deciding = false;
+  async function decide(show, opts, cancelled) {
+    if (deciding) return cancelled;
+    deciding = true;
+    try { return await show(opts); }
+    finally { deciding = false; }
+  }
+
+  return {
+    busy: () => deciding,
+    ask: (opts) => decide(ask, opts, false),
+    prompt: (opts) => decide(prompt, opts, null),
+    liveUrls,
+  };
 })();

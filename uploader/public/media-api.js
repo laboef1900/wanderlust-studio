@@ -545,6 +545,9 @@ window.MediaApi = (function () {
     function changed() { if (o.onChange) o.onChange(view()); }
     function view() { return Object.assign({}, item); }
     function ownerMatches() { return !!ownerId && (!o.canAdopt || o.canAdopt(ownerId)); }
+    // Inline operations belong to the owner epoch that started the send
+    // or manual check. A library batch has its own pause/resume policy.
+    function current(epoch) { return !o.ownerEpoch || epoch === o.ownerEpoch(); }
     function accept(body, probe) {
       if (!body || body.ownerUserId !== ownerId || body.uploadId !== uploadId || !ownerMatches()) return false;
       if (body.state === 'accepted') {
@@ -567,10 +570,12 @@ window.MediaApi = (function () {
       }
       return false;
     }
-    async function probe() {
+    async function probe(epoch) {
+      if (!current(epoch)) { item.state = 'unknown'; return; }
       item.state = 'checking'; changed();
       try {
-        if (!accept(await client.receipt(uploadId), true)) item.state = 'unknown';
+        var receipt = await client.receipt(uploadId);
+        if (!current(epoch) || !accept(receipt, true)) item.state = 'unknown';
       } catch (error) {
         item.state = 'unknown';
         if (error.status === 401 || error.code === 'owner_changed') {
@@ -583,14 +588,15 @@ window.MediaApi = (function () {
       snapshot: view,
       send: async function () {
         if (busy || !ownerMatches() || ['queued', 'failed', 'needs-auth', 'retryable'].indexOf(item.state) === -1 || unresolved) return;
+        var epoch = o.ownerEpoch?.();
         busy = true; item.state = 'uploading'; item.error = null; item.progress = 0; changed();
         try {
           var body = await client.uploadOne(file, Object.assign({}, frozen, {
             uploadId: uploadId, expectedOwnerId: ownerId, retryGeneration: retryGeneration,
           }), { onProgress: function (p) { item.progress = p; changed(); } });
-          if (!accept(body, false)) {
+          if (!current(epoch) || !accept(body, false)) {
             unresolved = true;
-            await probe();
+            await probe(epoch);
           }
         } catch (error) {
           item.error = error.message;
@@ -599,7 +605,7 @@ window.MediaApi = (function () {
             item.state = unresolved ? 'unknown' : 'needs-auth';
             if (o.onPause) o.onPause(error.code === 'owner_changed');
           } else if (isUnknown(error) || error.code === 'upload_generation_changed') {
-            unresolved = true; await probe();
+            unresolved = true; await probe(epoch);
           } else if (rejection) {
             item.state = 'rejected'; item.error = rejection;
           } else {
@@ -610,7 +616,7 @@ window.MediaApi = (function () {
       check: async function () {
         if (busy || !ownerMatches() || item.state !== 'unknown') return;
         busy = true;
-        try { await probe(); } finally { busy = false; changed(); }
+        try { await probe(o.ownerEpoch?.()); } finally { busy = false; changed(); }
       },
     };
   }

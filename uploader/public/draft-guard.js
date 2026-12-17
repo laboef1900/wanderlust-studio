@@ -24,7 +24,7 @@ window.DraftGuard = (function () {
       localStorage.removeItem(record.key);
       return true;
     }
-    function stash(force) {
+    function stash(force, temporary) {
       if (!owner || !resource) return false;
       try {
         const token = generation;
@@ -49,13 +49,21 @@ window.DraftGuard = (function () {
           savedAt: new Date().toISOString(), payload, recovery });
         localStorage.setItem(key, raw); // Destination first; a quota failure never destroys recovery.
         const previous = own;
-        own = { key, raw, generation, replaceable: !force };
-        removeExact(previous);
+        own = { key, raw, generation, replaceable: !force, temporary };
+        // A pristine send may refresh its own temporary copy on owner loss,
+        // never replace an unrelated protected record in this context.
+        if (!temporary || previous?.temporary === temporary) removeExact(previous);
         return true;
       } catch (_) { return false; }
     }
     // Explicit calls preserve evidence even when the editor equals its baseline.
-    function stashNow() { return stash(true); }
+    function stashNow(temporary) { return stash(true, dirty || adopted ? undefined : temporary); }
+    // A refusal is not a clean baseline. Only the same pristine operation's
+    // latest exact stash may be retired; its marker is never persisted.
+    function retireTemporary(temporary) {
+      if (!temporary || dirty || adopted || own?.temporary !== temporary || own.generation !== generation) return;
+      try { if (removeExact(own)) own = null; } catch (_) { /* retain evidence on storage failure */ }
+    }
     function initialize(userId) {
       if (!uuid.test(userId) || (owner && owner !== userId)) return false;
       owner = userId;
@@ -274,7 +282,7 @@ window.DraftGuard = (function () {
     });
     return { initialize, ownerId: () => owner, markDirty, markClean, snapshot: () => generation,
       restoreGeneration: (value) => { generation = value; dirty = true; },
-      isDirty: () => dirty, stashNow, tryRestore, adopt, decideRestore, dismissRestore, wasDismissed,
+      isDirty: () => dirty, stashNow, retireTemporary, tryRestore, adopt, decideRestore, dismissRestore, wasDismissed,
       setResource, freshContext, redirectToLogin, discard };
   }
   return { safeNextPath, createDraftGuard };

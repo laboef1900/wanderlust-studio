@@ -48,10 +48,15 @@ export async function startStudio(extraPhotos: Record<string, string> = {}): Pro
   };
   const close = async () => {
     await stop();
-    await pool?.end();
-    if (created) await owner.query(`DROP DATABASE ${database} WITH (FORCE)`);
-    await owner.end();
-    await rm(root, { recursive: true, force: true });
+    try {
+      await pool?.end();
+      // pg-pool can finish draining before the last socket closes. Let
+      // PostgreSQL wait for disconnects instead of terminating those clients.
+      if (created) await owner.query(`DROP DATABASE ${database}`);
+    } finally {
+      await owner.end();
+      await rm(root, { recursive: true, force: true });
+    }
   };
   try {
     await owner.query(`CREATE DATABASE ${database}`);

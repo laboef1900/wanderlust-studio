@@ -629,6 +629,10 @@ sanitizer and body-image path with the existing deny-by-default CSP and `no-stor
 Drafts may retain foreign images for repair; inactive translations may be prepared
 in stages, but activation revalidates all published page pairs under the shared
 language lock before committing mode and first-public timestamps.
+Studio page saves check `languageUpdatedAt` and the exact submitted locale set
+under that lock. This guards against stale editors, not unauthorized access.
+Legacy receipts without a language version cannot by themselves clear local
+edits: the submitted fields must match the stored ones.
 
 Cross-table slug checks use deterministic namespace advisory locks after language
 and content locks. Page claims include working and retained story snapshots.
@@ -638,7 +642,10 @@ and unsupported legacy page keys read-only. Per-locale page first-public history
 survives unpublish/restore and permanently locks the slug until explicit deletion.
 
 Delete is scoped/confirmed and atomically removes rows, revisions and exact typed
-navigation references, not media or arbitrary links. The revision routes 404 after
+navigation references, not media or arbitrary links. Admin DELETE requires
+page, navigation and language versions from the reviewed impact. These are freshness
+checks, not credentials: any stale version aborts before removal under
+the language, page, namespace and navigation locks. The revision routes 404 after
 deletion; boot and restore sweep orphan page revisions. Stale editor tokens refuse
 instead of recreating a deleted page. Unpublish remains available to contain a
 recovered collision/unsafe live body; About must instead be repaired.
