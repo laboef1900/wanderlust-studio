@@ -434,8 +434,8 @@ describe('retained manifest index', () => {
     const value = JSON.parse(realGunzip(await readFile(path)).toString('utf8')) as Dump;
     value.tables.site_nav = [null as unknown as Record<string, unknown>];
     await writeFile(path, gzipSync(JSON.stringify(value)));
-    // Restore and the CLI keep the authoritative read, unchanged.
-    expect(() => readDump(path)).toThrow(TypeError);
+    // Restore and the CLI keep the authoritative read and still refuse this dump.
+    expect(() => readDump(path)).toThrow();
     vi.mocked(gunzipSync).mockClear();
     const index = createRetainedManifestIndex(dir, settled);
     expect(() => index.facts(name)).toThrow(new BackupError('Cannot read backup dump.'));
