@@ -2566,7 +2566,45 @@ describe('generalized page editor', () => {
     expect(pageWrites(h.requests)).toEqual([]);
   });
 
-  it.each(['404', 'malformed', 'contradictory receipt', 'wrong owner', 'stale epoch', 'pristine conflict'])('keeps completed history on an unproven deletion: %s', async outcome => {
+  it('retires deleted history but not the uncertain identity of a pristine conflicting Save', async () => {
+    const storage = await localDraft(), sibling = [...storage];
+    const absence = Promise.withResolvers<Reply>();
+    let reads = 0, lists = 0;
+    const fresh = { ...revision, id: 'rev-2', title: 'New page history' };
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, revisions: [fresh], intercept(url, init) {
+      if (url.endsWith('/revisions') && ++lists === 1) return response([revision]);
+      if (url !== '/pages/contact') return;
+      if (init.method === 'PUT') return response({ code: 'conflict' }, 409);
+      if (++reads === 2) return absence.promise;
+    } });
+    await answer(h.dom, 'cancel');
+    const old = h.restore();
+    h.el('saveBtn').click(); await settle();
+    const sent = JSON.parse(String(pageWrites(h.requests)[0]!.init.body));
+    const pending = [...storage];
+    expect(JSON.parse(pending[1]![1]).recovery).toMatchObject({
+      baseUpdatedAt: stamp, attempts: [{ saveId: sent.saveId }],
+    });
+    absence.resolve(response(absentContact())); await settle();
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(h.el('revisionsList').textContent).toBe('');
+    expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeUnknown);
+    old.click(); h.el('saveBtn').click(); await settle();
+    expect(h.requests.some(r => r.url.endsWith('/rev-1'))).toBe(false);
+    expect(h.reads()).toBe(2);
+    expect(lists).toBe(1);
+    expect([...storage]).toEqual(pending);
+    expect(h.el('deTitle').value).toBe('de title');
+    h.page.updatedAt = nextNavigation;
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    expect(h.el('revisionsList').textContent).toContain(fresh.title);
+    expect(lists).toBe(2);
+    expect([...storage]).toEqual(sibling);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it.each(['404', 'malformed', 'contradictory receipt', 'wrong owner', 'stale epoch'])('keeps completed history on an unproven deletion: %s', async outcome => {
     const held = Promise.withResolvers<Reply>();
     let reads = 0;
     const h = await editor('contact', 'draft', false, { revisions: [revision], intercept(url, init) {
@@ -2575,7 +2613,7 @@ describe('generalized page editor', () => {
       if (init.method === 'PUT') return response({ code: 'conflict' }, 409);
       if (++reads === 2) return held.promise;
     } });
-    if (outcome !== 'pristine conflict') h.editors[0]!.codemirror.replaceSelection('Local ');
+    h.editors[0]!.codemirror.replaceSelection('Local ');
     h.el('saveBtn').click(); await settle();
     if (outcome === 'stale epoch') { h.dispatch('focus'); await settle(); }
     const absent = absentContact();

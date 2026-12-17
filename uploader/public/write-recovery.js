@@ -424,6 +424,10 @@ window.WriteRecovery = (function () {
           if (adopted || comparison === body) onRead?.(body);
           return adopted && (awaitingId === null || matched.saveId === awaitingId);
         }
+        // A current, authenticated absence retires the old revision controls
+        // even when it cannot resolve a conflicting Save or retire its evidence.
+        const absent = options.kind === 'pages' && body.updatedAt === null;
+        if (absent && !paused && epoch === ownerEpoch) options.onPageAbsent?.();
         // A 409 may be the replay of our own commit. Only an unmatched,
         // strictly newer page proves supersession, even on a later Check again.
         if (pristineSave?.conflict && !options.guard.isDirty() && body.updatedAt !== options.base()) {
@@ -441,11 +445,7 @@ window.WriteRecovery = (function () {
           status = attempts.some(pendingAttempt) ? copy.writeNotVisible : '';
           render();
         }
-        // Even an automatic check can establish deletion. Consume that fact
-        // here, once, not on a later decision about a retained comparison.
-        if (options.kind === 'pages' && body.updatedAt === null) {
-          if (!paused && epoch === ownerEpoch) options.onPageAbsent?.();
-        } else onRead?.(body);
+        if (!absent) onRead?.(body);
         return false;
       } catch (_) { status = copy.writeUnknown; render(); return false; }
       finally { clearTimeout(timer); }

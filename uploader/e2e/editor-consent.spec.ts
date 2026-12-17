@@ -649,15 +649,23 @@ interruption('Check again recovers revision history when the page read after log
   check();
 });
 
-for (const field of ['deTitle', 'deBodyImgAlt', 'retry']) {
-  const scenario = field === 'retry' ? 'restores keyboard focus after failed gallery analysis'
+for (const field of ['deTitle', 'deBodyImgAlt', 'retry', 'initial', 'intervening']) {
+  const initial = field === 'initial' || field === 'intervening';
+  const fail = initial || field === 'retry';
+  const scenario = fail ? `preserves keyboard ownership on analysis failure: ${field}`
     : `keeps typing in ${field} during gallery analysis`;
   interruption(`placing a Story photo ${scenario}`, async ({ page, instance }) => {
-    const errors = field === 'retry' ? ['503 /gallery/analyze'] : [];
+    const errors = fail ? ['503 /gallery/analyze'] : [];
     const check = await openEditor(instance, page, `/admin/editor.html?tk=${instance.tk}`, ...errors);
     await expect(title(page)).toHaveValue('Browser fixture');
     await page.locator('#deMarkdownMode').click();
     const original = await manuscript(page);
+    const analysis = instance.base + '/gallery/analyze';
+    if (initial) {
+      await source(page).click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.press('ArrowRight');
+    }
     await page.locator('#dePhotoToggle').click();
     await page.locator('#deBodyImgFile').setInputFiles({ name: 'story.png', mimeType: 'image/png',
       buffer: await sharp({ create: { width: 320, height: 240, channels: 3, background: '#416486' } }).png().toBuffer() });
@@ -665,21 +673,32 @@ for (const field of ['deTitle', 'deBodyImgAlt', 'retry']) {
     const upload = instance.base + '/upload';
     let sends = 0, src = '';
     page.on('request', request => { if (request.url() === upload) sends++; });
-    await whileHeld(page, upload, () => page.locator('#deBodyImgUpload').click(), async response => {
+    await whileHeld(page, upload, () => page.locator('#deBodyImgUpload').press('Enter'), async response => {
       src = (await response.json()).src;
-      await source(page).click();
-      await page.keyboard.press('ControlOrMeta+a');
+      if (initial) {
+        await page.route(analysis, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+        if (field === 'intervening') await title(page).fill('Newer');
+      } else {
+        await source(page).click();
+        await page.keyboard.press('ControlOrMeta+a');
+      }
     });
     const insert = page.getByRole('button', { name: 'Insert uploaded photo' });
     await expect(insert).toBeVisible();
-    await page.keyboard.press('ArrowRight');
-    const analysis = instance.base + '/gallery/analyze';
+    if (!initial) await page.keyboard.press('ArrowRight');
     if (field === 'retry') {
       await page.route(analysis, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
       await insert.press('Enter');
+    }
+    if (fail) {
       await expect(page.locator('#deBodyImgStatus')).toHaveText(ui.en['editor.gallery.analysisFailed']);
       await expect(insert).toBeEnabled();
-      await expect(insert).toBeFocused();
+      if (field === 'intervening') {
+        await expect(title(page)).toBeFocused();
+        await page.keyboard.type(' heading');
+        await expect(title(page)).toHaveValue('Newer heading');
+        await insert.focus();
+      } else await expect(insert).toBeFocused();
       expect(await manuscript(page)).toBe(original);
       await page.keyboard.press('Enter');
       await expect(source(page).locator('textarea')).toBeFocused();

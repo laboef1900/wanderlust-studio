@@ -56,9 +56,10 @@ window.BodyPhoto = (function () {
       }
     }
 
+    const restoreUploadFocus = AdminFocus.hold(button);
     try {
       if (await place(true)) return returnToWriting(button);
-      if (!photo) return false;
+      if (!photo) { restoreUploadFocus(); return false; }
       // Other tools can replace the shared status. Keep this one decision
       // beside it and never turn an insertion retry into another upload.
       const offer = document.createElement('div');
@@ -75,6 +76,7 @@ window.BodyPhoto = (function () {
       status.after(offer);
       const instruction = copy.uploadChoosePosition.replace('{file}', () => filename);
       message.textContent = instruction;
+      restoreUploadFocus(apply);
       try {
         return await new Promise((resolve, reject) => {
           dismiss.addEventListener('click', () => { focus(); resolve(false); });

@@ -144,3 +144,9 @@ Successful inline photo placement may return focus to the manuscript only if the
 An authenticated, validated read that confirms a page is absent invalidates its previous revision list and pending list response. This includes reads after an uncertain save or draft recovery. Do not infer deletion from a failed request. A recreated page can load its own history; its earlier list cannot block that read or offer a deleted revision. Derive slug suggestions from the incoming page's existence, not the old form. Keep publication locks and unsaved edits intact.
 
 If placing an uploaded photo fails, return the keyboard to the re-enabled action unless the author has moved on. After an accepted revision replaces a focused Visual editor, return focus to its replacement immediately, never on a later frame that could interrupt typing elsewhere. Exercise cancellation, continued typing, a field change before paint and a failed gallery check followed by keyboard retry. Existing owner, consent, undo and rollback rules still apply.
+
+## D19 — separate history visibility from the outcome of a save
+
+A current, validated read can prove there are no revisions without proving what happened to an unchanged Save that returned a conflict. Remove obsolete controls immediately, but preserve the uncertain attempt, recovery records and version. Do not retry the save or enable replacement. An explicit check after recreation can fetch the new history.
+
+When the first gallery check fails after a keyboard upload, hand focus to the available placement action only if the author has not moved on. A placement retry never resends the file. Exercise both keyboard paths and the conflicting Save through deletion and recreation. D18's boundaries and rollback remain unchanged.
