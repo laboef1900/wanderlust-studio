@@ -7977,10 +7977,19 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
       expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1 });
       expect(await observed(h, tk)).toEqual(before);
     }
-    const resaved = await update(h, cookie, tk, story('stray', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7 }, confirmedDetails: DETAILS }));
+    // What the editor sends: the numeric point only, never the stored extra key.
+    const resaved = await update(h, cookie, tk, story('stray', { ...DETAIL_COMPLETE, confirmedDetails: DETAILS }));
     expect(resaved.shared.coordinates).toEqual({ ...DETAIL_COMPLETE.coordinates, zoom: 7 });
     expect((await publish(h, cookie, tk)).statusCode).toBe(200);
   }, true);
+
+  run('keeps the stored point\'s other keys for an unchanged point (sent keys win) and takes the sent keys for a moved point', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('keys', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7, label: 'Tokyo' } }))).translationKey;
+    const same = await update(h, cookie, tk, story('keys', { ...DETAIL_COMPLETE, coordinates: { lng: DETAIL_COMPLETE.coordinates.lng, lat: DETAIL_COMPLETE.coordinates.lat, zoom: 9 } }));
+    expect(same.shared.coordinates).toEqual({ ...DETAIL_COMPLETE.coordinates, zoom: 9, label: 'Tokyo' });
+    const moved = await update(h, cookie, tk, story('keys', { ...DETAIL_COMPLETE, coordinates: { lat: 34.69, lng: 135.5 } }));
+    expect(moved.shared.coordinates).toEqual({ lat: 34.69, lng: 135.5 });
+  });
 
   for (const [what, change, message] of [
     ['only XX', `country_code = 'XX'`, 'country code required: replace the placeholder XX'],
@@ -8018,7 +8027,9 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     const { region: _region, ...noRegion } = DETAIL_COMPLETE;
     await update(h, cookie, tk, story('inventory', { ...noRegion, confirmedDetails: ['date', 'countryCode', 'coordinates'] }));
     const inventory = await h.sql!(`SELECT translation_key, locale, slug, status, updated_at FROM posts WHERE upper(country_code) = 'XX' OR coordinates ? 'generated'`);
-    expect(inventory.rows.filter((row) => row.translation_key === tk).map((row) => [row.locale, row.status])).toEqual([['de', 'published'], ['en', 'published']]);
+    const rows = inventory.rows.filter((row) => row.translation_key === tk).map((row) => [row.locale, row.status]);
+    // No ORDER BY in the inventory query: compare the set of rows, not the scan order.
+    expect(rows.sort(([a], [b]) => String(a).localeCompare(String(b)))).toEqual([['de', 'published'], ['en', 'published']]);
   }, true);
 }
 

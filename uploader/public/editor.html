@@ -805,7 +805,7 @@
     <script src="/admin/gallery-metadata-warnings.js"></script>
     <script type="module">
       import './gallery-fence.js';
-      import { EXPEDITION_DETAILS, detailValueMissing, isPlaceholderCountryCode, outstandingDetails, samePoint } from './expedition-details.js';
+      import { EXPEDITION_DETAILS, detailValueMissing, hasProvenanceKey, isPlaceholderCountryCode, isProvenance, outstandingDetails, samePoint } from './expedition-details.js';
       'use strict';
       const $ = (id) => document.getElementById(id);
       const editorCopy = EditorCopy.en;
@@ -840,6 +840,10 @@
       // as well; the draft summary keeps not offering that date until the
       // author touches the (blank) country code, as it did before #705.
       let placeholderCodeLoaded = false;
+      // The loaded pair's point carries a `generated` key that is not valid
+      // provenance: Publish refuses it until a save rewrites it, so an explicit
+      // Save is a real write even on a clean form, until it is acknowledged.
+      let strayProvenance = false;
       function invalidateBaseline() { serverDraft = null; acknowledgedGeneration = null; saveFeedback = ''; }
       function setPostBase(value) {
         if (loadedUpdatedAt !== value) invalidateBaseline();
@@ -1023,15 +1027,18 @@
       }
       // A stored version reads its outstanding details (#705: generated values
       // the author never affirmed) as empty, like the local payload's omitted
-      // blanks, so only values an author entered can differ. A placeholder XX
-      // country code also hides the date, as it always has.
+      // blanks, so only values an author entered can differ; a pre-change XX
+      // row (no provenance) also hides its date, as it always has. A local
+      // version (it always lists `confirmedDetails`, an empty list included)
+      // is described from its own affirmations, never from stored provenance.
       function describeShared(shared) {
-        const outstanding = outstandingDetails(shared);
+        const local = Array.isArray(shared.confirmedDetails);
+        const hidden = local ? EXPEDITION_DETAILS.filter((detail) => !shared.confirmedDetails.includes(detail)) : outstandingDetails(shared);
         const point = shared.coordinates;
-        const located = !outstanding.includes('coordinates') && point && Number.isFinite(point.lat) && Number.isFinite(point.lng);
+        const located = !hidden.includes('coordinates') && point && Number.isFinite(point.lat) && Number.isFinite(point.lng);
         return [
-          { label: 'Date', value: outstanding.includes('date') || isPlaceholderCountryCode(shared.countryCode) ? '' : AdminFormat.date(shared.date) },
-          { label: 'Region', value: outstanding.includes('region') ? '' : AdminFormat.region(shared.region) },
+          { label: 'Date', value: hidden.includes('date') || !local && isPlaceholderCountryCode(shared.countryCode) && !isProvenance(point?.generated) ? '' : AdminFormat.date(shared.date) },
+          { label: 'Region', value: hidden.includes('region') ? '' : AdminFormat.region(shared.region) },
           { label: 'Coordinates', value: located ? point.lat + ', ' + point.lng : '' },
           { label: 'Stops', value: Array.isArray(shared.stops) && shared.stops.length ? AdminFormat.count(shared.stops.length, 'stop') : '' },
         ];
@@ -1083,6 +1090,7 @@
           loadRevisions().catch(() => {});
           refreshAltAudit().catch(() => {});
           setStatus(isPublished ? editorCopy.saveLiveUnchanged : '');
+          strayProvenance = false;
         },
         rebase: (body) => {
           if (needsPostReload || recoveryDraft) throw new Error(editorCopy.reloadFailed);
@@ -1100,6 +1108,7 @@
           url.searchParams.set('tk', currentTk);
           history.replaceState(null, '', url.toString());
           loadBlocked = false;
+          reconcileDetails(body.shared);
           showErr('');
           renderDraftState();
         },
@@ -1544,18 +1553,19 @@
       }
       // A stored version (server pair or revision) installs its authored
       // details affirmed and its outstanding ones blank. A local copy keeps
-      // every value it holds; its own `confirmedDetails` restores the
-      // affirmations exactly, and a copy from before that key affirms a value
-      // unless it equals what `stored` (captured before the restore) reports
-      // outstanding: recovering prose is not consent to a map point.
-      function installDetails(shared, unfinishedPoint, { local = false, stored = null } = {}) {
+      // every value it holds, sent or kept local in `unfinished`; its own
+      // `confirmedDetails` restores the affirmations exactly, and a copy from
+      // before that key affirms a value unless it equals what `stored`
+      // (captured before the restore) reports outstanding: recovering prose is
+      // not consent to a map point.
+      function installDetails(shared, unfinished, { local = false, stored = null } = {}) {
         const outstanding = local ? [] : outstandingDetails(shared);
         placeholderCodeLoaded = !local && isPlaceholderCountryCode(shared.countryCode);
-        const value = (detail) => outstanding.includes(detail) ? undefined : shared[detail];
+        const value = (detail) => outstanding.includes(detail) ? undefined : shared[detail] ?? unfinished?.details?.[detail];
         $('fmDate').value = value('date') || '';
         $('fmCountryCode').value = value('countryCode') || '';
         $('fmRegion').value = value('region') || '';
-        const coords = unfinishedPoint ?? value('coordinates') ?? {};
+        const coords = unfinished?.coordinates ?? value('coordinates') ?? {};
         $('fmLat').value = coords.lat ?? '';
         $('fmLng').value = coords.lng ?? '';
         const confirmed = local && Array.isArray(shared.confirmedDetails) ? shared.confirmedDetails : null;
@@ -1567,6 +1577,27 @@
           if (!detailComplete(detail)) continue;
           if (confirmed ? confirmed.includes(detail) : !(storedOutstanding.includes(detail) && sameAsStored(detail))) affirmed.add(detail);
         }
+      }
+      // "Use my copy" onto a newer stored pair: a detail the author affirmed
+      // keeps its local value; every other one adopts the stored value and
+      // status (authored → shown and affirmed, outstanding → blank), so an
+      // unaffirmed recovery value can neither replace another writer's
+      // authored value nor be authored by the next save.
+      function reconcileDetails(stored) {
+        const outstanding = outstandingDetails(stored);
+        for (const detail of EXPEDITION_DETAILS) {
+          if (affirmed.has(detail) && detailComplete(detail)) continue;
+          const value = outstanding.includes(detail) ? undefined : stored[detail];
+          if (detail === 'coordinates') {
+            $('fmLat').value = value?.lat ?? '';
+            $('fmLng').value = value?.lng ?? '';
+          } else $(DETAIL_INPUTS[detail][0]).value = value || '';
+          if (value !== undefined && detailComplete(detail)) affirmed.add(detail);
+          else affirmed.delete(detail);
+        }
+        placeholderCodeLoaded = false;
+        storedShared = stored;
+        updateLocaleChip();
       }
 
       // ---- key facts (optional rows, per locale) ----
@@ -2265,13 +2296,24 @@
         const categories = categoriesRaw ? categoriesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const tags = tagsRaw ? tagsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const lat = $('fmLat').value, lng = $('fmLng').value;
-        if (unfinished && Boolean(lat) !== Boolean(lng)) unfinished.coordinates = { lat, lng };
+        // #705: only an affirmed, complete detail is sent. Any other visible
+        // value (a recovered copy not yet affirmed, `xx`, half a point) stays in
+        // this browser's `unfinished` record, so the server keeps or makes the
+        // detail outstanding instead of authoring it.
+        const sendable = (detail) => affirmed.has(detail) && detailComplete(detail);
+        if (unfinished && (lat || lng) && !sendable('coordinates')) unfinished.coordinates = { lat, lng };
+        if (unfinished) {
+          for (const detail of ['date', 'countryCode', 'region']) {
+            const typed = $(DETAIL_INPUTS[detail][0]).value;
+            if (typed.trim() && !sendable(detail)) (unfinished.details ||= {})[detail] = typed;
+          }
+        }
 
         const shared = {
-          date: $('fmDate').value || undefined,
-          countryCode: $('fmCountryCode').value.trim().toUpperCase() || undefined,
-          region: $('fmRegion').value || undefined,
-          coordinates: lat && lng ? { lat: parseFloat(lat), lng: parseFloat(lng) } : undefined,
+          date: sendable('date') ? $('fmDate').value : undefined,
+          countryCode: sendable('countryCode') ? $('fmCountryCode').value.trim().toUpperCase() : undefined,
+          region: sendable('region') ? $('fmRegion').value : undefined,
+          coordinates: sendable('coordinates') ? { lat: parseFloat(lat), lng: parseFloat(lng) } : undefined,
           stops: collectStops(unfinished),
           route: $('fmRoute').value.trim() || undefined,
           categories,
@@ -2861,7 +2903,7 @@
           return false;
         }
         const cleanDraft = direct && !guard.isDirty() && currentTk && !pendingSaves && writeRecovery.settled() && collectDraft();
-        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts
+        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts && !strayProvenance
           && (acknowledgedGeneration === guard.snapshot() || redundantCopy(cleanDraft, writeRecovery.exportState()))) {
           showErr('');
           setStatus('');
@@ -3424,7 +3466,7 @@
         if ($('fmCategories')) $('fmCategories').value = Array.isArray(shared.categories) ? shared.categories.join(', ') : '';
         if ($('fmTags')) $('fmTags').value = Array.isArray(shared.tags) ? shared.tags.join(', ') : '';
 
-        installDetails(shared, post.unfinished?.coordinates, options);
+        installDetails(shared, post.unfinished, options);
         $('fmRoute').value = shared.route || '';
         // Unconditional, like every other shared field above: a restore payload
         // without the key must untick the box, not keep the previous post's.
@@ -3527,6 +3569,7 @@
           isPublished = post.publication?.availability === 'available' ? post.publication.status === 'published' : null;
           populateForm(post);
           storedShared = post.shared;
+          strayProvenance = hasProvenanceKey(post.shared) && !isProvenance(post.shared?.coordinates?.generated);
         } catch (error) {
           isPublished = wasPublished;
           console.error('Post form population failed', error);

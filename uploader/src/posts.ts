@@ -636,9 +636,13 @@ function expeditionDetails(payload: DraftShared, existing: PostShared | undefine
     return sent;
   }
   const date = resolve('date'), countryCode = resolve('countryCode'), region = resolve('region'), point = resolve('coordinates');
-  // The point keeps its other keys (the sent point's, else the one stored);
   // `generated` is server-owned and recomputed, absent when nothing is outstanding.
-  const { generated: _previous, ...rest } = payload.coordinates ?? point;
+  // An unchanged numeric point keeps the stored point's other keys (the sent
+  // point's keys of the same name win), so a client that rebuilds only
+  // `lat`/`lng` loses nothing; a changed point takes the sent point's keys.
+  const stored = existing?.coordinates;
+  const unchanged = stored !== undefined && samePoint(point, stored);
+  const { generated: _previous, ...rest } = { ...(unchanged ? stored : {}), ...(payload.coordinates ?? point) };
   const provenance = provenanceFor(outstanding);
   return { date, countryCode, region, coordinates: { ...rest, lat: point.lat, lng: point.lng, ...(provenance ? { generated: provenance } : {}) } };
 }
