@@ -617,6 +617,7 @@ async function loadEditor(options: EditorOptions = {}) {
   for (const file of ['journeys-ui.js', 'waypoint-lookup.js', 'editor-stop-route.js', 'posts-filter.js', 'editor-title-image.js', 'gallery-fence.js', 'gallery-metadata-warnings.js', 'media-api.js', 'gallery-library.js', 'editor-galleries.js', 'editor-linter.js', 'llm.js', 'editor-excerpt.js', 'country-centers.js', 'country-coordinates.js', 'tabs.js', 'editor-review.js', 'editor-translation.js', 'editor-draft.js', 'editor-alt-audit.js', 'editor-inspector.js', 'image-markdown.js']) {
     runBrowserScript(file, ctx);
   }
+  runBrowserScript('body-photo.js', ctx);
   if (options.review) (ctx.LLM as { reviewStory: Review }).reviewStory = options.review;
   if (options.update && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'updateArticlePracticalDetails', options.update);
   if (options.ask && ctx.LLM && typeof ctx.LLM === 'object') Reflect.set(ctx.LLM, 'askReviewFollowUp', options.ask);
@@ -6202,6 +6203,66 @@ describe('story images come from the library; body photos keep upload and Sugges
     expect(h.editors[0]!.value()).toContain('![Cenote im Morgenlicht](https://img/uploaded)');
     expect(h.api.buildPayload().de.images[landed.src]).toEqual({ width: 800, height: 600 });
   });
+
+  it.each(['selection', 'edit then undo', 'owner during analysis', 'failed analysis'])(
+    'requires a fresh caret for an accepted upload after %s, without resending', async phase => {
+      const sent = Promise.withResolvers<typeof landed>();
+      const analysis = Promise.withResolvers<Response>();
+      let uploads = 0, analyzing = false;
+      const h = await loadEditor({
+        upload: () => { uploads++; return sent.promise; },
+        galleryFetch: async (_url, init) => {
+          if (analyzing) return analysis.promise;
+          return response(await analyzeGallerySource(JSON.parse(String(init?.body)).bodyMarkdown));
+        },
+      });
+      h.api.populateForm(fullPair());
+      const field = h.editors[0]!, cm = field.codemirror;
+      const original = 'An entire new paragraph';
+      field.value(original);
+      cm.setCursor(cm.posFromIndex(0));
+      await settle();
+      Reflect.set(h.el('deBodyImgFile'), 'files', [new File(['photo'], 'First.jpg')]);
+      h.el('deBodyImgAlt').value = 'Original alt';
+      h.el('deBodyImgUpload').click();
+      const newer = new File(['other'], 'Second.jpg');
+      Reflect.set(h.el('deBodyImgFile'), 'files', [newer]);
+      h.el('deBodyImgAlt').value = 'Newer alt';
+      if (phase === 'selection') cm.setSelection(cm.posFromIndex(0), cm.posFromIndex(original.length));
+      else if (phase === 'edit then undo') {
+        cm.replaceRange('X', cm.posFromIndex(0), cm.posFromIndex(0));
+        cm.undo();
+      } else analyzing = true;
+      sent.resolve(landed);
+      await settle();
+      if (analyzing) {
+        analyzing = false;
+        if (phase === 'owner during analysis') {
+          vm.runInContext('writeRecovery.observeOwner(null); writeRecovery.resumeOwner(writeRecovery.ownerId(), writeRecovery.ownerEpoch())', h.ctx);
+          analysis.resolve(response(await analyzeGallerySource(original)));
+        } else analysis.reject(new Error('offline'));
+      }
+      await settle();
+      const action = h.created.find(node => node.tagName === 'BUTTON' && node.textContent === ui.en['editor.chrome.uploadInsert'])!;
+      expect(action.isConnected).toBe(true);
+      expect(field.value()).toBe(original);
+      expect(h.api.buildPayload().de.images[landed.src]).toBeUndefined();
+      expect(h.el('deBodyImgFile')).toHaveProperty('files.0', newer);
+      expect(h.el('deBodyImgAlt').value).toBe('Newer alt');
+      if (phase === 'selection') {
+        action.click(); await settle();
+        expect(field.value()).toBe(original);
+        expect(action.isConnected).toBe(true);
+      }
+      cm.setCursor(cm.posFromIndex(original.length));
+      action.click(); await settle();
+      expect(field.value()).toBe(original + '![Original alt](https://img/uploaded)');
+      expect(h.api.buildPayload().de.images[landed.src]).toEqual({ width: 800, height: 600 });
+      expect(action.isConnected).toBe(false);
+      expect(uploads).toBe(1);
+      cm.undo();
+      expect(field.value()).toBe(original);
+    });
 
   it('inserts nothing when the account changed while a body upload was pending', async () => {
     const h = await loadEditor({ upload: async ({ recovery }) => {

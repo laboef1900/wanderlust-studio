@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, type APIResponse, type Locator, type Page } from '@playwright/test';
+import sharp from 'sharp';
 import { ui } from '../../site/src/i18n/ui.js';
 import { pgPageStore } from '../src/pages.js';
 import { startStudio, type StudioFixture } from './fixture.js';
@@ -14,7 +15,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await studio?.close(); });
 
-async function openEditor(page: Page, path: string, ...expectedErrors: string[]) {
+async function openEditor(studio: StudioFixture, page: Page, path: string, ...expectedErrors: string[]) {
   const context = page.context(), errors: string[] = [], writes: string[] = [];
   await context.route(url => ![studio.base, studio.imageBase].includes(url.origin), route => route.abort());
   await page.goto(studio.base + '/login?next=/admin/pages.html');
@@ -93,7 +94,7 @@ const storedPage = async (key: string) => (await studio.pool.query(
 
 test('a slow page decision preserves the local copy; replacing edits with a revision takes fresh consent', async ({ page, context }) => {
   const path = '/admin/about.html?key=contact', put = 'PUT /pages/contact';
-  const check = await openEditor(page, path);
+  const check = await openEditor(studio, page, path);
   await expect(title(page)).toHaveValue('First contact');
   await title(page).fill('Local contact');
   await page.locator('#deSlug').fill('local-contact');
@@ -174,7 +175,7 @@ test('a slow page decision preserves the local copy; replacing edits with a revi
 
 test('a profile conflict cannot dismiss an unseen About draft while the manuscript loads', async ({ page, context }) => {
   const path = '/admin/about.html';
-  const check = await openEditor(page, path, '409 /settings/identity');
+  const check = await openEditor(studio, page, path, '409 /settings/identity');
   await expect(page.locator('#saveBtn')).toBeEnabled();
   await title(page).fill('Unpublished biography');
   await expect.poll(() => records(page, 'page:about')).toMatchObject([{ title: 'Unpublished biography' }]);
@@ -211,7 +212,7 @@ test('a profile conflict cannot dismiss an unseen About draft while the manuscri
 });
 
 test('navigation saved in another tab invalidates Delete until the new link is reviewed', async ({ page, context }) => {
-  const check = await openEditor(page, '/admin/about.html?key=privacy', '409 /pages/privacy'), del = 'DELETE /pages/privacy';
+  const check = await openEditor(studio, page, '/admin/about.html?key=privacy', '409 /pages/privacy'), del = 'DELETE /pages/privacy';
   await expect(title(page)).toHaveValue('Privacy notice');
   const remove = page.locator('#deleteBtn'), dialog = page.getByRole('dialog', { name: 'Delete page' });
   await remove.press('Enter');
@@ -258,7 +259,7 @@ test('navigation saved in another tab invalidates Delete until the new link is r
 
 test('typing while the conflict reload waits for GPX remains dirty and recoverable, without replay', async ({ page, context }) => {
   const endpoint = `/posts/${studio.tk}`, path = `/admin/editor.html?tk=${studio.tk}`, put = 'PUT ' + endpoint;
-  const check = await openEditor(page, path, `409 ${endpoint}`);
+  const check = await openEditor(studio, page, path, `409 ${endpoint}`);
   const other = await context.newPage();
   await other.goto(studio.base + path);
   for (const tab of [page, other]) await expect(tab.locator('#gpxRouteStatus')).toHaveText('No route attached');
@@ -300,7 +301,7 @@ test('typing while the conflict reload waits for GPX remains dirty and recoverab
 });
 
 test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo', async ({ page }) => {
-  const check = await openEditor(page, '/admin/about.html?key=legal');
+  const check = await openEditor(studio, page, '/admin/about.html?key=legal');
   await expect(page.locator('#saveBtn')).toBeEnabled();
   await writeBody(page, 'Old selection');
   await page.keyboard.press('ControlOrMeta+a');
@@ -326,7 +327,7 @@ test('stale Markdown analysis leaves typing alone; a fresh link takes one Undo',
 test('an expired session during draft consent cannot reveal or dismiss a private page copy', async ({ page, context }) => {
   const path = '/admin/about.html?key=legal';
   const list = '/pages/legal/revisions';
-  const check = await openEditor(page, path, `401 ${list}`);
+  const check = await openEditor(studio, page, path, `401 ${list}`);
   const stored = await storedPage('legal');
   await expect(title(page)).toHaveValue(stored.title);
   await title(page).fill('Private local heading');
@@ -375,7 +376,7 @@ test('an expired session during draft consent cannot reveal or dismiss a private
 });
 
 test('a German-only save leaves an English draft recoverable after English is re-enabled', async ({ page, context }) => {
-  const check = await openEditor(page, '/admin/pages.html', '409 /pages/contact', '409 /pages/contact');
+  const check = await openEditor(studio, page, '/admin/pages.html', '409 /pages/contact', '409 /pages/contact');
   const path = studio.base + '/admin/about.html?key=contact';
   const switchLanguages = async (locales: string[]) => {
     const response = await context.request.put(studio.base + '/language', {
@@ -451,7 +452,7 @@ test('a German-only save leaves an English draft recoverable after English is re
 });
 
 test('an old revision arriving while first Publish is pending cannot replace the locked slug', async ({ page }) => {
-  const check = await openEditor(page, '/admin/about.html?key=legal');
+  const check = await openEditor(studio, page, '/admin/about.html?key=legal');
   const slug = page.locator('#deSlug');
   await expect(slug).toHaveValue('legal');
   await slug.fill('legal-notice');
@@ -498,4 +499,139 @@ test('an old revision arriving while first Publish is pending cannot replace the
   expect((await saved).status()).toBe(200);
   expect(await storedPage('legal')).toMatchObject({ title: 'Legal notice', slug: 'legal-notice' });
   check('PUT /pages/legal', 'POST /pages/legal/publish', 'PUT /pages/legal');
+});
+
+// Separate real Studio instances keep these sessions and revisions independent
+// of the suite's other logins without weakening the production login limiter.
+const interruption = test.extend<{ instance: StudioFixture }>({
+  instance: async ({}, use) => {
+    const instance = await startStudio();
+    try { await use(instance); }
+    finally { await instance.close(); }
+  },
+});
+
+async function seedContact(studio: StudioFixture, scenario: string) {
+  const pages = pgPageStore(studio.pool);
+  for (const version of ['Earlier', 'Latest']) {
+    await pages.save({ key: 'contact', de: { locale: 'de', slug: 'contact', title: `${version} ${scenario}`,
+      bodyMarkdown: `${version} paragraph`, images: {} } });
+  }
+  return pages;
+}
+
+for (const delivery of ['upload', 'receipt'] as const) {
+  interruption(`a delayed ${delivery} cannot replace the selection after a page revision`, async ({ page, instance }) => {
+    const pages = await seedContact(instance, delivery);
+    const receipt = delivery === 'receipt';
+    const check = await openEditor(instance, page, '/admin/about.html?key=contact', ...(receipt ? ['503 /upload'] : []));
+    await expect(title(page)).toHaveValue(`Latest ${delivery}`);
+    await page.locator('#deMarkdownMode').click();
+    await page.locator('#dePhotoToggle').click();
+    const name = `coast-${delivery}.png`;
+    await page.locator('#deBodyImgFile').setInputFiles({ name, mimeType: 'image/png',
+      buffer: await sharp({ create: { width: 320, height: 240, channels: 3, background: '#416486' } }).png().toBuffer() });
+    await page.locator('#deBodyImgAlt').fill('Initial photo');
+    let sends = 0;
+    const upload = instance.base + '/upload';
+    page.on('request', request => { if (request.url() === upload) sends++; });
+    if (receipt) {
+      // The file really landed. Only the response was lost.
+      await page.route(upload, async route => {
+        const accepted = await route.fetch();
+        expect((await accepted.json()).state).toBe('accepted');
+        await route.fulfill({ status: 503, json: {} });
+      }, { times: 1 });
+    }
+    const paragraph = 'An entire newly written paragraph';
+    const selection = () => source(page).evaluate(el =>
+      (el as HTMLElement & { CodeMirror: { getSelection(): string } }).CodeMirror.getSelection());
+    let src = '';
+    const button = page.locator('#deBodyImgUpload');
+    await whileHeld(page, receipt ? '**/upload/receipts/*' : upload, () => button.click(), async response => {
+      const body = await response.json();
+      expect(body.state).toBe('accepted');
+      src = (receipt ? body.result : body).src;
+      await page.getByRole('button', { name: /Restore the revision/ }).first().click();
+      await page.getByRole('button', { name: 'Load revision' }).click();
+      await expect(title(page)).toHaveValue(`Earlier ${delivery}`);
+      if (receipt) await page.setViewportSize({ width: 320, height: 800 });
+      await writeBody(page, paragraph);
+      await page.keyboard.press('ControlOrMeta+a');
+      expect(await selection()).toBe(paragraph);
+    });
+    const insert = page.getByRole('button', { name: 'Insert uploaded photo' });
+    await expect(insert).toBeVisible();
+    await expect(source(page).locator('textarea')).toBeFocused();
+    expect(await manuscript(page)).toBe(paragraph);
+    expect(await selection()).toBe(paragraph);
+    await insert.scrollIntoViewIfNeeded();
+    await fits(insert);
+    await insert.press('Enter');
+    await expect(page.getByText(ui.en['editor.chrome.uploadCaretRequired'])).toBeVisible();
+    expect(await selection()).toBe(paragraph);
+    if (receipt) {
+      await page.getByRole('button', { name: 'Dismiss', exact: true }).press('Enter');
+    } else {
+      await page.keyboard.press('ArrowRight');
+      await insert.press('Enter');
+      await expect.poll(() => manuscript(page)).toBe(`${paragraph}![Initial photo](${src})`);
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect.poll(() => manuscript(page)).toBe(paragraph);
+      await page.keyboard.press('ControlOrMeta+Shift+z');
+    }
+    await expect(insert).toHaveCount(0);
+    await expect(button).toBeEnabled();
+    const expected = receipt ? paragraph : `${paragraph}![Initial photo](${src})`;
+    await expect.poll(() => manuscript(page)).toBe(expected);
+    await savePage(page);
+    const saved = (await pages.get('contact')).de;
+    expect(saved?.bodyMarkdown).toBe(expected);
+    expect(saved?.images).toEqual(receipt ? {} : { [src]: { width: 320, height: 240 } });
+    expect(sends).toBe(1);
+    check('PUT /pages/contact');
+  });
+}
+
+interruption('Check again recovers revision history when the page read after login failed', async ({ page, context, instance }) => {
+  const pages = await seedContact(instance, 'recovery');
+  const read = instance.base + '/pages/contact', list = read + '/revisions';
+  const release = Promise.withResolvers<void>();
+  let lists = 0;
+  page.on('request', request => { if (request.url() === list) lists++; });
+  await page.route(list, async route => { await release.promise; await route.continue(); }, { times: 1 });
+  const check = await openEditor(instance, page, '/admin/about.html?key=contact',
+    '401 /pages/contact/revisions', 'net::ERR_CONNECTION_RESET /pages/contact');
+  try {
+    await expect(title(page)).toHaveValue('Latest recovery');
+    await expect.poll(() => lists).toBe(1);
+    await title(page).fill('Private edits');
+    await context.clearCookies();
+  } finally { release.resolve(); }
+  const resume = page.getByText(ui.en['editor.chrome.writeResume'], { exact: true });
+  await expect(resume).toBeVisible();
+  const login = await context.request.post(instance.base + '/login', {
+    headers: { Origin: instance.base }, data: { username: instance.username, password: instance.password },
+  });
+  expect(login.ok()).toBe(true);
+  await page.route(read, route => route.abort('connectionreset'), { times: 1 });
+  await Promise.all([page.waitForEvent('requestfailed', request => request.url() === read), resume.click()]);
+  const again = page.getByText(ui.en['editor.chrome.writeCheckAgain'], { exact: true });
+  await expect(again).toBeEnabled();
+  expect(lists).toBe(1);
+  await whileHeld(page, read, () => again.press('Enter'), async () => {
+    expect(lists).toBe(1);
+    await expect(title(page)).toHaveValue('Private edits');
+  });
+  const revision = page.getByRole('button', { name: /Restore the revision/ }).first();
+  await expect(revision).toBeVisible();
+  await revision.press('Enter');
+  const decision = page.getByRole('dialog', { name: 'Load revision into the editor?' });
+  await expect(decision).toHaveAccessibleDescription(/Earlier recovery.*unsaved changes/);
+  await page.keyboard.press('Escape');
+  await expect(decision).toBeHidden();
+  await expect(title(page)).toHaveValue('Private edits');
+  expect((await pages.get('contact')).de?.title).toBe('Latest recovery');
+  expect(lists).toBe(2);
+  check();
 });

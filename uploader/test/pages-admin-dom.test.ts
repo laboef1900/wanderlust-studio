@@ -123,7 +123,7 @@ async function editor(key = 'contact', status = 'draft', prepare = false, option
   // admin-ui.js first: build-reporting.js formats through AdminFormat. No RichTextEditor is
   // installed, so the production bridge falls back to the Markdown view, as in the story editor's tests.
   for (const file of ['admin-ui.js', 'build-reporting.js', 'draft-guard.js', 'language.js', 'tabs.js', 'link-dialog.js', 'editor-rich-bridge.js', 'manuscript-bar.js', 'media-api.js', 'gallery-library.js', 'posts-filter.js', 'pages-ui.js', 'about-equipment.js', 'gallery-fence.js', 'gallery-metadata-warnings.js', 'write-recovery.js']) vm.runInContext(browserScript(file), context);
-  for (const file of ['upload-recovery.js', 'image-markdown.js']) vm.runInContext(browserScript(file), context);
+  for (const file of ['upload-recovery.js', 'image-markdown.js', 'body-photo.js']) vm.runInContext(browserScript(file), context);
   vm.runInContext(browserScript('about-portrait.js'), context);
   if (options.nativeConfirm) vm.runInContext(browserScript('admin-confirm.js'), context);
   // The page script is a module (it imports the gallery fence); run its body.
@@ -298,6 +298,64 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.beforeUnload().defaultPrevented).toBe(true);
     expect(h.reads()).toBe(2);
     expect(lists).toBe(2);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it.each(['present', 'deleted', 'offline', '404', 'other owner'])(
+    'recovers interrupted revisions only from an accepted Check again after Continue loses connection: %s', async outcome => {
+      let lists = 0, reads = 0;
+      const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision], intercept(url, init) {
+        if (url.endsWith('/revisions') && ++lists === 1) return response({}, 401);
+        if (url !== '/pages/contact' || init.method || ++reads === 1) return;
+        if (reads === 2 || outcome === 'offline') throw new TypeError('Connection lost');
+        if (outcome === 'deleted') return response(absentContact());
+        if (outcome === '404') return response({}, 404);
+        if (outcome === 'other owner') return response({ ...absentContact(), updatedAt: stamp, ownerUserId: otherOwner });
+      } });
+      expect(h.resume().hidden).toBe(false);
+      h.el('deTitle').value = 'Unsaved heading'; h.el('deTitle').fire('input');
+      h.flushStash();
+      const draft = [...h.storage];
+      h.resume().click(); await settle();
+      expect(h.resume().hidden).toBe(true);
+      expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeUnknown);
+      expect(h.reads()).toBe(2);
+      expect(lists).toBe(1);
+      h.check().click(); await settle();
+      expect(h.reads()).toBe(3);
+      expect(h.resume().hidden).toBe(outcome !== 'other owner');
+      expect(h.el('revisionsCard').hidden).toBe(outcome !== 'present');
+      if (outcome === 'present') {
+        expect(h.el('revisionsList').textContent).toContain(revision.title);
+        h.restore().click(); await settle();
+        expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+        await answer(h.dom, 'cancel');
+        expect([...h.storage]).toEqual(draft);
+      }
+      expect(lists).toBe(outcome === 'present' ? 2 : 1);
+      expect(h.el('deTitle').value).toBe('Unsaved heading');
+      expect(h.editors[0]!.value()).toBe('de body');
+      expect(h.beforeUnload().defaultPrevented).toBe(true);
+      expect(pageWrites(h.requests)).toEqual([]);
+    });
+
+  it('does not resume history from a stale probe rejected after a pristine Save conflict', async () => {
+    let lists = 0, reads = 0;
+    const h = await editor('contact', 'draft', false, { revisions: [revision], intercept(url, init) {
+      if (url.endsWith('/revisions') && ++lists === 1) return response({}, 503);
+      if (url !== '/pages/contact') return;
+      if (init.method === 'PUT') return response({ code: 'conflict' }, 409);
+      if (++reads === 2) return response({}, 401);
+      if (reads > 2) return response({ ...absentContact(), updatedAt: '2026-10-28T00:00:00.000Z' });
+    } });
+    h.el('saveBtn').click(); await settle();
+    expect(h.resume().hidden).toBe(false);
+    h.resume().click(); await settle();
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(4);
+    expect(h.dom.document.querySelector('.write-recovery')!.textContent).toContain(copy.en.writeUnknown);
+    expect(h.el('revisionsCard').hidden).toBe(true);
+    expect(lists).toBe(1);
     expect(pageWrites(h.requests)).toHaveLength(1);
   });
 

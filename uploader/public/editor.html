@@ -788,6 +788,7 @@
     <script src="/admin/country-centers.js"></script>
     <script src="/admin/country-coordinates.js"></script>
     <script src="/admin/image-markdown.js"></script>
+    <script src="/admin/body-photo.js"></script>
     <!-- PostsFilter.thumbUrl(): the hero focal-point control needs the same
          never-upscale variant rule the posts list uses. -->
     <script src="/admin/posts-filter.js"></script>
@@ -2092,7 +2093,7 @@
       // between its fences it is a photo line the renderer ignores. Then it
       // goes after the block instead, on its own line. (Both edits fire a
       // CodeMirror change → marks the guard dirty.) Resolves true once written.
-      async function insertBodyImage(locale, image, alt) {
+      async function insertBodyImage(locale, image, alt, currentUpload) {
         const statusEl = $(locale + 'BodyImgStatus');
         const cm = mdeFor(locale).codemirror;
         const md = ImageMarkdown.image(alt, image.src);
@@ -2102,10 +2103,18 @@
         let spot;
         try { spot = await GalleryFence.insertBlockAt(snapshot, cm.indexFromPos(cm.getCursor()), md); }
         catch (error) {
+          // Upload retries need a fresh, explicit position. Do not leave a
+          // second gallery retry that bypasses the pending photo's guard.
+          if (currentUpload) {
+            if (error?.status === 401) guard.redirectToLogin();
+            else statusEl.textContent = EditorGalleryCopy.en.analysisFailed;
+            return false;
+          }
           galleryFailure(locale, error, () => { void insertBodyImage(locale, image, alt); });
           statusEl.appendChild(document.createTextNode(' ' + md));
           return false;
         }
+        if (currentUpload && !currentUpload()) return false;
         if (galleryRevision[locale] !== revision || cm.getValue() !== snapshot || JSON.stringify(cm.listSelections()) !== JSON.stringify(selection)) {
           statusEl.textContent = EditorGalleryCopy.en.stale + ' ' + md;
           return false;
@@ -2140,29 +2149,15 @@
         const slugFieldId = locale === 'de' ? 'slugFieldDe' : 'slugFieldEn';
         const slug = $(slugFieldId).value.trim();
         if (!slug) { showErr('Fill in Permalink (' + locale.toUpperCase() + ') before uploading a photo.'); return; }
-        const fileInput = $(locale + 'BodyImgFile');
-        const altInput = $(locale + 'BodyImgAlt');
         const statusEl = $(locale + 'BodyImgStatus');
-        const file = fileInput.files[0];
-        if (!file) { statusEl.textContent = 'Pick a file first.'; return; }
-
-        const imgSlug = file.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase();
-        statusEl.textContent = 'Uploading…';
-
-        const ownerId = writeRecovery.ownerId();
-        const alt = altInput.value;
-
         try {
-          const body = await UploadRecovery.run({
-            file, fields: { key: 'trips/' + slug + '/' + imgSlug, alt }, ownerId, recovery: writeRecovery,
-            status: statusEl, button: $(locale + 'BodyImgUpload'), copy: editorCopy,
-            onUnauthed: () => guard.redirectToLogin(),
+          const inserted = await BodyPhoto.upload({
+            cm: mdeFor(locale).codemirror, fileInput: $(locale + 'BodyImgFile'), altInput: $(locale + 'BodyImgAlt'),
+            button: $(locale + 'BodyImgUpload'), status: statusEl, prefix: 'trips/' + slug + '/',
+            recovery: writeRecovery, copy: editorCopy, onUnauthed: () => guard.redirectToLogin(),
+            focus: bodyEditors[locale].focus,
+            insert: (photo, alt, current) => insertBodyImage(locale, photo, alt, current),
           });
-          if (!body || !writeRecovery.canAdopt(ownerId)) return;
-          const inserted = await insertBodyImage(locale, body, alt);
-          // Clear only what this upload consumed; a newer pick or alt stays.
-          if (fileInput.files[0] === file) fileInput.value = '';
-          if (altInput.value === alt) altInput.value = '';
           if (inserted) finishPhotoInsert(locale);
         } catch (e) {
           statusEl.textContent = refusal('upload the photo', { error: e && e.message });

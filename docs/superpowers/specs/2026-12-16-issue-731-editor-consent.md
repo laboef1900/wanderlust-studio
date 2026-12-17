@@ -125,3 +125,10 @@ The `febc0413` review verified D13's original case and identified two interactio
 * An installed page with an unsafe restored base still has a revision history. Do not equate a blocked write with an absent page. Allow D13's one list refresh after validated Continue for that installed page, without making any action eligible before explicit reconciliation. Keep uninstalled, deleted and actively loading cases fenced. Test a missing-base restore, interrupted first list, Continue and both explicit resolution choices: fresh revisions accessible, no automatic write.
 
 Pages owns both client guards and focused tests. Main verifies the integrated outcome. No changes to persisted formats or HTTP contracts.
+
+## D15 — protect photo insertion and recover interrupted revision history
+
+* In Pages and Stories, an inline upload or receipt does not authorize replacing a different selection. Bind insertion to the original manuscript and range through all waits, including Story gallery analysis. An edit followed by Undo still invalidates the target. Keep the accepted photo available for one explicit insertion at a fresh, unselected caret or dismissal, without retransmission. Preserve the text, undo history, image map, focus, newer file/alt choices and existing owner checks. The pending choice is local to the editor, not a persistent upload queue.
+* When an interrupted revision list outlives sign-in, a failed Continue read does not end recovery. Let a successful same-owner **Check again** establish that the page still exists and request the missing list once. Do not refresh from a stale comparison, failed or absent page, repeat an active or completed list, replace the form, or replay a write.
+
+Exercise both delayed upload delivery and receipt recovery in Chromium with a nonempty selection. Cover interrupted history with a dirty page, real session loss and manual retry. These are client-only changes: the existing upload, authorization and page contracts are unchanged. Roll back the client together; no data migration is needed.

@@ -261,6 +261,7 @@
     <script src="/admin/media-picker.js"></script>
     <script src="/admin/upload-recovery.js"></script>
     <script src="/admin/image-markdown.js"></script>
+    <script src="/admin/body-photo.js"></script>
     <!-- PostsFilter.thumbUrl(): the Visual view's gallery previews use the same
          never-upscale variant rule the posts list does. -->
     <script src="/admin/posts-filter.js"></script>
@@ -522,35 +523,27 @@
       function setStatus(msg) { $('actionStatus').textContent = msg; }
 
       async function uploadBodyImg(locale) {
-        const fileInput = $(locale + 'BodyImgFile'), altInput = $(locale + 'BodyImgAlt'), statusEl = $(locale + 'BodyImgStatus');
-        const file = fileInput.files[0];
-        if (!file) { statusEl.textContent = 'Pick a file first.'; return; }
-        const imgSlug = file.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase();
-        statusEl.textContent = 'Uploading…';
-        const ownerId = writeRecovery.ownerId();
-        const alt = altInput.value;
+        const statusEl = $(locale + 'BodyImgStatus');
+        const editor = bodyEditors[locale];
+        const cm = mdeFor(locale).codemirror;
         try {
-          const body = await UploadRecovery.run({
-            file, fields: { key: 'pages/' + KEY + '/' + imgSlug, alt }, ownerId, recovery: writeRecovery,
-            status: statusEl, button: $(locale + 'BodyImgUpload'), copy: editorCopy,
-            onUnauthed,
+          const inserted = await BodyPhoto.upload({
+            cm, fileInput: $(locale + 'BodyImgFile'), altInput: $(locale + 'BodyImgAlt'),
+            button: $(locale + 'BodyImgUpload'), status: statusEl, prefix: 'pages/' + KEY + '/',
+            recovery: writeRecovery, copy: editorCopy, onUnauthed, focus: editor.focus,
+            insert(body, alt) {
+              (locale === 'de' ? deImages : enImages)[body.src] = {
+                width: body.width, height: body.height,
+                ...(body.format === 'jpeg' ? { format: body.format } : {}),
+              };
+              cm.replaceSelection(ImageMarkdown.image(alt, body.src));
+              statusEl.textContent = 'Inserted: ' + body.src;
+              return true;
+            },
           });
-          if (!body || !writeRecovery.canAdopt(ownerId)) return;
-          (locale === 'de' ? deImages : enImages)[body.src] = {
-            width: body.width,
-            height: body.height,
-            ...(body.format === 'jpeg' ? { format: body.format } : {}),
-          };
-          // The caret is mirrored between the two views, so this goes in where the
-          // author is writing in either one; the CodeMirror change marks the guard dirty.
-          mdeFor(locale).codemirror.replaceSelection(ImageMarkdown.image(alt, body.src));
-          statusEl.textContent = 'Inserted: ' + body.src;
-          // Clear only what this upload consumed; a newer pick or alt stays.
-          if (fileInput.files[0] === file) fileInput.value = '';
-          if (altInput.value === alt) altInput.value = '';
-          // The tray has done its job: back to writing, right after the photo.
+          if (!inserted) return;
           closePhotoPanel(locale);
-          bodyEditors[locale].focus();
+          editor.focus();
         } catch (e) {
           const detail = String(e?.message || e);
           statusEl.textContent = 'Could not upload the photo: ' + detail + (detail.endsWith('.') ? '' : '.');
@@ -716,8 +709,8 @@
       });
 
       // ---- revisions (#141): same shape as the post editor's card ----
-      // Keep the latest request even on failure. Only a later Continue may
-      // retry it; an empty list is complete and a receipt starts its own read.
+      // A validated recovery read in a later owner epoch can retry an
+      // interrupted list. Empty lists are complete; receipts start their own read.
       let revisionRead = null;
       function resumeRevisions(current = storedPage) {
         // The validated read can confirm deletion even while the old page

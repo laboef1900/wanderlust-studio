@@ -133,6 +133,11 @@ library and leave the alt field empty, that photo's Media alt text for the langu
 Pasted `<BodyImage …/>` tags (for example from an MDX backup) are converted to a markdown image
 on save.
 
+If you change the manuscript or move the selection while a photo uploads in a story
+or page, Studio keeps the uploaded photo in Media without replacing your text.
+Place the cursor without selecting text and choose **Insert uploaded photo**, or
+choose **Dismiss** to keep writing without it. Neither action uploads the file again.
+
 > Inline uploads need that language's permalink filled in first, because it names the storage key
 > (`trips/<slug>/<name>`, lowercase `a–z 0–9 / _ -`). Upload before publishing, or the URLs 404.
 

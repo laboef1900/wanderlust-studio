@@ -416,9 +416,13 @@ window.WriteRecovery = (function () {
         if (!canAdopt(body.ownerUserId)) { observeOwner(body.ownerUserId); return false; }
         if (!validContent(body) || options.validateStored && !options.validateStored(body, resource())
           || !(body.lastSaveId === null || (options.kind === 'pages' ? uuid.test(body.lastSaveId) : typeof body.lastSaveId === 'string'))) throw new Error('unsupported');
-        onRead?.(body);
         const matched = attempts.find(attempt => attempt.saveId === body.lastSaveId && attempt.resource === resource());
-        if (matched) return await adopt(body, matched, false, checked) && (awaitingId === null || matched.saveId === awaitingId);
+        if (matched) {
+          const adopted = await adopt(body, matched, false, checked);
+          // An incomplete receipt can still provide a current stored comparison.
+          if (adopted || comparison === body) onRead?.(body);
+          return adopted && (awaitingId === null || matched.saveId === awaitingId);
+        }
         // A 409 may be the replay of our own commit. Only an unmatched,
         // strictly newer page proves supersession, even on a later Check again.
         if (pristineSave?.conflict && !options.guard.isDirty() && body.updatedAt !== options.base()) {
@@ -436,6 +440,7 @@ window.WriteRecovery = (function () {
           status = attempts.some(pendingAttempt) ? copy.writeNotVisible : '';
           render();
         }
+        onRead?.(body);
         return false;
       } catch (_) { status = copy.writeUnknown; render(); return false; }
       finally { clearTimeout(timer); }
@@ -512,7 +517,15 @@ window.WriteRecovery = (function () {
       busy = true;
       try { return await probe(checked, null, onRead); } finally { busy = false; render(); }
     }
-    check.addEventListener('click', () => checkStored(true));
+    async function checkAgain() {
+      // A failed Continue leaves Check again as the way to finish recovery.
+      // Only this check's accepted read establishes presence, never a prior comparison.
+      const epoch = ownerEpoch;
+      let current;
+      await checkStored(true, body => { current = body; });
+      if (current && !paused && epoch === ownerEpoch) options.onResumed?.(current);
+    }
+    check.addEventListener('click', checkAgain);
     resume.addEventListener('click', async () => {
       const epoch = ownerEpoch;
       if (!paused || busy || resumingEpoch === epoch) return;
@@ -531,11 +544,7 @@ window.WriteRecovery = (function () {
           pauseMessage = '';
         }
         paused = false; render();
-        // Only this Continue's validated read establishes presence. A retained
-        // comparison can outlive a failed probe or a return to the local base.
-        let current;
-        await checkStored(true, body => { current = body; });
-        if (current && !paused && epoch === ownerEpoch) options.onResumed?.(current);
+        await checkAgain();
       } catch (_) { /* stays paused, never a replay */ }
       finally {
         if (resumingEpoch === epoch) { resumingEpoch = null; render(); }
