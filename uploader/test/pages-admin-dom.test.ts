@@ -1341,6 +1341,82 @@ describe('page consent across other operations', () => {
     });
   });
 
+  it.each(['match', 'retry', 'unmatched'])('holds possible URL locks while recovering a live save behind an older draft: %s', async outcome => {
+    const storage = new Map<string, string>();
+    const initial = Promise.withResolvers<Reply>(), probe = Promise.withResolvers<Reply>(), put = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url !== '/pages/contact') return;
+      if (++reads === 1) return initial.promise;
+      if (reads === 2 && outcome === 'retry') return response({}, 503);
+      return probe.promise;
+    } });
+    const sibling = await editor('contact', 'published', false, { storage, intercept(url, init) {
+      if (init.method === 'PUT') return put.promise;
+      if (url === '/pages/contact') return response({ ...h.page, status: 'published', ownerUserId: owner,
+        lastSaveId: null, updatedAt: nextNavigation, de: { ...h.page.de, slug: 'published', publishedAt: nextNavigation } });
+    } });
+    sibling.editors[0]!.codemirror.replaceSelection('Local ');
+    sibling.el('saveBtn').click(); await settle();
+    const sent = JSON.parse(String(pageWrites(sibling.requests)[0]!.init.body));
+    initial.resolve(undefined); await settle(); await answer(h.dom, 'ok');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('deSlug').value).toBe('published');
+    expect(h.el('deTitle').readOnly).toBe(false);
+    if (outcome === 'retry') {
+      h.expectPageRetry(copy.en.writeUnknown);
+      h.check().click(); await settle();
+      expect(h.el('deSlug').readOnly).toBe(true);
+    }
+    h.editors[1]!.codemirror.replaceSelection('New ');
+    h.el('deTitle').value = 'Keep'; h.el('deTitle').fire('input');
+    const live = { ...h.page, ...sent, status: 'published', ownerUserId: owner,
+      updatedAt: languageUpdatedAt, de: { ...sent.de, publishedAt: nextNavigation } };
+    probe.resolve(response({ ...live, lastSaveId: outcome === 'unmatched' ? null : sent.saveId })); await settle();
+    if (outcome === 'unmatched') {
+      expect(h.el('deSlug').readOnly).toBe(true);
+      h.choice(copy.en.writeRebase!).click(); await settle();
+    }
+    expect(h.el('deSlug').value).toBe('published');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    expect(h.el('enSlug').readOnly).toBe(false);
+    expect(h.editors[1]!.value()).toBe('New en body');
+    expect(h.el('deTitle').value).toBe('Keep');
+    expect(h.beforeUnload().defaultPrevented).toBe(true);
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesSaveConfirm);
+    await answer(h.dom, 'cancel');
+    expect(pageWrites(h.requests)).toEqual([]);
+    put.resolve(undefined); await settle();
+  });
+
+  it.each(['draft', 'absent', 'retry', 'absent retry'])('releases provisional slug locks after verifying a matching %s base', async outcome => {
+    const storage = await localDraft(), [key, raw] = [...storage][0]!;
+    const absent = outcome.startsWith('absent');
+    const record = JSON.parse(raw);
+    if (absent) record.recovery.baseUpdatedAt = null;
+    record.recovery.attempts = [{ expectedOwnerId: owner, resource: 'contact', generation: 0, saveId: webcrypto.randomUUID(),
+      baseUpdatedAt: '2026-10-28T00:00:00.000Z', sentPayload: record.payload }];
+    storage.set(key, JSON.stringify(record));
+    const release = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const h = await editor('contact', 'draft', false, { storage, intercept(url) {
+      if (url !== '/pages/contact') return;
+      if (++reads === 1) return absent ? response(absentContact()) : undefined;
+      if (reads === 2 && outcome.endsWith('retry')) return response({}, 503);
+      return release.promise;
+    } });
+    expect(h.el('deSlug').readOnly).toBe(true);
+    if (outcome.endsWith('retry')) {
+      h.expectPageRetry(copy.en.writeUnknown);
+      h.check().click(); await settle();
+    }
+    release.resolve(absent ? response(absentContact()) : undefined); await settle();
+    expect(h.el('deSlug').readOnly).toBe(false);
+    expect(h.el('deSlug').value).toBe(record.payload.de.slug);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
   it('preserves a replacement draft slug through a stale published load, failed probe and reopen', async () => {
     const storage = new Map<string, string>();
     const held = Promise.withResolvers<Reply>();
@@ -3498,6 +3574,24 @@ describe('generalized page editor', () => {
     expect(h.editors[0]!.value()).toBe('New de body');
     expect(h.beforeUnload().defaultPrevented).toBe(true);
     expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(['DELETE']);
+  });
+
+  it.each(['impact', 'confirmation', 'HTTP', '401'])('keeps the scope warning when an earlier Delete returns: %s', async phase => {
+    const gate = Promise.withResolvers<Reply>();
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, intercept(url, init) {
+      if (url.endsWith('/deletion') && phase !== 'confirmation') return gate.promise;
+      if (init.method === 'PUT') return response({ code: 'page_scope_changed' }, 409);
+    } });
+    h.el('deleteBtn').click(); await settle();
+    h.editors[1]!.codemirror.replaceSelection('Keep ');
+    h.el('saveBtn').click(); await settle();
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesScopeChanged);
+    if (phase === 'confirmation') await answer(h.dom, 'ok');
+    else { gate.resolve(phase === 'impact' ? undefined : response({}, phase === 'HTTP' ? 503 : 401)); await settle(); }
+    expect(h.el('actionError').textContent).toBe(copy.en.pagesScopeChanged);
+    expect(h.resume().hidden).toBe(phase !== '401');
+    expect(h.editors[1]!.value()).toBe('Keep en body');
+    expect(pageWrites(h.requests).map(({ init }) => init.method)).toEqual(['PUT']);
   });
 
   it.each(['impact', 'consent', 'delete'])('keeps edits made during %s and never sends a stale delete', async phase => {

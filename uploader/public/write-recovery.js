@@ -458,6 +458,7 @@ window.WriteRecovery = (function () {
           const version = options.languageUpdatedAt?.();
           if (pageVersion(version)) verifiedScope = { base: body.updatedAt, time: Date.parse(version) };
           needsProbe = false;
+          if (!comparison) options.onBaseVerified?.();
           status = attempts.some(pendingAttempt) ? copy.writeNotVisible : '';
           render();
         }

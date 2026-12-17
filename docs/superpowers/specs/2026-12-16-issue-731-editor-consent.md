@@ -182,3 +182,7 @@ The earlier Pages comparison remains readable during a recheck or after a failed
 Even if a new check matches the recovered version, require a comparison when the editor still shows a different version’s publication state. Keep the local slug through interruption; apply the current locks and live Save confirmation before writing. A deleted page’s previous lock must not replace the intended slug of its replacement. A completed comparison starts a new editing context, without carrying over a previous unchanged Save’s conflict. Retain the previous draft and any unresolved evidence.
 
 After confirmed Publish or Unpublish, a late revision response must not obscure a refusal. Sign-in still takes priority. Cover first publication, deletion and recreation, recovery after interruption, and a failed check followed by a successful replacement. No change to public URLs, publication policy or server behavior. The previous boundaries, rollback and scoped design authorization still apply.
+
+## D29 — protect provisional URL fields and newer alerts
+
+A restored draft or pending receipt can belong to a different publication state. Keep the affected URL fields read-only while their locks are uncertain. Heading and manuscript edits remain available. Apply the actual locks after a verified matching read, acknowledgement or explicit comparison choice. An earlier revision or deletion review cannot replace a more recent Save refusal. Expired sessions and confirmed deletion outcomes retain priority. The D26 safety boundaries, rollback and design-only authorization apply.

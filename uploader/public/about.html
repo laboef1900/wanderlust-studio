@@ -339,6 +339,7 @@
         installedVersion: () => storedPage?.updatedAt,
         validateResume: setupPage, validateStored: validStoredPage, resumeInitial, onResumed: resumeRevisions,
         onPageAbsent: clearRevisions,
+        onBaseVerified: () => setSlugLocks(false),
         onAvailabilityChange() {
           if (!pendingDraft) return;
           const button = $('reviewDraftBtn');
@@ -525,6 +526,11 @@
       for (const mde of [deMDE, enMDE]) mde.codemirror.on('change', () => { guard.markDirty(); syncTabStates(); });
 
       function showErr(msg) { const el = $('actionError'); el.textContent = msg; el.hidden = !msg; }
+      // Revision and deletion reads clear this alert at dispatch. A warning
+      // visible after a wait belongs to a newer action, such as a refused Save.
+      function readError(message) {
+        if ($('actionError').hidden) showErr(message);
+      }
       function setStatus(msg) { $('actionStatus').textContent = msg; }
 
       async function uploadBodyImg(locale) {
@@ -609,6 +615,11 @@
         }
       });
 
+      function setSlugLocks(provisional) {
+        for (const locale of editableLocales) {
+          $(locale + 'Slug').readOnly = provisional || !!storedPage[locale].publishedAt;
+        }
+      }
       function acceptSaved(pair) {
         storedPage = pair; loadedUpdatedAt = pair.updatedAt || null;
         const live = pair.status === 'published';
@@ -668,7 +679,7 @@
           const button = $(action + 'Btn');
           const restoreFocus = AdminFocus.hold(button);
           button.disabled = true; showErr('');
-          if (action === 'publish') for (const locale of editableLocales) $(locale + 'Slug').readOnly = true;
+          if (action === 'publish') setSlugLocks(true);
           try {
             const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ updatedAt: loadedUpdatedAt }) }, pausePage);
@@ -679,7 +690,7 @@
             BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
           } catch (error) { if (context()) showErr(error.message); }
           finally {
-            for (const locale of editableLocales) $(locale + 'Slug').readOnly = !!storedPage[locale].publishedAt;
+            setSlugLocks(false);
             button.disabled = false;
             // The action just taken hides its own button; Save is the next thing to do.
             restoreFocus($('saveBtn'));
@@ -692,9 +703,11 @@
         if (!current()) { showErr(PagesUI.text('Changed')); return; }
         const restoreFocus = AdminFocus.hold($('deleteBtn'));
         $('deleteBtn').disabled = true; showErr('');
+        let dispatched = false;
         try {
           await PagesUI.remove(KEY, current, pausePage, send => writeRecovery.runPageAction(async () => {
             const context = beginLifecycle(), generation = guard.snapshot();
+            dispatched = true;
             const result = await send();
             loadBlocked = true;
             pageDeleted = true;
@@ -711,7 +724,9 @@
             location.href = $('pagesBack').getAttribute('href');
           }));
         } catch (error) {
-          if (error.status !== 401) showErr(error.message);
+          if (error.status === 401) return;
+          if (dispatched) showErr(error.message);
+          else readError(error.message);
         } finally {
           $('deleteBtn').disabled = loadBlocked;
           restoreFocus();
@@ -790,12 +805,6 @@
           && (image.alt == null || typeof image.alt === 'string') && (image.caption == null || typeof image.caption === 'string'));
       }
 
-      // Restore clears the alert at dispatch. Anything visible after a wait
-      // belongs to a newer action, such as a Save refused after a scope change.
-      function revisionError(message) {
-        if ($('actionError').hidden) showErr(message);
-      }
-
       // Fills the form from a snapshot; persisting still goes through the
       // normal Save (validation applies, and the overwritten state gets its
       // own revision) — there is no direct server-side restore.
@@ -811,18 +820,18 @@
           const res = await fetch('/pages/' + KEY + '/revisions/' + encodeURIComponent(id));
           if (res.status === 401) { onUnauthed(); return; }
           if (restoringRevision !== context) return;
-          if (!context()) { revisionError(PagesUI.text('Changed')); return; }
-          if (!res.ok) { revisionError('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
+          if (!context()) { readError(PagesUI.text('Changed')); return; }
+          if (!res.ok) { readError('Could not load the revision (HTTP ' + res.status + '). Try again.'); return; }
           const rev = await res.json();
           if (restoringRevision !== context || !context()) return;
           if (rev?.id !== id || typeof rev.title !== 'string' || !Number.isFinite(Date.parse(rev.savedAt))
             || !editableLocales.every(locale => validPageRow(rev.snapshot?.[locale], locale))) {
-            revisionError(PagesUI.text('Failed')); return;
+            readError(PagesUI.text('Failed')); return;
           }
           // Typing during the read is allowed. Ask about the form as it is now,
           // never about the one that happened to start the read.
           const current = pageDecision();
-          if (!current()) { revisionError(PagesUI.text('Changed')); return; }
+          if (!current()) { readError(PagesUI.text('Changed')); return; }
           const time = AdminFormat.dateTime(rev.savedAt);
           if (guard.isDirty()) {
             const scope = PagesUI.text('RevisionScope', { title: rev.title || editorCopy.revisionUntitled,
@@ -831,7 +840,7 @@
             if (!await AdminConfirm.ask({ title: editorCopy.revisionRestoreTitle, body: scope + preparation,
               confirmLabel: editorCopy.revisionRestoreConfirm, danger: true })) return;
             if (restoringRevision !== context) return;
-            if (!current()) { revisionError(PagesUI.text('Changed')); return; }
+            if (!current()) { readError(PagesUI.text('Changed')); return; }
           }
           for (const locale of editableLocales) {
             fillCopy(locale, rev.snapshot[locale]);
@@ -841,7 +850,7 @@
           setStatus('Restored the revision from ' + time
             + ' into the editor — review it, then ' + $('saveBtn').textContent + ' to keep it.');
         } catch (_) {
-          if (restoringRevision === context && context()) revisionError(PagesUI.text('Failed'));
+          if (restoringRevision === context && context()) readError(PagesUI.text('Failed'));
         } finally {
           if (restoringRevision === context) restoringRevision = null;
         }
@@ -1004,17 +1013,24 @@
           showErr(PagesUI.text('Changed')); return;
         }
         if (!restore) return;
+        const sameVersion = stash.recovery?.baseUpdatedAt === offer.page.updatedAt;
         for (const locale of locales) {
-          fillCopy(locale, stash.payload[locale], stash.recovery?.baseUpdatedAt === offer.page.updatedAt);
+          fillCopy(locale, stash.payload[locale], sameVersion);
           mdeFor(locale).codemirror.refresh();
         }
         guard.restoreGeneration(stash.generation);
         // A narrow draft and its companion translation must share a base.
         // Otherwise even a probe matching the draft says nothing about the
         // translation. Keep the source intact; persist no token for the pair.
-        const recovery = expanding && stash.recovery.baseUpdatedAt !== offer.page.updatedAt
+        const recovery = expanding && !sameVersion
           ? { ...stash.recovery, baseUpdatedAt: undefined } : stash.recovery;
-        if (!writeRecovery.restore(recovery)) {
+        const valid = writeRecovery.restore(recovery);
+        // A receipt for another base could install a newly public URL.
+        // Never invite typing into a field that may already be locked.
+        if (!valid || !sameVersion || recovery.attempts.some(attempt => attempt.baseUpdatedAt !== offer.page.updatedAt)) {
+          setSlugLocks(true);
+        }
+        if (!valid) {
           loadBlocked = true;
           showErr(editorCopy.writeUnsafeBase);
         }
