@@ -556,3 +556,11 @@ Third review at `cf99687` confirmed corrections 7–9 and found two further case
     the extras the caller actually sent, then the resolved point and recomputed provenance are
     applied; the primary row's stored extras are never treated as request values for the other
     row. A moved point takes only the request's keys, as before.
+
+Fourth review at `974b044` confirmed corrections 10 and 11 and the affirmation audit, and found
+one caller that defeated 11. Accepted:
+
+12. **#705 — the importer's default merge sends only the stored numbers of the point.** It reuses
+    the stored shared fields but passes `coordinates` as `lat`/`lng` alone, so the primary row's
+    other point keys are not turned into request values for the secondary row. Overwrite mode and
+    explicit API overrides are unchanged.
