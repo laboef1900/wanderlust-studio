@@ -9,7 +9,7 @@
   });
 
   function run(options) {
-    const { file, fields, ownerId, recovery, status, button, onUnauthed } = options;
+    const { file, fields, ownerId, recovery, status, button, onUnauthed, keyboard } = options;
     const copy = options.copy || root.EditorCopy[document.documentElement.lang === 'de' ? 'de' : 'en'];
     if (!ownerId || !recovery.canAdopt(ownerId)) {
       status.textContent = copy.uploadOwnerChanged;
@@ -44,7 +44,9 @@
       finish(result);
     }
     function paint(item) {
-      check.hidden = true;
+      // A receipt probe and the enclosing send can both publish the same
+      // outcome. Hiding an already focused retry even briefly blurs it.
+      check.hidden = item.state !== 'unknown' && item.state !== 'retryable';
       check.disabled = checkingOwner || item.state === 'checking' || item.state === 'uploading';
       if (item.state === 'done') { end(item.result); return; }
       if (item.state === 'gone') { status.textContent = copy.uploadGone; end(null); return; }
@@ -64,13 +66,14 @@
         : item.state === 'retryable' ? copy.uploadRetryable : copy.uploadUnknown;
       if (item.originalRetained) status.textContent += ' ' + copy.uploadRetained;
       if (item.reason === 'recovery_required' || item.reason === 'queue_full') status.textContent += ' ' + copy.uploadRecoveryRequired;
-      if (item.state === 'unknown' || item.state === 'retryable') {
-        check.hidden = false;
+      if (!check.hidden) {
         check.textContent = item.state === 'retryable' ? copy.uploadRetry : copy.uploadCheckAgain;
+        if (!checkingOwner) keyboard?.handoff(check);
       }
     }
     check.addEventListener('click', async () => {
       if (checkingOwner) return;
+      keyboard?.claim(check);
       checkingOwner = true; check.disabled = true;
       const epoch = recovery.ownerEpoch();
       try {
@@ -81,7 +84,11 @@
       } catch (error) {
         if (error.status === 401 || error.code === 'owner_changed') recovery.observeOwner(null);
         status.textContent = copy.uploadUnknown;
-      } finally { checkingOwner = false; check.disabled = false; }
+      } finally {
+        checkingOwner = false; check.disabled = false;
+        // A finished transfer continues into placement with this claim.
+        if (!ended) keyboard?.handoff(check);
+      }
     });
     void attempt.send();
     return promise;

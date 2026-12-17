@@ -2365,6 +2365,89 @@ describe('page revision consent', () => {
 });
 
 describe('superseded page context', () => {
+  it.each([
+    { via: 'Save', late: 'reply' },
+    { via: 'Continue', late: 'decode' },
+    { via: 'Continue', late: 'failure' },
+  ])('allows another Restore after $via without letting the old $late release it', async ({ via, late }) => {
+    const old = Promise.withResolvers<Reply>(), fresh = Promise.withResolvers<Reply>();
+    let details = 0, auth = 0;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      if (!url.endsWith('/rev-1')) return;
+      if (++details > 1) return fresh.promise;
+      if (late === 'decode') return { ...response(null), json: async () => (await old.promise)?.json() };
+      return old.promise;
+    } });
+    const first = h.restore();
+    first.click(); await settle();
+    if (via === 'Save') {
+      h.editors[0]!.codemirror.replaceSelection('Saved ');
+      h.el('saveBtn').click(); await settle();
+      expect(h.restore()).not.toBe(first);
+    } else {
+      h.dispatch('focus'); await settle();
+      expect(h.resume().hidden).toBe(false);
+      h.resume().click(); await settle();
+      expect(h.restore()).toBe(first);
+    }
+    h.editors[1]!.codemirror.replaceSelection('New ');
+    h.restore().click(); await settle();
+    expect(details).toBe(2);
+    if (late === 'failure') old.reject(new Error('offline'));
+    else old.resolve(response({ ...revision, snapshot: h.page }));
+    await settle();
+    expect(h.el('actionError').hidden).toBe(true);
+    expect(h.dom.document.getElementById('adminConfirm')?.open).not.toBe(true);
+    h.restore().click(); await settle();
+    expect(details).toBe(2);
+    fresh.resolve(undefined); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    expect(h.editors[1]!.value()).toBe('New en body');
+    await answer(h.dom, 'ok');
+    expect(h.editors[1]!.value()).toBe('Earlier English body');
+    expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(via === 'Save' ? ['PUT'] : []);
+  });
+
+  it.each(['malformed', 'rejected'])('ignores a %s decode superseded by Save even before a new Restore', async result => {
+    const body = Promise.withResolvers<unknown>();
+    const h = await editor('contact', 'draft', false, { revisions: [revision],
+      intercept: url => url.endsWith('/rev-1') ? { ...response(null), json: () => body.promise } : undefined });
+    h.restore().click(); await settle();
+    h.editors[0]!.codemirror.replaceSelection('Saved ');
+    h.el('saveBtn').click(); await settle();
+    if (result === 'malformed') body.resolve({});
+    else body.reject(new SyntaxError());
+    await settle();
+    expect(h.el('actionError').hidden).toBe(true);
+    expect(h.editors[0]!.value()).toBe('Saved de body');
+    expect(h.beforeUnload().defaultPrevented).toBe(false);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
+  it('honors a superseded revision 401 before decoding and invalidates the newer approval', async () => {
+    const old = Promise.withResolvers<Reply>();
+    let details = 0, decoded = false;
+    const h = await editor('contact', 'draft', false, { nativeConfirm: true, revisions: [revision], intercept(url) {
+      if (url.endsWith('/rev-1') && ++details === 1) return old.promise;
+    } });
+    h.restore().click(); await settle();
+    h.el('saveBtn').click(); await settle();
+    h.editors[0]!.codemirror.replaceSelection('New ');
+    h.restore().click(); await settle();
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.revisionRestoreTitle);
+    old.resolve({ status: 401, ok: false, json: async () => { decoded = true; throw new SyntaxError(); } });
+    await settle();
+    expect(decoded).toBe(false);
+    expect(h.resume().hidden).toBe(false);
+    expect(h.context.location).toMatchObject({ href: '/login?next=' + encodeURIComponent('/admin/about.html?key=contact') });
+    await answer(h.dom, 'ok');
+    expect(h.editors[0]!.value()).toBe('New de body');
+    expect(JSON.parse([...h.storage.values()].at(-1)!).payload.de.bodyMarkdown).toBe('New de body');
+    expect(details).toBe(2);
+    expect(pageWrites(h.requests)).toHaveLength(1);
+  });
+
   it('refuses a late revision read after the current page was saved, even though the form is clean again', async () => {
     const gate = Promise.withResolvers<Reply>();
     const h = await editor('contact', 'draft', false, { revisions: [revision],

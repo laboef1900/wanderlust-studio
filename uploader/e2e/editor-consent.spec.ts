@@ -24,6 +24,7 @@ async function openEditor(studio: StudioFixture, page: Page, path: string, ...ex
   await password.fill(studio.password);
   await password.press('Enter');
   await expect(page.getByRole('link', { name: 'Edit About' })).toBeVisible();
+  await page.evaluate(async () => { await document.fonts.ready; });
 
   context.on('weberror', event => errors.push(event.error().name));
   context.on('console', msg => {
@@ -533,6 +534,101 @@ async function seedContact(studio: StudioFixture, scenario: string) {
   return pages;
 }
 
+async function preparePhoto(page: Page, name: string, alt: string) {
+  await page.locator('#dePhotoToggle').click();
+  await page.locator('#deBodyImgFile').setInputFiles({ name, mimeType: 'image/png',
+    buffer: await sharp({ create: { width: 320, height: 240, channels: 3, background: '#416486' } }).png().toBuffer() });
+  await page.locator('#deBodyImgAlt').fill(alt);
+  return page.locator('#deBodyImgUpload');
+}
+
+interruption('a delayed placement offer cannot take the keyboard from a pending Save', async ({ page, instance }) => {
+  const pages = await seedContact(instance, 'save');
+  const check = await openEditor(instance, page, '/admin/about.html?key=contact');
+  await expect(title(page)).toHaveValue('Latest save');
+  await page.locator('#deMarkdownMode').click();
+  const upload = await preparePhoto(page, 'page.png', 'Coast');
+  const save = page.locator('#saveBtn');
+  const path = instance.base + '/pages/contact';
+  const release = Promise.withResolvers<void>();
+  const saved = page.waitForResponse(r => r.url() === path && r.request().method() === 'PUT');
+  await page.route(path, async route => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await whileHeld(page, instance.base + '/upload', () => upload.press('Enter'), async () => {
+      await source(page).click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await Promise.all([page.waitForRequest(path), save.press('Enter')]);
+    });
+    await expect(page.getByRole('button', { name: 'Insert uploaded photo' })).toBeVisible();
+    await expect(save).toBeDisabled();
+    await expect(page.locator('body')).toBeFocused();
+  } finally { release.resolve(); }
+  expect((await saved).status()).toBe(200);
+  await expect(save).toBeFocused();
+  expect((await pages.get('contact')).de?.bodyMarkdown).toEqual('Latest paragraph');
+  expect(await manuscript(page)).toBe('Latest paragraph');
+  check('PUT /pages/contact');
+});
+
+interruption('repeated receipt checks hand off to Visual placement without reclaiming the next field', async ({ page, instance }) => {
+  await seedContact(instance, 'photo');
+  const check = await openEditor(instance, page, '/admin/about.html?key=contact', '503 /upload');
+  await expect(title(page)).toHaveValue('Latest photo');
+  const visual = page.locator('#deRichBody [contenteditable="true"]');
+  const upload = await preparePhoto(page, 'visual.png', 'Coast');
+  let sends = 0, reads = 0, src = '';
+  await page.route(instance.base + '/upload', async route => {
+    sends++;
+    const response = await route.fetch();
+    src = (await response.json()).src;
+    await route.fulfill({ status: 503, json: {} });
+  });
+  await page.route('**/upload/receipts/*', async route => {
+    // Neither the automatic nor first manual read carries a usable receipt.
+    if (++reads <= 2) await route.fulfill({ json: {} });
+    else await route.continue();
+  });
+  const retry = page.locator('#deBodyImgStatus + .form-actions button');
+  await upload.press('Enter');
+  await expect(retry).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => reads).toBe(2);
+  await expect(retry).toBeFocused();
+  await visual.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('X');
+  await expect.poll(() => manuscript(page)).toBe('Latest paragraphX');
+  await retry.press('Enter');
+  const insert = page.getByRole('button', { name: 'Insert uploaded photo' });
+  await expect(insert).toBeFocused();
+  // Acceptance precedes background image processing. Place a ready photo
+  // so the Visual preview can fetch the real thumbnail on its first paint.
+  const thumbnail = `${src}-320.webp`;
+  await expect.poll(async () => (await page.request.get(thumbnail)).headers()['content-type']).toBe('image/webp');
+  await insert.evaluate(action => {
+    const observer = new MutationObserver(() => {
+      if (action.isConnected) return;
+      observer.disconnect();
+      queueMicrotask(() => document.getElementById('deTitle')!.focus());
+    });
+    observer.observe(action.parentElement!.parentElement!, { childList: true });
+  });
+  await page.keyboard.press('Enter');
+  await expect(insert).toHaveCount(0);
+  await afterPaint(page);
+  await expect(title(page)).toBeFocused();
+  await expect(visual.getByRole('img', { name: 'Coast' })).toHaveJSProperty('naturalWidth', 320);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('Changed heading');
+  await expect(title(page)).toHaveValue('Changed heading');
+  expect(await manuscript(page)).toBe(`Latest paragraphX![Coast](${src})`);
+  expect([sends, reads]).toEqual([1, 3]);
+  check();
+});
+
 for (const delivery of ['upload', 'receipt'] as const) {
   interruption(`a delayed ${delivery} cannot replace the selection after a page revision`, async ({ page, instance }) => {
     const pages = await seedContact(instance, delivery);
@@ -540,11 +636,7 @@ for (const delivery of ['upload', 'receipt'] as const) {
     const check = await openEditor(instance, page, '/admin/about.html?key=contact', ...(receipt ? ['503 /upload'] : []));
     await expect(title(page)).toHaveValue(`Latest ${delivery}`);
     await page.locator('#deMarkdownMode').click();
-    await page.locator('#dePhotoToggle').click();
-    const name = `coast-${delivery}.png`;
-    await page.locator('#deBodyImgFile').setInputFiles({ name, mimeType: 'image/png',
-      buffer: await sharp({ create: { width: 320, height: 240, channels: 3, background: '#416486' } }).png().toBuffer() });
-    await page.locator('#deBodyImgAlt').fill('Initial photo');
+    const button = await preparePhoto(page, `coast-${delivery}.png`, 'Initial photo');
     let sends = 0;
     const upload = instance.base + '/upload';
     page.on('request', request => { if (request.url() === upload) sends++; });
@@ -560,7 +652,6 @@ for (const delivery of ['upload', 'receipt'] as const) {
     const selection = () => source(page).evaluate(el =>
       (el as HTMLElement & { CodeMirror: { getSelection(): string } }).CodeMirror.getSelection());
     let src = '';
-    const button = page.locator('#deBodyImgUpload');
     await whileHeld(page, receipt ? '**/upload/receipts/*' : upload, () => button.click(), async response => {
       const body = await response.json();
       expect(body.state).toBe('accepted');
@@ -666,14 +757,11 @@ for (const field of ['deTitle', 'deBodyImgAlt', 'retry', 'initial', 'intervening
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.press('ArrowRight');
     }
-    await page.locator('#dePhotoToggle').click();
-    await page.locator('#deBodyImgFile').setInputFiles({ name: 'story.png', mimeType: 'image/png',
-      buffer: await sharp({ create: { width: 320, height: 240, channels: 3, background: '#416486' } }).png().toBuffer() });
-    await page.locator('#deBodyImgAlt').fill('First coast');
+    const button = await preparePhoto(page, 'story.png', 'First coast');
     const upload = instance.base + '/upload';
     let sends = 0, src = '';
     page.on('request', request => { if (request.url() === upload) sends++; });
-    await whileHeld(page, upload, () => page.locator('#deBodyImgUpload').press('Enter'), async response => {
+    await whileHeld(page, upload, () => button.press('Enter'), async response => {
       src = (await response.json()).src;
       if (initial) {
         await page.route(analysis, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
@@ -719,6 +807,10 @@ for (const field of ['deTitle', 'deBodyImgAlt', 'retry', 'initial', 'intervening
   });
 }
 
+async function afterPaint(page: Page) {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
 for (const choice of ['cancel', 'accept', 'move']) {
   interruption(`Visual revision consent preserves keyboard ownership: ${choice}`, async ({ page, instance }) => {
     await seedContact(instance, 'visual');
@@ -753,11 +845,7 @@ for (const choice of ['cancel', 'accept', 'move']) {
     await expect(dialog).toBeHidden();
     await expect.poll(() => manuscript(page)).toBe(choice === 'cancel' ? typed : 'Earlier paragraph');
     if (choice === 'move') {
-      await page.evaluate(() => {
-        const frame = Promise.withResolvers<void>();
-        requestAnimationFrame(() => requestAnimationFrame(() => frame.resolve()));
-        return frame.promise;
-      });
+      await afterPaint(page);
       await expect(title(page)).toBeFocused();
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.type('New heading');

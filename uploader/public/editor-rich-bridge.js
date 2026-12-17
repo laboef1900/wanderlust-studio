@@ -174,12 +174,7 @@ window.EditorRichBridge = (function () {
         error.hidden = true;
         renderMode();
       } catch (_) { unavailable(); }
-      if (ownedFocus && document.activeElement === document.body) {
-        // Tiptap's focus command runs on the next frame, by which time the
-        // author may already be typing in another field.
-        if (mode === 'visual') element.querySelector('[contenteditable="true"]').focus({ preventScroll: true });
-        else cm.focus();
-      }
+      if (ownedFocus && document.activeElement === document.body) focus();
     }
 
     // A full-field commit must not enter ProseMirror until every field succeeds.

@@ -150,3 +150,9 @@ If placing an uploaded photo fails, return the keyboard to the re-enabled action
 A current, validated read can prove there are no revisions without proving what happened to an unchanged Save that returned a conflict. Remove obsolete controls immediately, but preserve the uncertain attempt, recovery records and version. Do not retry the save or enable replacement. An explicit check after recreation can fetch the new history.
 
 When the first gallery check fails after a keyboard upload, hand focus to the available placement action only if the author has not moved on. A placement retry never resends the file. Exercise both keyboard paths and the conflicting Save through deletion and recreation. D18's boundaries and rollback remain unchanged.
+
+## D20 — a newer action owns the next decision
+
+An older Restore read cannot block a fresh one after a save, publication change or return to the same account. Suppress concurrent reads only for the current page context. A late result, including an error, cannot replace or close a newer request on the same button. Always act on an observed 401.
+
+Track focus changes throughout a placement, not just at completion. A pending Save that temporarily disables its own button still owns the keyboard. Each explicit receipt check gets its own turn without relaxing the original selection guard. Restore the Visual selection synchronously so typing in another field before the next frame is safe. Test overlapping restores, a disabled Save, repeated receipt checks and movement to a heading after insertion. D19's trust boundaries apply; revert the related client changes together.

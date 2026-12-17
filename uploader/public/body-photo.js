@@ -3,10 +3,27 @@
 window.BodyPhoto = (function () {
   function samePosition(a, b) { return a.line === b.line && a.ch === b.ch; }
 
-  // Disabling the active button moves browser focus to the body. If another
-  // control has taken focus instead, leave it and the photo tray alone.
-  function returnToWriting(action) {
-    return document.activeElement === action || document.activeElement === document.body;
+  // A second action (e.g. Save) can take focus and then lose it to <body>
+  // while disabled. Only the most recent action may reclaim the keyboard.
+  function placementFocus() {
+    let restore;
+    function release() {
+      document.removeEventListener('focusin', release, true);
+      restore = null;
+    }
+    function claim(action) {
+      restore = AdminFocus.hold(action);
+      document.addEventListener('focusin', release, true);
+    }
+    function handoff(target) {
+      const held = restore;
+      release();
+      held?.(target);
+    }
+    function returnToWriting(action) {
+      return !!restore && (document.activeElement === action || document.activeElement === document.body);
+    }
+    return { claim, handoff, returnToWriting, release };
   }
 
   async function upload({ cm, fileInput, altInput, button, status, prefix, recovery, copy, onUnauthed, insert, focus }) {
@@ -15,6 +32,7 @@ window.BodyPhoto = (function () {
     const filename = file.name;
     const ownerId = recovery.ownerId();
     const alt = altInput.value;
+    const keyboard = placementFocus();
     let photo;
 
     async function place(initial) {
@@ -27,7 +45,7 @@ window.BodyPhoto = (function () {
         if (initial) {
           const name = filename.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase();
           const result = await UploadRecovery.run({ file, fields: { key: prefix + name, alt }, ownerId,
-            recovery, status, button, copy, onUnauthed });
+            recovery, status, button, copy, onUnauthed, keyboard });
           if (!result || !recovery.canAdopt(ownerId)) return false;
           photo = result;
           // The transport is finished, but the author may still need to place
@@ -56,10 +74,10 @@ window.BodyPhoto = (function () {
       }
     }
 
-    const restoreUploadFocus = AdminFocus.hold(button);
+    keyboard.claim(button);
     try {
-      if (await place(true)) return returnToWriting(button);
-      if (!photo) { restoreUploadFocus(); return false; }
+      if (await place(true)) return keyboard.returnToWriting(button);
+      if (!photo) { keyboard.handoff(button); return false; }
       // Other tools can replace the shared status. Keep this one decision
       // beside it and never turn an insertion retry into another upload.
       const offer = document.createElement('div');
@@ -76,7 +94,7 @@ window.BodyPhoto = (function () {
       status.after(offer);
       const instruction = copy.uploadChoosePosition.replace('{file}', () => filename);
       message.textContent = instruction;
-      restoreUploadFocus(apply);
+      keyboard.handoff(apply);
       try {
         return await new Promise((resolve, reject) => {
           dismiss.addEventListener('click', () => { focus(); resolve(false); });
@@ -88,18 +106,21 @@ window.BodyPhoto = (function () {
               focus();
               return;
             }
-            const restoreFocus = AdminFocus.hold(apply);
+            keyboard.claim(apply);
             apply.disabled = dismiss.disabled = true;
             try {
-              if (await place(false)) { resolve(returnToWriting(apply)); return; }
+              if (await place(false)) { resolve(keyboard.returnToWriting(apply)); return; }
               message.textContent = instruction;
               apply.disabled = dismiss.disabled = false;
-              restoreFocus();
+              keyboard.handoff(apply);
             } catch (error) { reject(error); }
           });
         });
       } finally { offer.remove(); }
-    } finally { button.disabled = false; }
+    } finally {
+      keyboard.release();
+      button.disabled = false;
+    }
   }
   return { upload };
 })();
