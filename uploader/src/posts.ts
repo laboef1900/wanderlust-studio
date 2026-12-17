@@ -125,8 +125,10 @@ export interface DraftPostPair extends Omit<PostPair, 'shared'> { shared: DraftS
  * A stored pair returns the working copy and observed publication facts.
  * Release membership remains unknown until the server enriches the projection.
  * `updatedAt` belongs to this content version, not a later projection read.
+ * `detailsRepair` appears only on the editor's read (`getForSave`), and only
+ * when true: see detailsRepairNeeded. No other row state is exposed.
  */
-export interface StoredPostPair extends PostPair { publication: Publication; updatedAt: Date }
+export interface StoredPostPair extends PostPair { publication: Publication; updatedAt: Date; detailsRepair?: true }
 /** Operational evidence, never part of content, revisions or exports. */
 export interface SaveReceipt { readonly saveId: string; readonly ownerUserId: string }
 export interface SaveRead<T> { content: T; ownerUserId: string; lastSaveId: string | null }
@@ -482,23 +484,45 @@ const DETAIL_REQUIRED: Record<ExpeditionDetail, string> = {
  * `null`, a malformed object or an empty list still blocks, with fixed
  * guidance an ordinary save resolves (the server rewrites the key).
  */
-function assertDetailsSettled(shared: unknown): void {
+function detailsRefusalOf(shared: unknown): string | null {
   const first = outstandingDetails(shared)[0];
-  if (first) throw new PostError(DETAIL_REQUIRED[first]);
-  if (hasProvenanceKey(shared)) throw new PostError('expedition details need review: check them and save the draft again');
+  if (first) return DETAIL_REQUIRED[first];
+  return hasProvenanceKey(shared) ? 'expedition details need review: check them and save the draft again' : null;
+}
+
+/**
+ * The publish gate's expedition-details refusal for a pair, or null: the
+ * projected shared fields first, then every requested physical row
+ * (`detailRows`, see StoredDetailsRow), so an unequal secondary row refuses
+ * the whole key.
+ */
+export function detailsRefusal(pair: PostPair, language: LanguageConfig = DEFAULT_LANGUAGE, detailRows: readonly StoredDetailsRow[] = []): string | null {
+  const requested = requestedLocales(pair, language);
+  for (const shared of [pair.shared, ...detailRows.filter((row) => requested.includes(row.locale))]) {
+    const refusal = detailsRefusalOf(shared);
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+/**
+ * #705 repair eligibility, exposed to the editor as `detailsRepair`: the
+ * projection the editor shows has nothing outstanding, yet the gate refuses
+ * (a stray `generated` key of any shape, or a requested secondary row that
+ * alone is outstanding). One explicit save rewrites both rows and clears it.
+ */
+export function detailsRepairNeeded(pair: PostPair, language: LanguageConfig, detailRows: readonly StoredDetailsRow[] = []): boolean {
+  return outstandingDetails(pair.shared).length === 0 && detailsRefusal(pair, language, detailRows) !== null;
 }
 
 /**
  * Synchronous structural validation only. Full publication eligibility also
  * requires the async rendered-body and image-readiness gates in server.ts.
- * `detailRows` are the store's physical working rows (see StoredDetailsRow):
- * every requested one must be settled too, so an unequal secondary row
- * refuses the whole key.
  */
 export function validateForPublish(pair: PostPair, language: LanguageConfig = DEFAULT_LANGUAGE, detailRows: readonly StoredDetailsRow[] = []): void {
-  assertDetailsSettled(pair.shared);
+  const refusal = detailsRefusal(pair, language, detailRows);
+  if (refusal) throw new PostError(refusal);
   const requested = requestedLocales(pair, language);
-  for (const row of detailRows) if (requested.includes(row.locale)) assertDetailsSettled(row);
   const s = pair.shared;
   if (s.countryCode.length !== 2) throw new PostError('countryCode must be 2 letters');
   if (!REGION_KEYS.includes(s.region)) throw new PostError(`region must be one of ${REGIONS.join(', ')}`);
@@ -919,7 +943,11 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
       return language.runExclusive(async (mode) => {
         const p = byKey.get(tk);
         const receipt = receipts.get(tk);
-        return p ? { content: publicPair(p, mode), ownerUserId, lastSaveId: receipt?.ownerUserId === ownerUserId ? receipt.saveId : null } : null;
+        if (!p) return null;
+        const content = publicPair(p, mode);
+        // One shared copy: the memory store has no physical rows beyond it.
+        if (detailsRepairNeeded(content, mode)) content.detailsRepair = true;
+        return { content, ownerUserId, lastSaveId: receipt?.ownerUserId === ownerUserId ? receipt.saveId : null };
       });
     },
     async getPublishState(tk) {
@@ -1503,6 +1531,8 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
         `SELECT *, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk],
       );
       const content = postPairFromRows(tk, rows, language);
+      // Same read, same gate function: every requested physical row counts.
+      if (content && detailsRepairNeeded(content, language, rows.map(detailsRow))) content.detailsRepair = true;
       const receipt = rows[0];
       // Fail closed for incomplete/legacy inconsistent pairs rather than attribute a receipt.
       const lastSaveId = receipt?.last_save_by === ownerUserId
@@ -1621,7 +1651,8 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
         }
         assertDraftLanguage(language, options.baseLanguageUpdatedAt);
         validateDraft(input, language);
-        const existing = await readPostPair(client, tk, language, true);
+        const existingRows = await readPostRows(client, tk, true);
+        const existing = postPairFromRows(tk, existingRows, language);
         await lockContentNamespaces(client);
         // Inside the pair lock: a disabled locale keeps the row read here.
         const normalized = await draftWithDefaults(input, language, existing);
@@ -1661,7 +1692,12 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
           );
           for (const locale of ['de', 'en'] as const) {
             const rowStatus = status === 'published' && existing[locale].publishedAt ? 'published' : 'draft';
-            await updateLocale(client, tk, rowStatus, pair.shared, pair[locale]);
+            // A row whose own stored point equals the new one keeps its own other
+            // keys (the new point's keys win); `generated` is the new point's.
+            const own = existingRows.find((row) => row.locale === locale)?.coordinates;
+            const { generated: _ownMarker, ...ownKeys } = own && samePoint(own, pair.shared.coordinates) ? own : {};
+            const shared = Object.keys(ownKeys).length ? { ...pair.shared, coordinates: { ...ownKeys, ...pair.shared.coordinates } } : pair.shared;
+            await updateLocale(client, tk, rowStatus, shared, pair[locale]);
           }
         } else {
           await insertLocale(client, tk, status, pair.shared, { ...pair.de, locale: 'de' });

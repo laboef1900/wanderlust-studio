@@ -805,7 +805,7 @@
     <script src="/admin/gallery-metadata-warnings.js"></script>
     <script type="module">
       import './gallery-fence.js';
-      import { EXPEDITION_DETAILS, detailValueMissing, hasProvenanceKey, isPlaceholderCountryCode, isProvenance, outstandingDetails, samePoint } from './expedition-details.js';
+      import { EXPEDITION_DETAILS, detailValueMissing, isPlaceholderCountryCode, isProvenance, outstandingDetails, samePoint } from './expedition-details.js';
       'use strict';
       const $ = (id) => document.getElementById(id);
       const editorCopy = EditorCopy.en;
@@ -840,10 +840,11 @@
       // as well; the draft summary keeps not offering that date until the
       // author touches the (blank) country code, as it did before #705.
       let placeholderCodeLoaded = false;
-      // The loaded pair's point carries a `generated` key that is not valid
-      // provenance: Publish refuses it until a save rewrites it, so an explicit
-      // Save is a real write even on a clean form, until it is acknowledged.
-      let strayProvenance = false;
+      // The server's `detailsRepair` on the loaded pair: nothing shows as
+      // outstanding, yet Publish refuses some requested row (a stray
+      // `generated` key, a secondary row alone outstanding). An explicit Save
+      // is then a real write even on a clean form, until it is acknowledged.
+      let detailsRepair = false;
       function invalidateBaseline() { serverDraft = null; acknowledgedGeneration = null; saveFeedback = ''; }
       function setPostBase(value) {
         if (loadedUpdatedAt !== value) invalidateBaseline();
@@ -1090,7 +1091,7 @@
           loadRevisions().catch(() => {});
           refreshAltAudit().catch(() => {});
           setStatus(isPublished ? editorCopy.saveLiveUnchanged : '');
-          strayProvenance = false;
+          detailsRepair = false;
         },
         rebase: (body) => {
           if (needsPostReload || recoveryDraft) throw new Error(editorCopy.reloadFailed);
@@ -1554,11 +1555,15 @@
       // A stored version (server pair or revision) installs its authored
       // details affirmed and its outstanding ones blank. A local copy keeps
       // every value it holds, sent or kept local in `unfinished`; its own
-      // `confirmedDetails` restores the affirmations exactly, and a copy from
-      // before that key affirms a value unless it equals what `stored`
-      // (captured before the restore) reports outstanding: recovering prose is
-      // not consent to a map point.
-      function installDetails(shared, unfinished, { local = false, stored = null } = {}) {
+      // `confirmedDetails` restores the affirmations exactly, in any order of
+      // events. A copy from before that key is judged only against the stored
+      // version it was based on (`storedIsBase`): a value equal to a detail that
+      // version reports outstanding stays unaffirmed (recovering prose is not
+      // consent to a map point), any other is the author's. Against a newer or
+      // unknown version authorship cannot be told, so every detail stays
+      // unaffirmed and local until entered; with no stored pair at all, its
+      // complete values are the author's.
+      function installDetails(shared, unfinished, { local = false, stored = null, storedIsBase = false } = {}) {
         const outstanding = local ? [] : outstandingDetails(shared);
         placeholderCodeLoaded = !local && isPlaceholderCountryCode(shared.countryCode);
         const value = (detail) => outstanding.includes(detail) ? undefined : shared[detail] ?? unfinished?.details?.[detail];
@@ -1572,10 +1577,11 @@
         const storedOutstanding = local && !confirmed && stored ? outstandingDetails(stored) : [];
         const sameAsStored = (detail) => detail === 'coordinates' ? samePoint(shared.coordinates, stored.coordinates)
           : String(shared[detail]).toUpperCase() === String(stored[detail]).toUpperCase();
+        const legacyAuthored = (detail) => !stored || storedIsBase && !(storedOutstanding.includes(detail) && sameAsStored(detail));
         affirmed.clear();
         for (const detail of EXPEDITION_DETAILS) {
           if (!detailComplete(detail)) continue;
-          if (confirmed ? confirmed.includes(detail) : !(storedOutstanding.includes(detail) && sameAsStored(detail))) affirmed.add(detail);
+          if (confirmed ? confirmed.includes(detail) : !local || legacyAuthored(detail)) affirmed.add(detail);
         }
       }
       // "Use my copy" onto a newer stored pair: a detail the author affirmed
@@ -1597,6 +1603,8 @@
         }
         placeholderCodeLoaded = false;
         storedShared = stored;
+        // Describe the adopted values; never fills, never affirms.
+        countryCoords.refresh();
         updateLocaleChip();
       }
 
@@ -2903,7 +2911,7 @@
           return false;
         }
         const cleanDraft = direct && !guard.isDirty() && currentTk && !pendingSaves && writeRecovery.settled() && collectDraft();
-        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts && !strayProvenance
+        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts && !detailsRepair
           && (acknowledgedGeneration === guard.snapshot() || redundantCopy(cleanDraft, writeRecovery.exportState()))) {
           showErr('');
           setStatus('');
@@ -3569,7 +3577,7 @@
           isPublished = post.publication?.availability === 'available' ? post.publication.status === 'published' : null;
           populateForm(post);
           storedShared = post.shared;
-          strayProvenance = hasProvenanceKey(post.shared) && !isProvenance(post.shared?.coordinates?.generated);
+          detailsRepair = post.detailsRepair === true;
         } catch (error) {
           isPublished = wasPublished;
           console.error('Post form population failed', error);
@@ -3818,13 +3826,17 @@
             // Install its actual base (or the unsafe-base block) before any
             // partial population failure can re-stash stale content.
             // A pre-change copy is judged against the stored pair it was
-            // written over, captured before the restore replaces the baseline.
+            // written over, captured before the restore replaces the baseline,
+            // and only when that pair is the copy's own base version.
             const storedBeforeRestore = storedShared;
+            const storedBase = stash.recovery?.baseUpdatedAt;
+            const storedIsBase = Boolean(storedBeforeRestore) && typeof storedBase === 'string' && typeof loadedUpdatedAt === 'string'
+              && Date.parse(storedBase) === Date.parse(loadedUpdatedAt);
             const validRecovery = writeRecovery.restore(stash.recovery);
             storyReview?.invalidate();
             let populated = true;
             try {
-              populateForm(stash.payload, { local: true, stored: storedBeforeRestore });
+              populateForm(stash.payload, { local: true, stored: storedBeforeRestore, storedIsBase });
             } catch (error) {
               // #332: never offer a mixed server/stash form for saving, and keep
               // the untouched stash (not the mixed form) as what gets re-stashed.

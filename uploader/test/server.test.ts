@@ -7794,6 +7794,9 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
   const marker = (pair: { shared: { coordinates: unknown } } | null) => (pair?.shared.coordinates as { generated?: unknown } | undefined)?.generated;
   const livePoint = async (h: DetailHarness, tk: string) => (await h.b.posts.mediaImpactCorpus()).find((s) => s.translationKey === tk)!.rows
     .map((row) => (row.published as unknown as { coordinates?: unknown } | null)?.coordinates);
+  /** GET /posts/:tk, the pair read the editor loads. */
+  const editorRead = async (h: DetailHarness, cookie: { sid: string }, tk: string) =>
+    (await h.b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie })).json<Record<string, unknown>>();
   const run = (name: string, body: (h: DetailHarness, cookie: { sid: string }) => Promise<void>, pgOnly = false) =>
     it(name, async (context) => {
       const h = await open();
@@ -7971,6 +7974,7 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     const tk = (await create(h, cookie, story('stray', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7 } }))).translationKey;
     for (const stray of ['null', '{}', '{"v":1,"details":[]}', '"yes"']) {
       await h.sql!(`UPDATE posts SET coordinates = coordinates || jsonb_build_object('generated', $2::jsonb) WHERE translation_key=$1`, [tk, stray]);
+      expect((await editorRead(h, cookie, tk)).detailsRepair).toBe(true);
       const before = await observed(h, tk);
       const direct = await publish(h, cookie, tk);
       expect([direct.statusCode, direct.json().error]).toEqual([400, 'expedition details need review: check them and save the draft again']);
@@ -7980,6 +7984,7 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     // What the editor sends: the numeric point only, never the stored extra key.
     const resaved = await update(h, cookie, tk, story('stray', { ...DETAIL_COMPLETE, confirmedDetails: DETAILS }));
     expect(resaved.shared.coordinates).toEqual({ ...DETAIL_COMPLETE.coordinates, zoom: 7 });
+    expect(await editorRead(h, cookie, tk)).not.toHaveProperty('detailsRepair');
     expect((await publish(h, cookie, tk)).statusCode).toBe(200);
   }, true);
 
@@ -7990,6 +7995,27 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     const moved = await update(h, cookie, tk, story('keys', { ...DETAIL_COMPLETE, coordinates: { lat: 34.69, lng: 135.5 } }));
     expect(moved.shared.coordinates).toEqual({ lat: 34.69, lng: 135.5 });
   });
+
+  run('reports detailsRepair on the editor read only when the shown pair has nothing outstanding yet the gate refuses', async (h, cookie) => {
+    const clean = (await create(h, cookie, story('clean', confirmedComplete))).translationKey;
+    const outstanding = (await create(h, cookie, story('gaps'))).translationKey;
+    for (const tk of [clean, outstanding]) expect(await editorRead(h, cookie, tk)).not.toHaveProperty('detailsRepair');
+    // Never a write: the read leaves the pair and its revisions as they were.
+    const before = await observed(h, clean);
+    await editorRead(h, cookie, clean);
+    expect(await observed(h, clean)).toEqual(before);
+  });
+
+  run('keeps a secondary row\'s own point keys through a save that leaves its point unchanged', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('own', confirmedComplete))).translationKey;
+    await h.sql!(`UPDATE posts SET coordinates = coordinates || '{"zoom": 7}' WHERE translation_key=$1 AND locale='en'`, [tk]);
+    const edited = story('own', { ...DETAIL_COMPLETE, confirmedDetails: DETAILS });
+    await update(h, cookie, tk, { ...edited, de: { ...edited.de, title: 'Neuer Titel' } });
+    const points = async () => (await h.sql!(`SELECT coordinates FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows.map((row) => row.coordinates);
+    expect(await points()).toEqual([DETAIL_COMPLETE.coordinates, { ...DETAIL_COMPLETE.coordinates, zoom: 7 }]);
+    await update(h, cookie, tk, story('own', { ...DETAIL_COMPLETE, coordinates: { lat: 34.69, lng: 135.5 }, confirmedDetails: DETAILS }));
+    expect(await points()).toEqual([{ lat: 34.69, lng: 135.5 }, { lat: 34.69, lng: 135.5 }]);
+  }, true);
 
   for (const [what, change, message] of [
     ['only XX', `country_code = 'XX'`, 'country code required: replace the placeholder XX'],
@@ -8002,6 +8028,7 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
       const before = { rows: await snapshots(), tokens: await publishBody(h.b.posts, tk), builds: h.builds() };
       const direct = await publish(h, cookie, tk);
       expect([direct.statusCode, direct.json().error]).toEqual([400, message]);
+      expect((await editorRead(h, cookie, tk)).detailsRepair).toBe(true);
       expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1, results: [{ error: message }] });
       await expect(h.b.posts.publish(tk, await publishTokens(h.b.posts, tk))).rejects.toThrow(message);
       expect({ rows: await snapshots(), tokens: await publishBody(h.b.posts, tk), builds: h.builds() }).toEqual(before);

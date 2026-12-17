@@ -7096,10 +7096,12 @@ describe('restoring a local draft keeps the version it was edited against (#345)
   };
   // What the author's tab stashed. The stored version it was edited against
   // travels in the record's WriteRecovery state, not in the payload (#305).
+  // A record this editor writes: its confirmedDetails keep the details the author
+  // affirmed (#705), so they survive a restore against a newer stored version.
   const stashOf = () => {
     const pair = fullPair();
     pair.de.title = 'Stashed DE edit';
-    return pair;
+    return { ...pair, shared: { ...pair.shared, confirmedDetails: ['date', 'countryCode', 'region', 'coordinates'] } };
   };
   const basedOn = (baseUpdatedAt: unknown) => ({ baseUpdatedAt: baseUpdatedAt as string | null });
   const restorePrompt = copy['editor.chrome.restoreBody'].replace('{time}', adminFormat.dateTime('2026-10-01T12:00:00Z'));
@@ -9741,7 +9743,10 @@ describe('expedition details stay outstanding until the author affirms them (#70
     expect(summary(h)).toBe('Missing date, country code, region');
   });
 
-  (process.env.TEST_DATABASE_URL ? it : it.skip)('repairs a stored stray generated key with an explicit Save of a clean form and keeps the other point keys (pg)', async () => {
+  // ---- review corrections, round 2 (#705 spec items 7, 8 and 9) ----
+  const pgOnly = process.env.TEST_DATABASE_URL ? it : it.skip;
+  /** A fresh store in a throwaway PostgreSQL schema, removed afterwards. */
+  async function withPg(run: (pool: pg.Pool, posts: PostStore) => Promise<void>) {
     const url = process.env.TEST_DATABASE_URL!;
     const schema = `edit_${webcrypto.randomUUID().replaceAll('-', '')}`;
     const owner = new pg.Pool({ connectionString: url });
@@ -9751,28 +9756,167 @@ describe('expedition details stay outstanding until the author affirms them (#70
     const pool = new pg.Pool({ connectionString: connection.href });
     try {
       await ensureSchema(pool);
-      const posts = pgPostStore(pool);
-      const zoomed = { lat: 44.4, lng: 26.1, zoom: 7 };
-      await posts.upsertDraft({ ...fullPair(), shared: { ...fullPair().shared, coordinates: zoomed } });
-      await pool.query(`UPDATE posts SET coordinates = coordinates || '{"generated": null}' WHERE translation_key='tk1'`);
-      await expect(posts.publish('tk1', await publishTokens(posts, 'tk1'))).rejects.toThrow('expedition details need review: check them and save the draft again');
-      const h = await open(posts);
-      expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '44.4', '26.1']);
-      // The refusal says "save the draft again": an explicit Save of this clean form writes.
-      expect(await vm.runInContext('doSaveDraft(true)', h.ctx)).toBe(true);
-      expect(writes(h)).toHaveLength(1);
-      const points = (await pool.query(`SELECT coordinates FROM posts WHERE translation_key='tk1' ORDER BY locale`)).rows.map((row) => row.coordinates);
-      expect(points).toEqual([{ lat: 44.4, lng: 26.1, zoom: 7 }, { lat: 44.4, lng: 26.1, zoom: 7 }]);
-      await posts.publish('tk1', await publishTokens(posts, 'tk1'));
-      expect((await posts.get('tk1'))!.status).toBe('published');
-      // Acknowledged: a further clean explicit Save is the ordinary no-op again.
-      expect(await vm.runInContext('doSaveDraft(true)', h.ctx)).toBe(false);
-      expect(h.el('draftSaveState').textContent).toBe(copy['editor.chrome.saveNoChanges']);
-      expect(writes(h)).toHaveLength(1);
+      await run(pool, pgPostStore(pool));
     } finally {
       await pool.end();
       await owner.query(`DROP SCHEMA ${schema} CASCADE`);
       await owner.end();
     }
+  }
+  /** GET /posts/:tk as the real route answers it: the editor's own read (getForSave), `detailsRepair` included. */
+  const editorFetch = (posts: PostStore): Fetch => {
+    const send = storeFetch(posts);
+    return async (url, init) => {
+      const tk = /^\/posts\/([^/]+)$/.exec(url)?.[1];
+      if (tk && !init?.method) {
+        const read = await posts.getForSave(tk, EDITOR_OWNER);
+        return read ? response(read.content) : response({ error: 'post not found' }, 404);
+      }
+      return send(url, init);
+    };
+  };
+  const explicitSave = (h: { ctx: vm.Context }) => vm.runInContext('doSaveDraft(true)', h.ctx) as Promise<boolean>;
+  const points = async (pool: pg.Pool) => (await pool.query(`SELECT coordinates FROM posts WHERE translation_key='tk1' ORDER BY locale`)).rows.map((row) => row.coordinates);
+  const ZOOMED = { lat: 44.4, lng: 26.1, zoom: 7 };
+  const REPAIRS = [
+    { name: 'both rows carry generated: null', set: `coordinates || '{"generated": null}'`, rows: '', after: [ZOOMED, ZOOMED] },
+    { name: 'both rows carry the valid empty list', set: `coordinates || '{"generated": {"v": 1, "details": []}}'`, rows: '', after: [ZOOMED, ZOOMED] },
+    { name: 'the requested secondary row alone carries a stray key', set: `coordinates || '{"generated": null}'`, rows: ` AND locale='en'`, after: [ZOOMED, ZOOMED] },
+    { name: 'the secondary row alone carries a stray key and its own extra key', set: `coordinates || '{"generated": null, "label": "EN only"}'`, rows: ` AND locale='en'`, after: [ZOOMED, { ...ZOOMED, label: 'EN only' }] },
+  ];
+  for (const { name, set, rows, after } of REPAIRS) {
+    pgOnly(`repairs from a clean form when ${name}: one explicit Save, then a no-op, then publication (pg)`, () => withPg(async (pool, posts) => {
+      await posts.upsertDraft({ ...fullPair(), shared: { ...fullPair().shared, coordinates: { ...ZOOMED } } });
+      await pool.query(`UPDATE posts SET coordinates = ${set} WHERE translation_key='tk1'${rows}`);
+      expect((await posts.getForSave('tk1', EDITOR_OWNER))!.content.detailsRepair).toBe(true);
+      await expect(posts.publish('tk1', await publishTokens(posts, 'tk1'))).rejects.toThrow('expedition details need review: check them and save the draft again');
+      const h = await open(posts, { fetch: editorFetch(posts) });
+      expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '44.4', '26.1']);
+      // The refusal says "save the draft again": an explicit Save of this clean form writes.
+      expect(await explicitSave(h)).toBe(true);
+      expect(writes(h)).toHaveLength(1);
+      expect(await points(pool)).toEqual(after);
+      expect((await posts.getForSave('tk1', EDITOR_OWNER))!.content).not.toHaveProperty('detailsRepair');
+      // Acknowledged: a further clean explicit Save is the ordinary no-op again.
+      expect(await explicitSave(h)).toBe(false);
+      expect(h.el('draftSaveState').textContent).toBe(copy['editor.chrome.saveNoChanges']);
+      expect(writes(h)).toHaveLength(1);
+      await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+      expect((await posts.get('tk1'))!.status).toBe('published');
+    }));
+  }
+  pgOnly('sends no write for a clean form whose point carries a valid marker or none (pg)', () => withPg(async (_pool, posts) => {
+    const { coordinates: _point, ...noPoint } = fullPair().shared;
+    for (const shared of [noPoint, fullPair().shared]) {
+      await posts.upsertDraft({ ...fullPair(), shared });
+      expect((await posts.getForSave('tk1', EDITOR_OWNER))!.content).not.toHaveProperty('detailsRepair');
+      const h = await open(posts, { fetch: editorFetch(posts) });
+      expect(await explicitSave(h)).toBe(false);
+      expect(h.el('draftSaveState').textContent).toBe(copy['editor.chrome.saveNoChanges']);
+      expect(writes(h)).toEqual([]);
+      await posts.remove('tk1');
+    }
+  }));
+
+  /** What the editor before #705 stashed: every stored value as ordinary numbers and strings, no confirmedDetails. */
+  const legacyCopyOf = (pair: PostPair) => ({ ...minimalPair(), de: { ...pair.de, title: 'Offline geschrieben' }, en: pair.en,
+    shared: { date: pair.shared.date, countryCode: pair.shared.countryCode, region: pair.shared.region,
+      coordinates: { lat: pair.shared.coordinates.lat, lng: pair.shared.coordinates.lng }, categories: [], tags: [], featured: false, commentsEnabled: true } });
+  /** Another writer saves authored JP, Asia and a real point. */
+  const authoredElsewhere = async (posts: PostStore, coordinates = { lat: 35, lng: 139 }) => {
+    const current = (await posts.get('tk1'))!;
+    await posts.upsertDraft({ ...current, shared: { ...current.shared, countryCode: 'JP', region: 'asia', coordinates } }, current.updatedAt);
+  };
+  const snapshots = async (pool: pg.Pool) => (await pool.query(`SELECT published_snapshot->>'country_code' AS code, published_snapshot->>'region' AS region,
+    published_snapshot->'coordinates' AS point FROM posts WHERE translation_key='tk1' ORDER BY locale`)).rows;
+
+  for (const order of ['before', 'after'] as const) {
+    pgOnly(`restores a pre-change XX copy ${order} another writer's authored save and publishes only that writer's details (pg)`, () => withPg(async (pool, posts) => {
+      await posts.upsertDraft({ ...fullPair(), shared: { ...fullPair().shared, date: '2019-06-01', countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } } });
+      await pool.query(`UPDATE posts SET coordinates = coordinates - 'generated' WHERE translation_key='tk1'`);
+      const base = (await posts.get('tk1'))!;
+      const stash = { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } };
+      if (order === 'before') await authoredElsewhere(posts);
+      const h = await open(posts, { fetch: editorFetch(posts), confirm: true, stash });
+      expect(inputs(h)).toEqual(['2019-06-01', 'XX', 'europe', '0', '0']);
+      // Against its own base only the generated values are unaffirmed; against a newer
+      // version authorship cannot be told, so nothing of the copy goes on the wire.
+      expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: order === 'before' ? [] : ['date'] });
+      for (const detail of ['countryCode', 'region', 'coordinates']) expect(h.api.buildPayload().shared).not.toHaveProperty(detail);
+      if (order === 'after') await authoredElsewhere(posts);
+      await useMyCopy(h);
+      expect(inputs(h)).toEqual(['2019-06-01', 'JP', 'asia', '35', '139']);
+      expect(await h.api.doSaveDraft()).toBe(true);
+      await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+      expect((await posts.get('tk1'))!.de.title).toBe('Offline geschrieben');
+      expect(await snapshots(pool)).toEqual([0, 1].map(() => ({ code: 'JP', region: 'asia', point: { lat: 35, lng: 139 } })));
+    }));
+  }
+
+  it('restores a legacy copy of a draft missing only its point after another writer set one, and publishes that point', async () => {
+    const posts = memoryPostStore();
+    const base = await stored(posts, { date: '2024-10-03', countryCode: 'RO', region: 'europe' });
+    const current = (await posts.get('tk1'))!;
+    await posts.upsertDraft({ ...current, shared: { ...current.shared, coordinates: { lat: 44.4, lng: 26.1 } } }, current.updatedAt);
+    const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } } });
+    expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '0', '0']);
+    expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: [] });
+    await useMyCopy(h);
+    expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '44.4', '26.1']);
+    expect(await h.api.doSaveDraft()).toBe(true);
+    await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+    expect((await posts.get('tk1'))!.shared.coordinates).toEqual({ lat: 44.4, lng: 26.1 });
   });
+
+  for (const order of ['before', 'after'] as const) {
+    it(`keeps a current copy's explicit Europe and 0/0 when restored ${order} another writer's save`, async () => {
+      const posts = memoryPostStore();
+      const base = await stored(posts);
+      const local = { ...minimalPair(), de: { ...base.de, title: 'Offline geschrieben' }, en: base.en,
+        shared: { date: '2024-10-03', region: 'europe', coordinates: { lat: 0, lng: 0 }, categories: [], tags: [], featured: false, commentsEnabled: true,
+          confirmedDetails: ['date', 'region', 'coordinates'] },
+        unfinished: { details: { countryCode: 'XX' } } };
+      const stash = { key: 'swl:draft:tk1', payload: local, recovery: { baseUpdatedAt: base.updatedAt.toISOString() } };
+      if (order === 'before') await authoredElsewhere(posts);
+      const h = await open(posts, { confirm: true, stash });
+      expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['date', 'region', 'coordinates'] });
+      if (order === 'after') await authoredElsewhere(posts);
+      await useMyCopy(h);
+      expect(inputs(h)).toEqual(['2024-10-03', 'JP', 'europe', '0', '0']);
+      expect(await h.api.doSaveDraft()).toBe(true);
+      await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+      expect((await posts.get('tk1'))!.shared).toMatchObject({ date: '2024-10-03', countryCode: 'JP', region: 'europe', coordinates: { lat: 0, lng: 0 } });
+    });
+  }
+
+  for (const target of ['a point of its own', 'the exact country centre'] as const) {
+    it(`refreshes the country lookup after a half point is rebased onto ${target}`, async () => {
+      const posts = memoryPostStore();
+      const base = await stored(posts, { date: '2024-10-03', countryCode: 'RO', region: 'europe' });
+      const local = { ...minimalPair(), de: { ...base.de, title: 'Offline geschrieben' }, en: base.en,
+        shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', categories: [], tags: [], featured: false, commentsEnabled: true,
+          confirmedDetails: ['date', 'countryCode', 'region'] },
+        unfinished: { coordinates: { lat: '0', lng: '' } } };
+      const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: local, recovery: { baseUpdatedAt: base.updatedAt.toISOString() } } });
+      const status = () => h.el('countryCoordinatesStatus').textContent;
+      expect(status()).toContain(copy['editor.chrome.countryCoordsPartial']);
+      const centre = vm.runInContext("CountryCoordinates.center('RO')", h.ctx) as { lat: number; lng: number };
+      const point = target === 'a point of its own' ? { lat: 44.4, lng: 26.1 } : { lat: centre.lat, lng: centre.lng };
+      const current = (await posts.get('tk1'))!;
+      await posts.upsertDraft({ ...current, shared: { ...current.shared, coordinates: point } }, current.updatedAt);
+      expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['date', 'countryCode', 'region'] });
+      await useMyCopy(h);
+      expect([h.el('fmLat').value, h.el('fmLng').value]).toEqual([String(point.lat), String(point.lng)]);
+      expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['date', 'countryCode', 'region', 'coordinates'] });
+      expect(status()).not.toContain(copy['editor.chrome.countryCoordsPartial']);
+      if (target === 'a point of its own') {
+        expect(status()).toBe(copy['editor.chrome.countryCoordsKept']);
+        expect(h.el('useCountryCenter').hidden).toBe(false);
+      } else {
+        expect(status()).toContain(copy['editor.chrome.countryCenterFilled'].split('{country}')[0]);
+        expect(h.el('useCountryCenter').hidden).toBe(true);
+      }
+      expect(writes(h).filter(({ options }) => options.method === 'PUT')).toHaveLength(1); // the conflicted save only
+    });
+  }
 });
