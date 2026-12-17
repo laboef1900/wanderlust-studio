@@ -325,7 +325,7 @@ window.LLM = (function () {
    * categories only: fetch, body and provider text can echo credentials or drafts.
    */
   async function completeChat({ label, endpoint, timeout, apiKey, model, messages, signal, parse,
-    responseMode = 'json', allowFallback = true, responseLimit = 0, maxTokens, requireStop = false }) {
+    responseMode = 'json', allowFallback = true, responseLimit = 0, maxTokens, requireStop = false, onRequest }) {
     const headers = providerHeaders(endpoint, apiKey);
     headers['content-type'] = 'application/json';
     if (endpoint.origin === 'https://openrouter.ai') {
@@ -364,6 +364,8 @@ window.LLM = (function () {
         let res;
         let text;
         try {
+          // Optional per-call notice at the real boundary: the request is about to leave the browser.
+          if (typeof onRequest === 'function') onRequest();
           res = await fetch(endpoint.href, {
             method: 'POST', headers, body: JSON.stringify(payload), signal: ctrl.signal,
             // Even a same-origin redirect must not carry the key to another path.
@@ -455,7 +457,7 @@ window.LLM = (function () {
    * suffix always follows it: the faithful-translation direction, the
    * untrusted-input guard and the JSON slot contract that `parse()` enforces.
    */
-  async function translateArticle({ baseUrl, model, apiKey, timeoutMs, sourceLocale, targetLocale, prompt, slots, signal }) {
+  async function translateArticle({ baseUrl, model, apiKey, timeoutMs, sourceLocale, targetLocale, prompt, slots, signal, onRequest }) {
     const endpoint = chatEndpoint(baseUrl, 'translation');
     const timeout = chatTimeout(timeoutMs, 'translation');
     const invalid = () => { throw new Error('Invalid article translation response'); };
@@ -493,7 +495,7 @@ window.LLM = (function () {
       return value;
     }
     return completeChat({
-      label: 'Article translation', endpoint, timeout, apiKey, model, signal, parse,
+      label: 'Article translation', endpoint, timeout, apiKey, model, signal, parse, onRequest,
       allowFallback: false, responseLimit: 2 * 1024 * 1024, maxTokens: 32768, requireStop: true,
       messages: [
         { role: 'system', content: prompt.trim() + '\n' + 'Translate every text slot faithfully from ' +

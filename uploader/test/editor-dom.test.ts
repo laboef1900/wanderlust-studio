@@ -8472,6 +8472,46 @@ describe('explicit article translation of the current unsaved pair', () => {
       expect(h.api.buildPayload()).toEqual(before);
     });
 
+    const providerReply = (init: RequestInit | undefined) => {
+      const { slots } = JSON.parse(JSON.parse(String(init?.body)).messages[1].content) as { slots: { id: string; text: string }[] };
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        translations: slots.map(({ id, text }) => ({ id, text: 'EN ' + text })) }) } }] });
+    };
+    const providerCalls = (h: { requests: { url: string }[] }) => h.requests.filter(({ url }) => url.includes('/chat/completions')).length;
+
+    it('does not count a refusal inside the real transport as a dispatched request', async () => {
+      // Duplicate slot ids pass the editor's shape checks; llm.js refuses them before any fetch.
+      const h = await loadEditor({ fetch: network({
+        prepare: async () => response({ slots: [{ id: 's1', text: 'Eins' }, { id: 's1', text: 'Zwei' }], warnings: [] }),
+        other: async (url, init) => url.includes('/chat/completions') ? providerReply(init) : response([]),
+      }) });
+      h.api.populateForm(fullPair()); const before = h.api.buildPayload();
+      await start(h);
+      expect(providerCalls(h)).toBe(0);
+      expect(state(h)).toBe('error');
+      // Neither claims text was sent nor that no model was contacted: the transport refused locally.
+      expect(status(h)).toBe(copy('translationFailed'));
+      expect(status(h)).not.toContain('No model was contacted');
+      expect(h.el('translationApply').hidden).toBe(true);
+      expect(h.api.buildPayload()).toEqual(before);
+    });
+
+    it('records dispatch from the real transport, then reports a validate rejection as unchecked', async () => {
+      const h = await loadEditor({ fetch: network({
+        validate: async () => response({ code: 'translation_invalid_input', error: 'x' }, 400),
+        other: async (url, init) => url.includes('/chat/completions') ? providerReply(init) : response([]),
+      }) });
+      h.api.populateForm(fullPair()); const before = h.api.buildPayload();
+      await start(h);
+      expect(providerCalls(h)).toBe(1);
+      expect(state(h)).toBe('error');
+      expect(status(h)).toBe(copy('translationResultUnchecked'));
+      expect(h.el('translationApply').hidden).toBe(true);
+      await flush();
+      expect(providerCalls(h)).toBe(1);
+      expect(h.api.buildPayload()).toEqual(before);
+    });
+
     it('shows translationResultUnchecked, not a no-send claim, for a validate 400 on a story with no translatable text', async () => {
       const translate = vi.fn(async (request: TranslationRequest) => translated(request));
       const h = await loadEditor({ translate, fetch: network({ validate: async () => response({ code: 'translation_invalid_input', error: 'x' }, 400) }) });

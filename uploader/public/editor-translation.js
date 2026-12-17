@@ -272,10 +272,10 @@ window.EditorTranslation = (function () {
         config.apiKey = null;
         stage = 'inference';
         say(text('translationRunning', { target: localeName(input.targetLocale) }), 'translating');
-        requested = plan.slots.length > 0;
         const output = plan.slots.length ? await window.LLM.translateArticle({ baseUrl: prepared.baseUrl, model: prepared.model,
           timeoutMs: prepared.timeoutMs, apiKey, sourceLocale: input.sourceLocale, targetLocale: input.targetLocale,
-          prompt: prepared.prompt, slots: plan.slots, signal: request.controller.signal }) : { translations: [] };
+          prompt: prepared.prompt, slots: plan.slots, signal: request.controller.signal,
+          onRequest: () => { requested = true; } }) : { translations: [] };
         if (!current(request)) return;
         apiKey = null;
         stage = 'validate';
