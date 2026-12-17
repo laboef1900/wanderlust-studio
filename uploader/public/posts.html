@@ -881,21 +881,28 @@
         select.value = values.includes(previous) ? previous : '';
       }
 
-      // Applies every { key, publication } result, then invalidates the
-      // publication refresh and redraws once, however many results there are.
+      // Applies every { key, publication } result in one pass over allPosts,
+      // then invalidates the publication refresh and redraws once. An absent
+      // or empty list applies nothing. A story that a result removed stays
+      // removed; otherwise the later result for a key wins.
       function acceptMutations(results) {
-        for (const { key, publication } of results || []) {
+        if (!results?.length) return;
+        const byKey = new Map();
+        for (const post of allPosts) if (!byKey.has(post.translationKey)) byKey.set(post.translationKey, post);
+        const removed = new Set();
+        for (const { key, publication } of results) {
           if (publication?.availability === 'missing') {
-            allPosts = allPosts.filter((post) => post.translationKey !== key);
+            removed.add(key);
             selected.delete(key);
           } else {
-            const post = allPosts.find((post) => post.translationKey === key);
+            const post = removed.has(key) ? undefined : byKey.get(key);
             if (post) {
               post.publication = publication || { availability: 'unavailable' };
               if (publication?.availability === 'available') post.status = publication.status;
             }
           }
         }
+        if (removed.size > 0) allPosts = allPosts.filter((post) => !removed.has(post.translationKey));
         publicationRefresh.invalidate();
         render();
       }

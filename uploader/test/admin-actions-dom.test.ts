@@ -2461,6 +2461,39 @@ describe('posts.html row actions', () => {
       expect(el('bulkBar').hidden).toBe(false);
       expect(doc.activeElement).toBe(el('bulkUnpublish'));
     });
+
+    it.each([undefined, []])('applies nothing for a bulk response whose results are %j', async (results) => {
+      const { ctx, el } = loadPosts();
+      await settled();
+      vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify([draft])};`, ctx);
+      (vm.runInContext('render', ctx) as () => void)();
+      let invalidations = 0;
+      let replacements = 0;
+      const list = el('postsList');
+      const redraw = Object.getOwnPropertyDescriptor(list, 'innerHTML')!;
+      Object.defineProperty(list, 'innerHTML', {
+        get: redraw.get,
+        set: (value: string) => { replacements += 1; redraw.set!.call(list, value); },
+      });
+      vm.runInContext('publicationRefresh', ctx).invalidate = () => { invalidations += 1; };
+      (vm.runInContext('acceptMutations', ctx) as (results?: unknown[]) => void)(results);
+      expect({ invalidations, replacements }).toEqual({ invalidations: 0, replacements: 0 });
+    });
+
+    it('lets a removal stand and the later result win for a repeated key', () => {
+      const { ctx } = loadPosts();
+      const rows = ['a', 'b'].map((key) => ({ ...draft, translationKey: key, status: 'published', publication: publication('published') }));
+      vm.runInContext(`allPosts = ${JSON.stringify(rows)}; selected.add('a'); selected.add('b');`, ctx);
+      (vm.runInContext('acceptMutations', ctx) as (results: unknown[]) => void)([
+        { key: 'a', publication: publication('draft') },
+        { key: 'a', publication: { availability: 'missing' } },
+        { key: 'a', publication: publication('published') },
+        { key: 'b', publication: publication('draft') },
+        { key: 'b', publication: publication('published') },
+      ]);
+      expect(vm.runInContext('allPosts.map((p) => [p.translationKey, p.status])', ctx)).toEqual([['b', 'published']]);
+      expect(vm.runInContext('[...selected]', ctx)).toEqual(['b']);
+    });
   });
 });
 
