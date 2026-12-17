@@ -186,13 +186,14 @@ export function registerMediaRoutes(ctx: ServerContext): void {
   // No usage, impact, publication, gallery-pending or variant listing, and no
   // write (it is admitted while storage is read-only: READ_ONLY_POST_ROUTES).
   // Keys are matched exactly and never reach the filesystem, so a stored row
-  // whose key fails assertSafeKey still reports its real status.
+  // whose key fails assertSafeKey still reports its real status. U+0000 is
+  // refused: PostgreSQL text cannot hold it and would fail the whole batch.
   app.post('/media/status', { preHandler: requireAuth, bodyLimit: 32 * 1024 }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const body = req.body;
     if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Array.isArray(body.keys)
       || body.keys.length < 1 || body.keys.length > 100
-      || !body.keys.every((key): key is string => typeof key === 'string' && key.length <= MAX_KEY_LEN)
+      || !body.keys.every((key): key is string => typeof key === 'string' && key.length <= MAX_KEY_LEN && !key.includes('\0'))
       || new Set(body.keys).size !== body.keys.length) {
       return reply.code(400).send({ error: 'expected 1–100 distinct media keys' });
     }
