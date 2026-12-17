@@ -91,6 +91,13 @@
     };
   }
 
+  // Native dialogs restore focus before the queued close event. Repair a
+  // missing opener, never undo a move to another control or a new dialog.
+  function lostDialogFocus(dialog) {
+    var active = document.activeElement;
+    return !dialog?.open && (!active || active === document.body || dialog?.contains(active));
+  }
+
   function sessionEnded() { uploads.pause(); }
   function canWrite() { return !!state.me && !state.queue?.paused; }
   var client = api.makeClient({
@@ -428,8 +435,7 @@
       var message = foregroundPending ? foregroundMessage : msg;
       render(!foregroundPending);
       if (focusedKey || losingBulk || (losingDetail && $('detail').hidden) || lostGridControl(active)) {
-        if (visible.length) focusCell(Math.max(0, visible.indexOf(focusedKey)));
-        else $('emptyChoosePhotos').focus();
+        focusCell(Math.max(0, visible.indexOf(focusedKey)));
       }
       state.gridStale = false;
       say(message);
@@ -668,9 +674,7 @@
     // or the author may have moved elsewhere while /auth/me was pending.
     if (active.sessionAction && !snap.paused && (!document.activeElement || document.activeElement === document.body)) {
       if ($('dTitle')) $('dTitle').focus();
-      else if (state.items.length) focusCell(0);
-      else if (!$('mediaEmpty').hidden) $('emptyChoosePhotos').focus();
-      else $('fSearch').focus(); // No first listing yet.
+      else focusCell(0);
     }
     if (!snap || !snap.total && !snap.paused) { box.hidden = true; return; }
     box.hidden = false;
@@ -1086,6 +1090,11 @@
     if (hadFocus && box.hidden) ($('deleteNote') || del).focus();
   }
 
+  function deleteReason() {
+    var usage = $('dUsage');
+    return $('deleteNote') || (!usage.hidden && usage);
+  }
+
   /**
    * Retry encoding (failed photos) and Delete photo (admins) at the end of the
    * panel. While the photo is still encoding, Delete is disabled with a note:
@@ -1241,8 +1250,7 @@
     refreshSuggest(item);
     if (focused === 'dDelete' || focused === 'dRetry' || focused === 'deleteNote') {
       var action = $(focused);
-      var reason = $('deleteNote') || (!$('dUsage').hidden && $('dUsage'));
-      (action && !action.disabled ? action : reason || panel).focus({ preventScroll: true });
+      (action && !action.disabled ? action : deleteReason() || panel).focus({ preventScroll: true });
     } else if (focused === 'dSuggest' && $('dSuggest').disabled) $('dViewer').focus({ preventScroll: true });
   }
 
@@ -1375,13 +1383,19 @@
     focusCell(next);
   }
 
+  // No tiles need not mean an empty library: the last page can disappear
+  // before its corrected listing arrives. Use only controls still on screen.
+  function emptyGridAction() {
+    if (!$('mediaEmpty').hidden) return $('emptyChoosePhotos');
+    return state.total && !$('prevPage').disabled ? $('prevPage') : $('fSearch');
+  }
+
   function focusCell(index) {
     var cells = $('grid').querySelectorAll('.media-cell');
-    if (cells[index]) {
-      cells.forEach(function (c) { c.tabIndex = -1; });
-      cells[index].tabIndex = 0;
-      cells[index].focus();
-    }
+    if (!cells.length) { emptyGridAction().focus(); return; }
+    var target = cells[index] || Array.prototype.find.call(cells, function (cell) { return cell.tabIndex === 0; }) || cells[0];
+    cells.forEach(function (cell) { cell.tabIndex = cell === target ? 0 : -1; });
+    target.focus();
   }
 
   // ---- fullscreen viewer --------------------------------------------------
@@ -1491,8 +1505,7 @@
   /**
    * Closing hands focus back to where the viewer was opened from, resolved
    * again by key: the panel's button if the panel still shows that photo, else
-   * the photo's tile, else the panel, else the grid's roving (or first) tile —
-   * and with no photo left on the page, the empty state's upload action.
+   * the photo's tile, else the panel, else the grid's current focus target.
    */
   function onViewerClose() {
     var key = viewer.openerKey;
@@ -1502,16 +1515,13 @@
     viewer.shown = '';
     $('viewerStage').innerHTML = '';
     $('viewerLive').textContent = '';
+    if (!lostDialogFocus($('mediaViewer'))) return;
     var panel = $('detail');
     var button = $('dViewer');
-    var cells = $('grid').querySelectorAll('.media-cell');
     var tile = state.items.findIndex(function (i) { return i.key === key; });
     if (fromButton && button && !panel.hidden && panel.dataset.key === key) button.focus();
-    else if (cells[tile]) focusCell(tile);
-    else if (!panel.hidden) panel.focus({ preventScroll: true });
-    else if (cells.length) {
-      focusCell(Math.max(0, Array.prototype.findIndex.call(cells, function (cell) { return cell.tabIndex === 0; })));
-    } else $('emptyChoosePhotos').focus();
+    else if (tile === -1 && !panel.hidden) panel.focus({ preventScroll: true });
+    else focusCell(tile);
   }
 
   function bindViewer() {
@@ -1800,7 +1810,7 @@
   function finishDetail(restore) {
     state.detailDirty = false;
     renderDetail();
-    if (state.detailKey === null) restore($('grid').firstElementChild, $('emptyChoosePhotos'));
+    if (state.detailKey === null) restore($('grid').firstElementChild || emptyGridAction());
   }
 
   function setDetailSaving(saving) {
@@ -1907,15 +1917,16 @@
     if (viewer.currentKey === key) $('mediaViewer').close();
     if (focusedKey && focusedKey !== key) focusCell(visibleKeys().indexOf(focusedKey));
     else if (returnToGrid || focusedKey === key || lostGridControl(active)) {
-      if (state.items.length) focusCell(Math.min(Math.max(index, 0), state.items.length - 1));
-      else if (!state.total) $('emptyChoosePhotos').focus();
-      else ($('prevPage').disabled ? $('fSearch') : $('prevPage')).focus();
+      focusCell(Math.min(Math.max(index, 0), state.items.length - 1));
     }
   }
 
   // Only the latest attempt owns feedback. A successful removal is a grid
   // result; a refusal is advice for the originating inspector and view only.
   var deletes = api.makeSequence();
+  // Overlapping submissions outlive their tiles, even across page changes.
+  // Keep their order only until the last response or a confirmed removal.
+  var pendingDeletes = new Map();
   async function deleteOne(item) {
     var panel = state.detailPanel;
     var navigation = state.viewId;
@@ -1925,8 +1936,19 @@
       confirmLabel: 'Delete',
       danger: true,
     });
+    if (lostDialogFocus($('adminConfirm'))) {
+      var action = state.detailPanel === panel && $('dDelete');
+      if (action) (deleteReason() || action).focus();
+      else focusCell();
+    }
     if (!ok) return;
     var ticket = deletes.next();
+    var attempts = pendingDeletes.get(item.key);
+    if (!attempts) {
+      attempts = { count: 0, lastRefusal: 0 };
+      pendingDeletes.set(item.key, attempts);
+    }
+    attempts.count++;
     var viewId = state.listedViewId;
     var epoch = focusEpoch;
     if (state.deleteResult) {
@@ -1936,6 +1958,7 @@
     detailRefresh.beginAction();
     try {
       await client.remove(item.key);
+      pendingDeletes.delete(item.key);
       // Retire before endAction can schedule a versions read.
       retirePhoto(item.key, epoch);
       if (deletes.isCurrent(ticket)) {
@@ -1945,17 +1968,23 @@
     } catch (e) {
       if (e.status !== 409) { fail(e); return; }
       var busy = e.code === 'build_busy';
-      var usage = !busy && (e.usedIn || e.usageUnavailable);
-      // Even a retired inspector's refusal fences earlier reads of this
-      // photo. A busy build or encoding conflict supplies no usage facts.
-      if (usage) observeUsage(item.key, e, ++usageSequence);
+      var usage = !busy && (e.usedIn?.length || e.usageUnavailable);
+      // Compare refusals by submission, but fence reads through the instant
+      // the evidence arrived. Busy and encoding conflicts observe no usage.
+      if (usage && pendingDeletes.get(item.key) === attempts && ticket > attempts.lastRefusal) {
+        attempts.lastRefusal = ticket;
+        observeUsage(item.key, e, ++usageSequence);
+      }
       if (deletes.isCurrent(ticket) && state.detailPanel === panel && state.viewId === navigation) {
         state.deleteResult = { viewId: viewId, refused: true,
           message: busy ? copy.mediaDeleteBuildBusy : usage ? copy.mediaDeleteRefused : errorMessage(e) };
         say('');
       }
       return;
-    } finally { detailRefresh.endAction(); }
+    } finally {
+      if (--attempts.count === 0 && pendingDeletes.get(item.key) === attempts) pendingDeletes.delete(item.key);
+      detailRefresh.endAction();
+    }
     await reload(undefined, !!state.detailKey);
   }
 
@@ -2153,7 +2182,7 @@
       } finally {
         busy = false;
         restore(check, operation.kind === 'folder' ? $('newFolder') : !$('bulkTools').hidden && $('moveSelected'),
-          $('grid').querySelector('.media-cell'), $('emptyChoosePhotos'));
+          $('grid').firstElementChild || emptyGridAction());
       }
     }
     check.addEventListener('click', probe);
