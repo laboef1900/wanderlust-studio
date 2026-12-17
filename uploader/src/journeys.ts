@@ -201,7 +201,6 @@ async function readJourney(client: DbClient, id: string, mode: LanguageConfig): 
   const result = await client.query<JourneyRow>('SELECT id,status,published_snapshot,published_at,created_at,updated_at FROM journeys WHERE id=$1', [id]);
   const row = result.rows[0]; if (!row) return null;
   const locales = await client.query<LocaleRow>('SELECT locale,slug,title,intro,hero_image,omitted,published_at FROM journey_locales WHERE journey_id=$1 ORDER BY locale', [id]);
-  if (locales.rows.length !== 2) throw new JourneyError('Invalid stored journey locale coverage.');
   const members = await client.query<{ translation_key: string }>('SELECT translation_key FROM journey_members WHERE journey_id=$1 ORDER BY position', [id]);
   return assembleJourney(row, locales.rows, members.rows.map((member) => member.translation_key), mode);
 }
