@@ -303,6 +303,15 @@ exact match instead of filtering unsafe keys, so a stored row with an unsafe key
 warning counts per locale and per inventory and the empty navigation of a locale that is not
 enabled.
 
+**Integrated review.** Two independent reviews of the complete diff at `4a9a8af0` found no blocking
+defect: Claude Fable 5.2 (high) as a supervised reviewer, and omp's `/review` of PR #741 run by
+Claude Opus 5.5 (high) with eight file-scoped reviewers. Both found that a key containing NUL made
+`POST /media/status` answer 500. D2.2 and the follow-up commits fix that and apply the other
+accepted findings: only byte-dependent decode failures are remembered, the index is bound to its
+directory and stores only settled reads, fail-closed and focus cases gained tests, over-pinned
+assertions were loosened, and the documentation was corrected. The review of those follow-up
+commits is recorded in PR #741.
+
 ## Delivery and proof
 
 Workers own disjoint files and do not edit `ARCHITECTURE.md`, `SECURITY.md`,
@@ -312,3 +321,4 @@ involved, the integration project against its own database. The integration owne
 complete suites with PostgreSQL, `astro check`, a site build, the four-mode built contracts, the
 Playwright smoke, and an authenticated browser journey over Posts bulk actions, Media upload
 polling, Journeys and Settings backups against an isolated app built from the integration branch.
+That journey is `uploader/e2e/repeated-work.spec.ts`; it runs in CI with the other browser checks.

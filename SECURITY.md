@@ -224,7 +224,7 @@ is authenticated, owner-scoped, no-store and read-only. The selected-key folder 
 (`POST /media/lookup`, 1–100 unique validated keys) is also authenticated/no-store and
 returns only key plus folder or an explicit missing marker, independently of listing
 pagination; existing GPS/uploader redaction remains unchanged. The Media encoding poll
-(`POST /media/status`, 1–100 distinct keys of at most 200 characters, 32 KiB body) is
+(`POST /media/status`, 1–100 distinct keys of at most 200 characters and no NUL, 32 KiB body) is
 authenticated, no-store and read-only in the same way. One store read answers it with
 only key, status, error, thumbnail and full variant URLs and variant bytes, or the
 explicit missing marker for a key with no row. It carries no EXIF, GPS, uploader, usage
