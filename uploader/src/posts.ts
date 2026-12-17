@@ -661,14 +661,23 @@ function expeditionDetails(payload: DraftShared, existing: PostShared | undefine
   }
   const date = resolve('date'), countryCode = resolve('countryCode'), region = resolve('region'), point = resolve('coordinates');
   // `generated` is server-owned and recomputed, absent when nothing is outstanding.
-  // An unchanged numeric point keeps the stored point's other keys (the sent
-  // point's keys of the same name win), so a client that rebuilds only
-  // `lat`/`lng` loses nothing; a changed point takes the sent point's keys.
-  const stored = existing?.coordinates;
-  const unchanged = stored !== undefined && samePoint(point, stored);
-  const { generated: _previous, ...rest } = { ...(unchanged ? stored : {}), ...(payload.coordinates ?? point) };
   const provenance = provenanceFor(outstanding);
-  return { date, countryCode, region, coordinates: { ...rest, lat: point.lat, lng: point.lng, ...(provenance ? { generated: provenance } : {}) } };
+  return { date, countryCode, region, coordinates: rowPoint(existing?.coordinates, { lat: point.lat, lng: point.lng, ...(provenance ? { generated: provenance } : {}) }, payload.coordinates) };
+}
+
+/**
+ * #705: one physical row's point after a save. A row whose own stored numeric
+ * point equals the resolved one keeps its own other keys, overridden only by
+ * the keys the request actually sent (so a client that rebuilds only
+ * `lat`/`lng` loses nothing, and one row's stored extras never become the
+ * other row's); a moved point takes only the request's keys. Only `lat`, `lng`
+ * and the recomputed `generated` are taken from `resolved`.
+ */
+function rowPoint(own: unknown, resolved: StoredPoint, sent: unknown): StoredPoint {
+  const { generated: _sentMarker, lat: _sentLat, lng: _sentLng, ...requested } = isPlainObject(sent) ? sent : {};
+  const { generated: _ownMarker, lat: _ownLat, lng: _ownLng, ...ownKeys } = isPlainObject(own) && samePoint(own, resolved) ? own : {};
+  const { lat, lng, generated } = resolved;
+  return { ...ownKeys, ...requested, lat, lng, ...(generated !== undefined ? { generated } : {}) };
 }
 
 /**
@@ -1692,12 +1701,9 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
           );
           for (const locale of ['de', 'en'] as const) {
             const rowStatus = status === 'published' && existing[locale].publishedAt ? 'published' : 'draft';
-            // A row whose own stored point equals the new one keeps its own other
-            // keys (the new point's keys win); `generated` is the new point's.
             const own = existingRows.find((row) => row.locale === locale)?.coordinates;
-            const { generated: _ownMarker, ...ownKeys } = own && samePoint(own, pair.shared.coordinates) ? own : {};
-            const shared = Object.keys(ownKeys).length ? { ...pair.shared, coordinates: { ...ownKeys, ...pair.shared.coordinates } } : pair.shared;
-            await updateLocale(client, tk, rowStatus, shared, pair[locale]);
+            const coordinates = rowPoint(own, pair.shared.coordinates, input.shared.coordinates);
+            await updateLocale(client, tk, rowStatus, { ...pair.shared, coordinates }, pair[locale]);
           }
         } else {
           await insertLocale(client, tk, status, pair.shared, { ...pair.de, locale: 'de' });

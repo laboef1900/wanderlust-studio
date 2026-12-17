@@ -8017,6 +8017,33 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     expect(await points()).toEqual([{ lat: 34.69, lng: 135.5 }, { lat: 34.69, lng: 135.5 }]);
   }, true);
 
+  run('overrides each row\'s own point keys only with keys the request sends, and publishes them per row', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('rows-keys', confirmedComplete))).translationKey;
+    const at = DETAIL_COMPLETE.coordinates;
+    const seed = async (de: Record<string, unknown>, en: Record<string, unknown>) => {
+      await h.sql!(`UPDATE posts SET coordinates = $2::jsonb WHERE translation_key=$1 AND locale='de'`, [tk, JSON.stringify({ ...at, ...de })]);
+      await h.sql!(`UPDATE posts SET coordinates = $2::jsonb WHERE translation_key=$1 AND locale='en'`, [tk, JSON.stringify({ ...at, ...en })]);
+    };
+    const points = async () => (await h.sql!(`SELECT coordinates FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows.map((row) => row.coordinates);
+    const save = (coordinates: Record<string, unknown>) => update(h, cookie, tk, story('rows-keys', { ...DETAIL_COMPLETE, coordinates, confirmedDetails: DETAILS }));
+    // Numeric-only: neither row's stored zoom or label is another row's request value.
+    await seed({ zoom: 7, label: 'de' }, { zoom: 11, label: 'en', secondaryExtra: 42, generated: null });
+    await save({ ...at });
+    expect(await points()).toEqual([{ ...at, zoom: 7, label: 'de' }, { ...at, zoom: 11, label: 'en', secondaryExtra: 42 }]);
+    // A stored empty label stays the row's own; a sent key wins on both rows.
+    await seed({ zoom: 7, label: '' }, { zoom: 11, label: 'English' });
+    await save({ ...at, zoom: 9 });
+    expect(await points()).toEqual([{ ...at, zoom: 9, label: '' }, { ...at, zoom: 9, label: 'English' }]);
+    // An explicitly sent empty label is a request value too.
+    await save({ ...at, label: '' });
+    expect(await points()).toEqual([{ ...at, zoom: 9, label: '' }, { ...at, zoom: 9, label: '' }]);
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    expect(await livePoint(h, tk)).toEqual([{ ...at, zoom: 9, label: '' }, { ...at, zoom: 9, label: '' }]);
+    // A moved point takes only the request's keys.
+    await save({ lat: 34.69, lng: 135.5, zoom: 5 });
+    expect(await points()).toEqual([{ lat: 34.69, lng: 135.5, zoom: 5 }, { lat: 34.69, lng: 135.5, zoom: 5 }]);
+  }, true);
+
   for (const [what, change, message] of [
     ['only XX', `country_code = 'XX'`, 'country code required: replace the placeholder XX'],
     ['only a stray key', `coordinates = coordinates || '{"generated": null}'`, 'expedition details need review: check them and save the draft again'],

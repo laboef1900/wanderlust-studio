@@ -9853,6 +9853,64 @@ describe('expedition details stay outstanding until the author affirms them (#70
     }));
   }
 
+  // ---- review corrections, round 3 (#705 spec items 10 and 11) ----
+  for (const kind of ['pre-change', 'current'] as const) {
+    pgOnly(`keeps a ${kind} copy's affirmations as they were through a failed first read, a backup and a reload (pg)`, () => withPg(async (pool, posts) => {
+      await posts.upsertDraft({ ...fullPair(), shared: { ...fullPair().shared, date: '2019-06-01', countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } } });
+      await pool.query(`UPDATE posts SET coordinates = coordinates - 'generated' WHERE translation_key='tk1'`);
+      const base = (await posts.get('tk1'))!;
+      const legacy = legacyCopyOf(base);
+      // A current record lists what its author confirmed: the date, Europe and 0/0, never XX.
+      const explicit = ['date', 'region', 'coordinates'];
+      const payload = kind === 'pre-change' ? legacy : { ...legacy, shared: { ...legacy.shared, confirmedDetails: explicit } };
+      await authoredElsewhere(posts);
+      const storage = new Map<string, string>();
+      const read = editorFetch(posts);
+      let unavailable = true;
+      const first = await open(posts, { storage, confirm: true, stash: { key: 'swl:draft:tk1', payload, recovery: { baseUpdatedAt: base.updatedAt.toISOString() } },
+        fetch: async (url, init) => {
+          if (unavailable && url === '/posts/tk1' && !init?.method) { unavailable = false; return response({ error: 'unavailable' }, 503); }
+          return read(url, init);
+        } });
+      expect(inputs(first)).toEqual(['2019-06-01', 'XX', 'europe', '0', '0']);
+      // An existing story whose stored pair could not be read is not a new one.
+      expect(collectDraft(first).shared).toMatchObject({ confirmedDetails: kind === 'pre-change' ? [] : explicit });
+      first.document.body!.fire('pagehide');
+      expect(writes(first)).toEqual([]);
+      const second = await open(posts, { storage, confirm: true, fetch: read });
+      expect(inputs(second)).toEqual(['2019-06-01', 'XX', 'europe', '0', '0']);
+      expect(collectDraft(second).shared).toMatchObject({ confirmedDetails: kind === 'pre-change' ? [] : explicit });
+      await useMyCopy(second);
+      expect(inputs(second)).toEqual(kind === 'pre-change' ? ['2019-06-01', 'JP', 'asia', '35', '139'] : ['2019-06-01', 'JP', 'europe', '0', '0']);
+      expect(await second.api.doSaveDraft()).toBe(true);
+      await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+      expect((await posts.get('tk1'))!.de.title).toBe('Offline geschrieben');
+      const published = kind === 'pre-change' ? { code: 'JP', region: 'asia', point: { lat: 35, lng: 139 } } : { code: 'JP', region: 'europe', point: { lat: 0, lng: 0 } };
+      expect(await snapshots(pool)).toEqual([published, published]);
+    }));
+  }
+
+  it('still counts a never-saved story\'s pre-change copy as the author\'s', async () => {
+    const posts = memoryPostStore();
+    const legacy = { ...legacyCopyOf({ ...fullPair(), shared: { ...fullPair().shared, date: '2019-06-01', countryCode: 'PT', region: 'europe', coordinates: { lat: 0, lng: 0 } } }), translationKey: '' };
+    const h = await loadEditor({ isAdmin: true, fetch: storeFetch(posts), confirm: true, stash: { key: 'swl:draft:new', payload: legacy } });
+    await flush();
+    expect(collectDraft(h).shared).toMatchObject({ confirmedDetails: DETAILS });
+  });
+
+  pgOnly('keeps each row\'s own point keys through an editor repair save and publishes them per row (pg)', () => withPg(async (pool, posts) => {
+    await posts.upsertDraft({ ...fullPair(), shared: { ...fullPair().shared, coordinates: { lat: 44.4, lng: 26.1 } } });
+    await pool.query(`UPDATE posts SET coordinates = '{"lat": 44.4, "lng": 26.1, "zoom": 7, "label": ""}' WHERE translation_key='tk1' AND locale='de'`);
+    await pool.query(`UPDATE posts SET coordinates = '{"lat": 44.4, "lng": 26.1, "zoom": 11, "label": "en", "secondaryExtra": 42, "generated": null}' WHERE translation_key='tk1' AND locale='en'`);
+    const h = await open(posts, { fetch: editorFetch(posts) });
+    expect(await explicitSave(h)).toBe(true);
+    expect(JSON.parse(String(writes(h)[0]!.options.body)).shared.coordinates).toEqual({ lat: 44.4, lng: 26.1 });
+    const rows = [{ lat: 44.4, lng: 26.1, zoom: 7, label: '' }, { lat: 44.4, lng: 26.1, zoom: 11, label: 'en', secondaryExtra: 42 }];
+    expect(await points(pool)).toEqual(rows);
+    await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+    expect((await snapshots(pool)).map((row) => row.point)).toEqual(rows);
+  }));
+
   it('restores a legacy copy of a draft missing only its point after another writer set one, and publishes that point', async () => {
     const posts = memoryPostStore();
     const base = await stored(posts, { date: '2024-10-03', countryCode: 'RO', region: 'europe' });

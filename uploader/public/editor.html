@@ -1561,9 +1561,11 @@
       // version reports outstanding stays unaffirmed (recovering prose is not
       // consent to a map point), any other is the author's. Against a newer or
       // unknown version authorship cannot be told, so every detail stays
-      // unaffirmed and local until entered; with no stored pair at all, its
-      // complete values are the author's.
-      function installDetails(shared, unfinished, { local = false, stored = null, storedIsBase = false } = {}) {
+      // unaffirmed and local until entered. Only a story that was never saved
+      // (`neverSaved`) lets such a copy's complete values count as the
+      // author's; an existing story whose stored pair could not be read is
+      // not one, so a later backup never records confirmations nobody made.
+      function installDetails(shared, unfinished, { local = false, stored = null, storedIsBase = false, neverSaved = false } = {}) {
         const outstanding = local ? [] : outstandingDetails(shared);
         placeholderCodeLoaded = !local && isPlaceholderCountryCode(shared.countryCode);
         const value = (detail) => outstanding.includes(detail) ? undefined : shared[detail] ?? unfinished?.details?.[detail];
@@ -1577,7 +1579,7 @@
         const storedOutstanding = local && !confirmed && stored ? outstandingDetails(stored) : [];
         const sameAsStored = (detail) => detail === 'coordinates' ? samePoint(shared.coordinates, stored.coordinates)
           : String(shared[detail]).toUpperCase() === String(stored[detail]).toUpperCase();
-        const legacyAuthored = (detail) => !stored || storedIsBase && !(storedOutstanding.includes(detail) && sameAsStored(detail));
+        const legacyAuthored = (detail) => stored ? storedIsBase && !(storedOutstanding.includes(detail) && sameAsStored(detail)) : neverSaved;
         affirmed.clear();
         for (const detail of EXPEDITION_DETAILS) {
           if (!detailComplete(detail)) continue;
@@ -3836,7 +3838,7 @@
             storyReview?.invalidate();
             let populated = true;
             try {
-              populateForm(stash.payload, { local: true, stored: storedBeforeRestore, storedIsBase });
+              populateForm(stash.payload, { local: true, stored: storedBeforeRestore, storedIsBase, neverSaved: !tk && !stash.payload?.translationKey });
             } catch (error) {
               // #332: never offer a mixed server/stash form for saving, and keep
               // the untouched stash (not the mixed form) as what gets re-stashed.
