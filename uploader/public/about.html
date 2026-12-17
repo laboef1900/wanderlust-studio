@@ -615,12 +615,20 @@
         }
       });
 
-      function setSlugLocks(provisional) {
+      // A refused Publish ends only its own temporary lock. It cannot verify
+      // an earlier interrupted read of the installed draft.
+      let pendingSlugCheck = false;
+      function setSlugLocks(pending) {
+        pendingSlugCheck = pending;
+        applySlugLocks(false);
+      }
+      function applySlugLocks(publishing) {
         for (const locale of editableLocales) {
-          $(locale + 'Slug').readOnly = provisional || !!storedPage[locale].publishedAt;
+          $(locale + 'Slug').readOnly = publishing || pendingSlugCheck || !!storedPage[locale].publishedAt;
         }
       }
       function acceptSaved(pair) {
+        pendingSlugCheck = false;
         storedPage = pair; loadedUpdatedAt = pair.updatedAt || null;
         const live = pair.status === 'published';
         $('pageState').textContent = PagesUI.text(live ? 'Published' : 'Draft');
@@ -679,7 +687,7 @@
           const button = $(action + 'Btn');
           const restoreFocus = AdminFocus.hold(button);
           button.disabled = true; showErr('');
-          if (action === 'publish') setSlugLocks(true);
+          if (action === 'publish') applySlugLocks(true);
           try {
             const result = await PagesUI.request('/' + KEY + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ updatedAt: loadedUpdatedAt }) }, pausePage);
@@ -690,7 +698,7 @@
             BuildReporting.renderOutcome($('actionStatus'), action, result, { title: PagesUI.kind(KEY) });
           } catch (error) { if (context()) showErr(error.message); }
           finally {
-            setSlugLocks(false);
+            applySlugLocks(false);
             button.disabled = false;
             // The action just taken hides its own button; Save is the next thing to do.
             restoreFocus($('saveBtn'));
@@ -909,6 +917,7 @@
           || pendingDraft.generation !== guard.snapshot() || guard.isDirty())) return false;
         const epoch = writeRecovery.ownerEpoch();
         if (setupComplete && pendingDraft?.epoch !== epoch && writeRecovery.canAdopt(writeRecovery.ownerId())) {
+          if (storedPage) setSlugLocks(true);
           pageRead = { epoch, report };
           report?.('');
           void loadPage(pageRead);
@@ -933,9 +942,9 @@
           if (!validStoredPage(p) || p.updatedAt !== null && !WriteRecovery.pageVersion(p.updatedAt)) {
             throw new Error(PagesUI.text('Failed'));
           }
-          // A restarted read leaves the installed form editable. Input still
-          // belongs to the old base and must not be rebased by a read.
+          // A restart can verify URL locks without rebasing intervening edits.
           if (guard.isDirty()) {
+            if (p.updatedAt === storedPage?.updatedAt && p.updatedAt === loadedUpdatedAt) setSlugLocks(false);
             showErr('');
             (read.report ?? setStatus)(PagesUI.text('Changed'));
             current = p;

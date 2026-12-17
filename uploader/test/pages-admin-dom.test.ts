@@ -858,7 +858,7 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.reads()).toBe(3);
   });
 
-  async function restartOffer(key = 'contact') {
+  async function restartOffer(key = 'contact', retry?: Promise<Reply>) {
     const storage = await localDraft(key), original = [...storage];
     const held = Promise.withResolvers<Reply>(), newer = Promise.withResolvers<Reply>();
     let auth = 0, reads = 0, stored: Reply;
@@ -871,6 +871,7 @@ describe('interrupted page load and owner epochs', () => {
         if (url === '/pages/' + key && !init.method) {
           if (++reads === 2) return held.promise;
           if (reads === 3 && auth >= 4) return newer.promise;
+          if (reads === 3 && retry) return retry;
           return stored;
         }
       },
@@ -884,7 +885,7 @@ describe('interrupted page load and owner epochs', () => {
     expect(h.reads()).toBe(2);
     expect(h.el('adminConfirm').open).toBe(false);
     expect(h.el('deTitle').value).toBe('de title');
-    return { h, held, newer, stored, changed, original };
+    return { h, held, newer, stored, changed, original, setStored(reply: Reply) { stored = reply; } };
   }
 
   it.each(['same tab', 'fresh session'])('serializes the restarted GET before offering the exact sibling draft in a %s', async where => {
@@ -916,6 +917,56 @@ describe('interrupted page load and owner epochs', () => {
     for (const [key, raw] of original) expect(reviewer.storage.get(key)).toBe(raw);
     expect(pageWrites(h.requests)).toEqual([]);
     expect(pageWrites(reviewer.requests)).toEqual([]);
+  });
+
+  it.each(['published', 'unchanged', 'failed'])('keeps the URL protected during Continue with new typing: %s', async result => {
+    const { h, held, original, setStored } = await restartOffer();
+    expect(h.el('deSlug').readOnly).toBe(true);
+    h.el('deTitle').value = 'Keep this'; h.el('deTitle').fire('input');
+    const published = response({ ...h.page, status: 'published', ownerUserId: owner, lastSaveId: null,
+      updatedAt: nextNavigation, de: { ...h.page.de, slug: 'canonical', publishedAt: nextNavigation } });
+    setStored(published);
+    held.resolve(result === 'failed' ? response({}, 503) : result === 'unchanged' ? undefined : published);
+    await settle();
+    expect(h.el('deSlug').readOnly).toBe(result !== 'unchanged');
+    expect(h.el('deSlug').value).toBe('de-contact');
+    expect(h.el('deTitle').value).toBe('Keep this');
+    if (result !== 'unchanged') {
+      h.check().click(); await settle();
+      expect(h.el('deSlug').readOnly).toBe(true);
+      h.choice(copy.en.writeRebase!).click(); await settle();
+      expect(h.el('deSlug').value).toBe('canonical');
+      expect(h.el('deSlug').readOnly).toBe(true);
+      expect(h.el('deTitle').value).toBe('Keep this');
+    }
+    for (const [key, raw] of original) expect(h.storage.get(key)).toBe(raw);
+    expect(pageWrites(h.requests)).toEqual([]);
+  });
+
+  it.each(['published', 'draft'])('a refused Publish cannot release a failed restart lock before verified %s recovery', async status => {
+    const stale = Promise.withResolvers<Reply>();
+    const { h, held, original, setStored } = await restartOffer('contact', stale.promise);
+    held.resolve(response({}, 503)); await settle();
+    h.expectPageRetry();
+    h.fail(409, { error: 'Not published' });
+    h.el('publishBtn').click(); await settle(); await answer(h.dom, 'ok');
+    expect(h.el('actionError').textContent).toBe('Not published');
+    expect(h.el('deSlug').readOnly).toBe(true);
+    h.check().click(); await settle();
+    expect(h.reads()).toBe(3);
+    h.dispatch('focus'); await settle();
+    stale.resolve(undefined); await settle();
+    expect(h.el('deSlug').readOnly).toBe(true);
+    const live = status === 'published';
+    setStored(response({ ...h.page, status, updatedAt: live ? nextNavigation : stamp, ownerUserId: owner, lastSaveId: null,
+      de: { ...h.page.de, slug: live ? 'canonical' : 'de-contact', publishedAt: live ? nextNavigation : null } }));
+    h.resume().click(); await settle();
+    expect(h.el('deSlug').readOnly).toBe(live);
+    expect(h.el('deSlug').value).toBe(live ? 'canonical' : 'de-contact');
+    expect(h.el('adminConfirm').open).toBe(true);
+    expect(h.el('adminConfirmTitle').textContent).toBe(copy.en.pagesRestore);
+    expect([...h.storage]).toEqual(original);
+    expect(pageWrites(h.requests).map(r => r.init.method)).toEqual(['POST']);
   });
 
   it.each(['Check again', 'Save'])('keeps input on base A and blocks a concurrent probe until an explicit %s', async action => {
@@ -975,6 +1026,7 @@ describe('interrupted page load and owner epochs', () => {
     await settle();
     expect(h.check().disabled || !h.check().getClientRects().length).toBe(true);
     expect(h.resume().hidden).toBe(result !== '401');
+    expect(h.el('deSlug').readOnly).toBe(true);
     h.el('saveBtn').click(); h.restore().click(); h.check().click(); await settle();
     expect(h.reads()).toBe(3);
     expect(h.el('deTitle').value).toBe('de title');
@@ -988,6 +1040,7 @@ describe('interrupted page load and owner epochs', () => {
       h.resume().click(); await settle();
     }
     expect(h.el('deTitle').value).toBe(result === '401' ? 'Stored B' : 'Stored C');
+    expect(h.el('deSlug').readOnly).toBe(false);
     expect(h.el('adminConfirm').open).toBe(true);
     expect([...h.storage]).toEqual(original);
     expect(h.session.size).toBe(0);
