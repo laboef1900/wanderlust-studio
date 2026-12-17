@@ -483,7 +483,7 @@
           const body = await res.json().catch(() => ({}));
           if (!res.ok) { $('out').textContent = res.status >= 500 ? BuildReporting.text('unknown') : (body.error || res.status); return; }
           if (!Number.isInteger(body.succeeded) || !Number.isInteger(body.failed)) { $('out').textContent = BuildReporting.text('unknown'); return; }
-          for (const result of body.results || []) acceptMutation(result.key, result.publication);
+          acceptMutations(body.results);
           const msg = summarizeBulk(action, body) + (body.cleanupPending ? ' ' + GpxCopy.en.cleanupPending : '');
           // Keep failed stories selected so the visible failure report is also
           // immediately actionable: the author can fix them and retry without
@@ -881,19 +881,26 @@
         select.value = values.includes(previous) ? previous : '';
       }
 
-      function acceptMutation(key, publication) {
-        publicationRefresh.invalidate();
-        if (publication?.availability === 'missing') {
-          allPosts = allPosts.filter((post) => post.translationKey !== key);
-          selected.delete(key);
-        } else {
-          const post = allPosts.find((post) => post.translationKey === key);
-          if (post) {
-            post.publication = publication || { availability: 'unavailable' };
-            if (publication?.availability === 'available') post.status = publication.status;
+      // Applies every { key, publication } result, then invalidates the
+      // publication refresh and redraws once, however many results there are.
+      function acceptMutations(results) {
+        for (const { key, publication } of results || []) {
+          if (publication?.availability === 'missing') {
+            allPosts = allPosts.filter((post) => post.translationKey !== key);
+            selected.delete(key);
+          } else {
+            const post = allPosts.find((post) => post.translationKey === key);
+            if (post) {
+              post.publication = publication || { availability: 'unavailable' };
+              if (publication?.availability === 'available') post.status = publication.status;
+            }
           }
         }
+        publicationRefresh.invalidate();
         render();
+      }
+      function acceptMutation(key, publication) {
+        acceptMutations([{ key, publication }]);
       }
       function applyPosts({ posts, status, language }) {
         const lang = SiteLanguage.accept(language);
