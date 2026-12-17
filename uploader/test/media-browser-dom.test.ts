@@ -2891,7 +2891,7 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('out').adjacent).toEqual([]);
   });
 
-  it('preserves an unresolved detail comparison and its focused choice across a move', async () => {
+  it.each(['dUseMine', 'detail'])('preserves an unresolved comparison across a move with focus on %s', async focus => {
     const current = { ...item('a'), title: 'Other' };
     const page = loadPage({ request: (url, init) => {
       if (init?.method === 'PATCH') return response(409, { current });
@@ -2901,11 +2901,11 @@ describe('media conditional save recovery in real consumers', () => {
     change(page, 'dTitle', 'Local');
     page.el('dSave').click();
     await page.flush();
-    const choice = page.el('dUseMine');
+    const target = page.el(focus);
     page.el('moveSelected').click();
-    choice.focus();
+    target.focus();
     await showLibrary(page, [{ ...current, folder: 'Moved' }]);
-    expect(page.activeElement()).toBe(choice);
+    expect(page.activeElement()).toBe(target);
     expect(page.el('dCompare').textContent).toContain('Another value stored');
     expect(page.el('dTitle').value).toBe('Local');
     expect(page.el('out').textContent).toBe('1 photo moved.');
@@ -2969,15 +2969,21 @@ describe('media conditional save recovery in real consumers', () => {
     }
   });
 
-  it.each([false, true])('keeps a reopened panel aligned without reverting acknowledged title (new edit: %s)', async (edited) => {
+  it.each([
+    ['click', 'clean'], ['click', 'edited'],
+    ['Enter', 'clean'], ['Enter', 'edited'],
+    ['tap', 'clean'], ['tap', 'focused'],
+  ])('reconciles a reopened form only from the winning list (%s, %s)', async (via, form) => {
     const pending = Promise.withResolvers<unknown>();
     let writes = 0;
-    const page = loadPage({ request: (_url, init) => {
+    const page = loadPage({ mobile: via === 'tap', request: (_url, init) => {
       if (init?.method === 'PATCH' && ++writes === 1) return pending.promise;
     } });
-    await open(page, item('a'), [item('b')]);
+    await open(page, { ...item('a'), title: 'Original' }, [item('b')]);
     const choose = async (key: string) => {
-      page.el('grid').querySelectorAll('.media-cell').find(cell => cell.dataset.key === key)!.dispatch('click');
+      const tile = tiles(page).find(cell => cell.dataset.key === key)!;
+      if (via === 'Enter') tile.dispatch('keydown', { key: 'Enter' });
+      else tile.click();
       await page.flush();
     };
     change(page, 'dTitle', 'Submitted');
@@ -2985,23 +2991,37 @@ describe('media conditional save recovery in real consumers', () => {
     page.el('dSave').click(); await page.flush();
     page.confirmAnswer.value = true;
     await choose('b'); await choose('a');
-    const pendingDisabled = page.el('dSave').disabled;
-    if (edited) change(page, 'dCapDe', 'Reopened caption');
+    expect(page.el('dSave').disabled).toBe(true);
+    if (via !== 'click') expect(page.activeElement()).toBe(page.el('detail'));
+    const title = page.el('dTitle');
+    if (form === 'focused') { title.focus(); title.setSelectionRange(1, 4); }
+    if (form === 'edited') change(page, 'dCapDe', 'Reopened caption');
     const acknowledged = { ...item('a'), title: 'Submitted', conditionalVersion: 1,
       changedDescriptions: { de: { alt: false, caption: false }, en: { alt: false, caption: false } } };
     page.rows.set('a', acknowledged);
     pending.resolve(await response(200, acknowledged)); await page.flush();
-    expect(page.el('dTitle').value).toBe('a'); // Only the listing can refresh a reopened clean form.
+    expect(page.el('dTitle').value).toBe('Original'); // A discarded form's PATCH cannot seed the new form.
     expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
     expect(page.el('out').textContent).toBe('2 photos');
     expect(page.activeElement()).not.toBe(page.el('dSave'));
     await showLibrary(page, [acknowledged, item('b')]);
     expect(page.el('out').textContent).toBe('2 photos');
     expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
-    expect(page.el('dTitle').value).toBe(edited ? 'a' : 'Submitted');
-    expect(page.el('dCapDe').value).toBe(edited ? 'Reopened caption' : '');
-    expect(page.el('dUnsaved').hidden).toBe(!edited);
-    expect(pendingDisabled).toBe(true);
+    expect(tiles(page)[0]!.textContent).toContain('Submitted');
+    expect(page.el('dTitle').value).toBe(form === 'clean' ? 'Submitted' : 'Original');
+    expect(page.el('dCapDe').value).toBe(form === 'edited' ? 'Reopened caption' : '');
+    expect(page.el('dUnsaved').hidden).toBe(form !== 'edited');
+    if (form === 'focused') {
+      expect(page.activeElement()).toBe(title);
+      expect([title.selectionStart, title.selectionEnd]).toEqual([1, 4]);
+    } else if (via !== 'click') expect(page.activeElement()).toBe(page.el('detail'));
+    if (form === 'clean' && via !== 'click') {
+      change(page, 'dTitle', 'Next title');
+      page.el('dSave').click(); await page.flush();
+      expect(page.patches).toEqual([{ url: '/media/items/a', body: { conditional: { version: 1,
+        patch: { title: 'Next title' }, expect: { title: 'Submitted' } } } }]);
+      return;
+    }
     change(page, 'dCapDe', 'Next caption');
     page.el('dSave').click(); await page.flush();
     expect(page.patches).toEqual([{ url: '/media/items/a', body: { conditional: { version: 1,

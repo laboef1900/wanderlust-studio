@@ -777,7 +777,11 @@
         detailRefresh.endAction();
       } else detailRefresh.refresh();
     }
-    if (state.detailDirty || (preserveFocus && samePhoto && panel.contains(document.activeElement))) {
+    // Enter and phone taps focus the panel itself. It survives a redraw;
+    // only a focused descendant needs its control and edit baseline kept.
+    var active = document.activeElement;
+    if (!samePhoto || active === panel || !panel.contains(active)) active = null;
+    if (state.detailDirty || (preserveFocus && active)) {
       if (encodingChanged) updateEncoding(panel, item);
       else if (samePhoto) renderUsage();
       return;
@@ -803,7 +807,6 @@
     $('detailJump').hidden = !item;
     var help = $('mediaSelectionHelp');
     help.hidden = !!item;
-    var active = !selectionChanged && panel.contains(document.activeElement) ? document.activeElement : null;
     var folderFocused = active && active === detailFolderMenu?.trigger;
     var versionsOpen = !selectionChanged && $('dVersionsDetails')?.open;
     if (detailFolderMenu) { detailFolderMenu.close(); detailFolderMenu = null; }
