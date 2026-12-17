@@ -434,6 +434,7 @@ describe('memoryPostStore', () => {
     expect(rows.map((r) => r.translationKey)).toEqual([created.translationKey, created.translationKey]);
     expect(rows[0]).toMatchObject({
       source: 'working',
+      slug: 'bukarest',
       title: 'Bukarest',
       heroImage: { src: 'https://img/h' },
       bodyMarkdown: '## Hi',
@@ -454,8 +455,8 @@ describe('memoryPostStore', () => {
     });
     const rows = await s.usageRows();
     expect(rows).toHaveLength(4);
-    const de = rows.filter((r) => r.locale === 'de').map((r) => [r.source, r.heroImage.src]);
-    expect(de).toEqual([['working', 'https://img/new'], ['published', 'https://img/h']]);
+    const de = rows.filter((r) => r.locale === 'de').map((r) => [r.source, r.slug, r.heroImage.src]);
+    expect(de).toEqual([['working', 'bukarest', 'https://img/new'], ['published', 'bukarest', 'https://img/h']]);
     // Unpublishing drops the snapshot rows: nothing serves the post any more.
     await s.unpublish(created.translationKey);
     expect((await s.usageRows()).filter((r) => r.source === 'published')).toHaveLength(0);

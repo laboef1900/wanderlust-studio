@@ -1,4 +1,4 @@
-import { formatsFor, variantWidths } from '../src/variants.js';
+import { formatsFor, variantWidths, type ImageOutputFormat } from '../src/variants.js';
 import { injectAuthoring } from './authoring-request.js';
 import { createUploadService } from '../src/upload-service.js';
 import { memoryUploadReceiptStore } from '../src/upload-receipts.js';
@@ -10,7 +10,7 @@ import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { mkdtemp, mkdir, readdir, rm, writeFile, symlink, rename } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { format } from 'node:util';
 import type { BackupState, DbBackup } from '../src/backup.js';
@@ -30,13 +30,15 @@ import { DEFAULT_REVIEW_UPDATE_PROMPT } from '../src/editorial-review.js';
 import { memoryUserStore, hashPassword, type User, type UserStore } from '../src/users.js';
 import { randomUUID } from 'node:crypto';
 import { memorySessionStore, type SessionStore } from '../src/sessions.js';
-import { memoryPostStore, type PostStore } from '../src/posts.js';
+import { memoryPostStore, type PostPair, type PostStore } from '../src/posts.js';
+import { memoryJourneyStore } from '../src/journeys.js';
 import { memoryPageStore, type PageStore } from '../src/pages.js';
 import { memoryLanguageStore } from '../src/language.js';
 import { memoryNavigationStore } from '../src/navigation.js';
 import { DEFAULT_NAVIGATION } from '../../site/src/lib/navigation.js';
 import { emptyExposure, emptyMediaExif, readExif } from '../src/exif.js';
 import { memoryMediaStore, type MediaStore } from '../src/media-store.js';
+import type { UsageRef } from '../src/media-files.js';
 import type { MediaImpact } from '../src/media-impact.js';
 import { createEncodeQueue, type EncodeQueue } from '../src/encode-queue.js';
 import { createWorkLock, type WorkLock } from '../src/work-lock.js';
@@ -46,11 +48,12 @@ import { registerBackupDownloadRoute } from '../src/backup-import-routes.js';
 import type { ServerContext } from '../src/server-context.js';
 import { createGpxFiles } from '../src/gpx-files.js';
 import type { GpxService, RouteState } from '../src/gpx-service.js';
-import type { SiteBuilder, BuildOutcome } from '../src/build.js';
+import { createSiteBuilder, type SiteBuilder, type BuildOutcome } from '../src/build.js';
 import { memorySecretsStore, SecretsError } from '../src/secrets.js';
 import type { AiProvider, AiProviderKind } from '../src/ai-providers.js';
 import { memoryOnboardingStore, type OnboardingProgress, type OnboardingState } from '../src/onboarding.js';
-import type { ReleaseManifestV1 } from '../../site/src/lib/publication-manifest.js';
+import { writeReleaseManifest, type ReleaseManifestV1 } from '../../site/src/lib/publication-manifest.js';
+import type { IdentityPortraitMap } from '../../site/src/lib/site-identity.js';
 import { memorySiteIdentityStore } from '../src/site-identity.js';
 import { normalizeIdentityUpload } from '../src/site-identity-assets.js';
 import * as disk from '../src/disk.js';
@@ -147,6 +150,7 @@ function build(extra: Partial<ServerConfig> = {}): Built {
     storageDir: dir, baseUrl: 'https://img.simonswanderlust.com',
     users, sessions, settings, secrets: memorySecretsStore(),
     posts, media, encodeQueue, importJobs, pages, uploads,
+    identityStore: memorySiteIdentityStore(undefined, posts.language), workLock: createWorkLock(),
     imgHost: 'img.simonswanderlust.com', siteDir: join(dir, 'site'),
     builder: (extra.builder as SiteBuilder) ?? stubBuilder().builder,
     backupDir: dir + '/backup',
@@ -256,9 +260,10 @@ async function jpeg(): Promise<Buffer> {
  */
 function buildEncoding(extra: Partial<ServerConfig> = {}) {
   const media = memoryMediaStore({ baseUrl: 'https://img.simonswanderlust.com' });
-  const queue = createEncodeQueue({ store: media, storageDir: dir, lock: createWorkLock(), concurrency: 1 });
-  const b = build({ media, encodeQueue: queue, ...extra });
-  return { ...b, media, settle: () => queue.idle() };
+  const workLock = extra.workLock ?? createWorkLock();
+  const queue = createEncodeQueue({ store: media, storageDir: dir, lock: workLock, concurrency: 1 });
+  const b = build({ media, encodeQueue: queue, workLock, ...extra });
+  return { ...b, media, queue, settle: () => queue.idle() };
 }
 
 /** Upload one image and return the parsed body. */
@@ -1101,7 +1106,7 @@ describe('media library', () => {
     return { src: res.json().src, storedKey: res.json().key };
   }
 
-  const draftUsing = (src: string) => ({
+  const draftUsing = (src: string): PostPair => ({
     translationKey: '', status: 'draft',
     shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
     de: { locale: 'de', slug: 'media-de', title: 'Mediennutzer', excerpt: 'e', country: 'X', heroImage: { src, width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
@@ -1314,6 +1319,7 @@ describe('media library', () => {
     const s = stubBuilder(); const b = build({ builder: s.builder }); const { cookie } = await authed(b);
     await b.media.upsert({ key: 'impact', status: 'ready', width: 800, height: 600, origBytes: 1,
       uploadedBy: null, exif: emptyMediaExif() });
+    const saved = await b.posts.upsertDraft(draftUsing('https://img.simonswanderlust.com/impact'));
     b.posts.mediaImpactCorpus = async () => {
       await b.media.patch('impact', { caption: { de: 'later writer', en: 'later EN' } });
       throw new Error('optional classification failed');
@@ -1323,6 +1329,7 @@ describe('media library', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ conditionalVersion: 1, caption: { de: 'mine', en: '' },
       changedDescriptions: { de: { alt: false, caption: true }, en: { alt: false, caption: false } },
+      usedIn: [{ kind: 'post', key: saved.translationKey, working: true }], usageUnavailable: false,
       impact: { availability: 'unavailable' }, livePending: null });
     expect(Object.keys(response.json().impact)).toEqual(['availability']);
     expect((await b.media.get('impact'))?.caption).toEqual({ de: 'later writer', en: 'later EN' });
@@ -1509,9 +1516,520 @@ describe('media library', () => {
     expect(res.json().usedIn).toEqual([{ kind: 'post', key: tk, title: 'Mediennutzer', published: true, working: false }]);
     expect(existsSync(join(dir, `${storedKey}-640.webp`))).toBe(true);
 
-    // Republishing promotes the swap into the snapshot — now nothing serves it.
+    // No release exists in this fixture; only the saved snapshot protected the photo.
     await b.posts.publish(tk, await publishTokens(b.posts, tk));
     expect((await b.app.inject({ method: 'DELETE', url: `/media/items/${storedKey}`, cookies: cookie })).statusCode).toBe(200);
+  });
+
+  describe('saved and served photo protection (#730)', () => {
+    const baseUrl = 'https://img.simonswanderlust.com';
+    const live = { kind: 'release', working: false, published: false } as const;
+    const portrait = (key: 'de' | 'en') => ({ kind: 'portrait', key, working: true, published: false } as const);
+    const dims = { width: 800, height: 600 };
+
+    // Only substitute the static generator. The builder owns the real work lock,
+    // inventory scan, staging, promotion, current link and failure recovery.
+    function siteBuilder(lock: WorkLock, render: () => Promise<string>) {
+      return createSiteBuilder({
+        lock, siteAppDir: dir, releasesRoot: join(dir, 'site'),
+        originRoles: { baseUrl, imgHost: new URL(baseUrl).host },
+        async runBuild(out, manifest) {
+          const html = await render();
+          await mkdir(out, { recursive: true });
+          await writeFile(join(out, 'index.html'), html);
+          await writeReleaseManifest([], manifest);
+        },
+      });
+    }
+
+    const photoSuffixes = (format?: ImageOutputFormat) => ['orig.jpg', ...formatsFor(format).map(ext => `640.${ext}`)];
+
+    async function seed(media: MediaStore, key: string, format?: ImageOutputFormat) {
+      await mkdir(dirname(join(dir, key)), { recursive: true });
+      for (const suffix of photoSuffixes(format)) await writeFile(join(dir, `${key}-${suffix}`), suffix);
+      return media.upsert({ key, ...dims, origBytes: 8, status: 'ready', uploadedBy: 'private-uploader',
+        ...(format === 'jpeg' ? { format, encoding: { convertJpeg: false } } : {}),
+        exif: { ...emptyMediaExif(), lat: 12.34, lng: 56.78 } });
+    }
+
+    async function observe(b: Built, cookies: { sid: string }, key: string, refs: UsageRef[], unavailable = false) {
+      const list = await b.app.inject({ url: '/media', cookies });
+      const detail = await b.app.inject({ url: `/media/items/${key}`, cookies });
+      for (const res of [list, detail]) {
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+      }
+      const row = list.json().items.find((item: { key: string }) => item.key === key);
+      for (const item of [row, detail.json()]) {
+        expect(item.usedIn, key).toEqual(refs);
+        expect(item.usageUnavailable ?? false, key).toBe(unavailable);
+      }
+      return [row, detail.json()];
+    }
+
+    async function refuse(b: Built, cookies: { sid: string }, key: string, refs: UsageRef[], unavailable = false) {
+      await observe(b, cookies, key, refs, unavailable);
+      const before = await b.media.get(key);
+      const files = photoSuffixes(before?.format).map(suffix => join(dir, `${key}-${suffix}`));
+      const bytes = files.map(file => readFileSync(file));
+      const res = await b.app.inject({ method: 'DELETE', url: `/media/items/${key}`, cookies });
+      expect(res.statusCode, key).toBe(409);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.json().usedIn, key).toEqual(refs);
+      expect(res.json().usageUnavailable ?? false).toBe(unavailable);
+      expect(res.body).not.toMatch(/private-|site\/manifests|\.media\.json/);
+      expect(await b.media.get(key)).toEqual(before);
+      for (const [i, file] of files.entries()) expect(readFileSync(file).equals(bytes[i]!)).toBe(true);
+      return res.json().error as string;
+    }
+
+    async function removeUnused(b: Built, cookies: { sid: string }, key: string) {
+      const [item] = await observe(b, cookies, key, []);
+      const res = await b.app.inject({ method: 'DELETE', url: `/media/items/${key}`, cookies });
+      expect(res.statusCode, key).toBe(200);
+      expect(await b.media.get(key)).toBeNull();
+      for (const suffix of photoSuffixes(item.format)) expect(existsSync(join(dir, `${key}-${suffix}`))).toBe(false);
+    }
+
+    it('keeps X through a pending and failed swap to Y, then Y through story deletion and failed rebuild', async () => {
+      const workLock = createWorkLock();
+      const posts = memoryPostStore();
+      const reached = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      let fail = false;
+      const builder = siteBuilder(workLock, async () => {
+        const row = (await posts.usageRows()).find(r => r.source === 'published' && r.locale === 'de');
+        if (fail) { reached.resolve(); await finish.promise; throw new Error('fixture render failure'); }
+        return row ? `<img src="${row.heroImage.src}-640.webp">` : '<main>Home</main>';
+      });
+      const b = buildEncoding({ builder, workLock, posts });
+      const { cookie } = await authed(b);
+      const x = await put(b, cookie, 'photos/x');
+      const y = await put(b, cookie, 'photos/y', await sharp({ create: {
+        width: 800, height: 600, channels: 3, background: '#246',
+      } }).jpeg().toBuffer());
+      const saved = await posts.upsertDraft(draftUsing(x.src));
+      const tk = saved.translationKey;
+      const publish = async () => b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie,
+        payload: await publishBody(posts, tk) });
+      const story = { kind: 'post', key: tk, title: 'Mediennutzer', published: true, working: true } as const;
+      try {
+        expect((await publish()).json()).toMatchObject({ published: true, build: { ok: true } });
+        await refuse(b, cookie, x.storedKey, [story, live]);
+        await posts.upsertDraft({ ...draftUsing(y.src), translationKey: tk });
+        expect(await refuse(b, cookie, x.storedKey, [{ ...story, working: false }, live])).toMatch(/republish/);
+        fail = true;
+        const publishing = publish();
+        await reached.promise;
+        await observe(b, cookie, x.storedKey, [live]);
+        await observe(b, cookie, y.storedKey, [story]);
+        const busy = await b.app.inject({ method: 'DELETE', url: `/media/items/${x.storedKey}`, cookies: cookie });
+        expect(busy.statusCode).toBe(409);
+        expect(busy.json()).toEqual({ code: 'build_busy', error: expect.stringMatching(/retry after the build/) });
+        finish.resolve();
+        expect((await publishing).json()).toMatchObject({ published: true, build: { ok: false } });
+        expect((await b.app.inject({ url: '/' })).body).toContain(`${x.src}-640.webp`);
+        expect(await refuse(b, cookie, x.storedKey, [live])).toMatch(/live site.*rebuild/);
+        fail = false;
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        expect((await b.app.inject({ url: '/' })).body).toContain(`${y.src}-640.webp`);
+        await removeUnused(b, cookie, x.storedKey);
+        await refuse(b, cookie, y.storedKey, [story, live]);
+        fail = true;
+        const del = await b.app.inject({ method: 'DELETE', url: `/posts/${tk}`, cookies: cookie });
+        expect(del.json()).toMatchObject({ deleted: true, build: { ok: false } });
+        expect(await posts.get(tk)).toBeNull();
+        await refuse(b, cookie, y.storedKey, [live]);
+        fail = false;
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        await removeUnused(b, cookie, y.storedKey);
+      } finally { finish.resolve(); await b.app.close(); }
+    });
+
+    it('excludes a build from the first saved read through unlink and row removal, refusing new deletes while it waits', async () => {
+      const workLock = createWorkLock();
+      const identityStore = memorySiteIdentityStore();
+      const reading = Promise.withResolvers<void>(), inspected = Promise.withResolvers<void>();
+      const removing = Promise.withResolvers<void>(), removed = Promise.withResolvers<void>();
+      const builder = siteBuilder(workLock, async () => {
+        expect(await b.media.get('first')).toBeNull();
+        return `<img src="${baseUrl}/second-640.webp">`;
+      });
+      const b = buildEncoding({ workLock, builder, identityStore });
+      const { cookie } = await authed(b);
+      await seed(b.media, 'first'); await seed(b.media, 'second');
+      vi.spyOn(identityStore, 'readPortraits').mockImplementationOnce(async () => {
+        reading.resolve(); await inspected.promise; return {};
+      });
+      const remove = b.media.remove.bind(b.media);
+      vi.spyOn(b.media, 'remove').mockImplementationOnce(async (...args) => {
+        removing.resolve(); await removed.promise; await remove(...args);
+      });
+      try {
+        const deleting = b.app.inject({ method: 'DELETE', url: '/media/items/first', cookies: cookie });
+        await reading.promise;
+        const building = builder.build('rebuild');
+        expect(workLock.stats()).toMatchObject({ sharedRunning: 1, exclusiveWaiting: 1 });
+        const busy = await b.app.inject({ method: 'DELETE', url: '/media/items/second', cookies: cookie });
+        expect(busy.statusCode).toBe(409);
+        expect(busy.json().error).toMatch(/build.*busy/);
+        inspected.resolve();
+        await removing.promise;
+        expect(existsSync(join(dir, 'first-orig.jpg'))).toBe(false);
+        expect(workLock.stats()).toMatchObject({ sharedRunning: 1, exclusiveWaiting: 1 });
+        removed.resolve();
+        expect((await deleting).statusCode).toBe(200);
+        expect((await building).ok).toBe(true);
+        await refuse(b, cookie, 'second', [live]);
+      } finally { inspected.resolve(); removed.resolve(); await b.app.close(); }
+    });
+
+    it('rechecks build admission after waiting behind a same-key operation', async () => {
+      const workLock = createWorkLock();
+      const b = buildEncoding({ workLock });
+      const { cookie } = await authed(b);
+      await seed(b.media, 'waiting');
+      const admitted = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const holding = b.queue.withAdmission('waiting', () => resume.promise);
+      const admit = b.queue.withAdmission.bind(b.queue);
+      vi.spyOn(b.queue, 'withAdmission').mockImplementationOnce((key, operation) => {
+        admitted.resolve();
+        return admit(key, operation);
+      });
+      try {
+        const deleting = b.app.inject({ method: 'DELETE', url: '/media/items/waiting', cookies: cookie });
+        await admitted.promise;
+        await workLock.runExclusive(async () => {
+          resume.resolve();
+          expect((await deleting).statusCode).toBe(409);
+        });
+        await removeUnused(b, cookie, 'waiting');
+      } finally { resume.resolve(); await holding; await b.app.close(); }
+    });
+
+    it('protects shared and retained About settings across replacement, host migration and live-only use', async () => {
+      const language = memoryLanguageStore(), workLock = createWorkLock();
+      const identityStore = memorySiteIdentityStore(undefined, language);
+      const builder = siteBuilder(workLock, async () => {
+        const saved = await identityStore.readPortraits();
+        return saved.de ? `<img src="${saved.de.src}-640.webp">` : '<main>About</main>';
+      });
+      const b = build({ identityStore, language, workLock, builder });
+      const { cookie } = await authed(b);
+      const author = await authed(b, { username: 'writer', isAdmin: false });
+      const x = await seed(b.media, 'about/x'), y = await seed(b.media, 'about/y');
+      const first = { src: x.src, ...dims, alt: 'private-description' };
+      const next = { ...first, src: y.src };
+      const save = async (aboutPortrait: IdentityPortraitMap) => {
+        const { revision, identity } = identityStore.get();
+        const saved = await b.app.inject({ method: 'PUT', url: '/settings/identity', cookies: cookie,
+          payload: { revision, identity: { ...identity, siteName: 'private-site', aboutPortrait } } });
+        expect(saved.statusCode).toBe(200);
+      };
+      try {
+        const stale = identityStore.get();
+        await save({ de: first, en: first });
+        const snapshot = identityStore.get();
+        const cache = vi.spyOn(identityStore, 'get').mockReturnValue(stale);
+        expect(await refuse(b, cookie, x.key, [portrait('de'), portrait('en')])).toMatch(/About editor.*Save portrait/);
+        cache.mockRestore();
+        expect(identityStore.get()).toEqual(snapshot);
+        const build = await builder.build('rebuild');
+        expect(build.ok).toBe(true);
+        const refs = [portrait('de'), portrait('en'), live];
+        const patch = await b.app.inject({ method: 'PATCH', url: `/media/items/${x.key}`, cookies: author.cookie,
+          payload: { conditional: { version: 1, patch: { title: 'New title' }, expect: { title: '' } } } });
+        expect(patch.statusCode).toBe(200);
+        expect(patch.headers['cache-control']).toBe('no-store');
+        for (const item of [...await observe(b, author.cookie, x.key, refs), patch.json()]) {
+          expect(item.usedIn).toEqual(refs);
+          expect(item.uploadedBy).toBeNull();
+          expect(item.exif).toMatchObject({ lat: null, lng: null });
+          expect(JSON.stringify(item)).not.toContain(build.release!);
+          expect(JSON.stringify(item)).not.toContain('private-');
+        }
+        expect(patch.json().impact).toEqual({ availability: 'available', drafts: [], published: [], newerDrafts: [] });
+        const forbidden = await b.app.inject({ method: 'DELETE', url: `/media/items/${x.key}`, cookies: author.cookie });
+        expect(forbidden.statusCode).toBe(403);
+        expect(forbidden.json()).not.toHaveProperty('usedIn');
+        await language.update({ primary: 'de', locales: ['de'] });
+        await save({ de: next });
+        expect(identityStore.get().identity.aboutPortrait).toEqual({ de: next, en: first });
+        expect(await refuse(b, cookie, x.key, [portrait('en'), live]))
+          .toMatch(/language is disabled.*enable it first.*About editor.*Save portrait/);
+        await refuse(b, cookie, y.key, [portrait('de')]);
+        await language.update({ primary: 'de', locales: ['de', 'en'] });
+        await save({});
+        await removeUnused(b, cookie, y.key);
+        await refuse(b, cookie, x.key, [live]);
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        await removeUnused(b, cookie, x.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('matches only complete registered paths across hosts in both story versions, pages, portraits and journeys', async () => {
+      const old = 'https://old.example/media', current = 'https://new.example/media';
+      const posts = memoryPostStore(), media = memoryMediaStore({ baseUrl: current });
+      const journeys = memoryJourneyStore(posts, posts.language, media, old);
+      const identityStore = memorySiteIdentityStore();
+      const b = build({ posts, media, journeys, identityStore, baseUrl: current });
+      const { cookie } = await authed(b);
+      const keys = ['hero', 'title', 'inline', 'gallery', 'page', 'journey', 'portrait', 'hero-2', 'other/hero'];
+      for (const key of keys) await seed(media, key);
+      const input = draftUsing(`${old}/hero`);
+      input.de.titleImage = { ...input.de.heroImage, src: `${old}/title` };
+      input.de.images = { [`${old}/inline`]: dims, [`${old}/gallery`]: dims };
+      input.de.bodyMarkdown = `![inline](${old}/inline)\n\n\`\`\`gallery\n${old}/gallery | 800x600\n\`\`\``;
+      input.en.bodyMarkdown = `[same filename](${old}/hero-2-640.webp) ![foreign](https://new.example.evil/media/other/hero-640.webp)`;
+      const saved = await posts.upsertDraft(input);
+      const tk = saved.translationKey;
+      await posts.publish(tk, await publishTokens(posts, tk));
+      delete saved.de.titleImage;
+      await posts.upsertDraft(saved);
+      const page = await b.pages.get('contact');
+      await b.pages.save({ ...page, de: { ...page.de, title: 'Contact', images: { [`${old}/page`]: dims } } });
+      await identityStore.update(1, { ...identityStore.get().identity,
+        aboutPortrait: { en: { src: `${old}/portrait`, ...dims, alt: 'private-alt' } } }, old);
+      const locale = { slug: 'tour', title: 'Tour', intro: 'Trip', omitted: false,
+        heroImage: { src: `${old}/journey`, alt: 'Journey', ...dims } };
+      const draft = { de: locale, en: locale, members: [tk] };
+      const row = await journeys.create(draft);
+      const published = await journeys.publish(row.id, row.updatedAt);
+      try {
+        const story = { kind: 'post', key: tk, title: 'Mediennutzer', working: true, published: true } as const;
+        for (const key of ['hero', 'inline', 'gallery']) await refuse(b, cookie, key, [story]);
+        await refuse(b, cookie, 'title', [{ ...story, working: false }]);
+        await refuse(b, cookie, 'page', [{ kind: 'page', key: 'contact', title: 'Contact', working: true, published: true }]);
+        await refuse(b, cookie, 'portrait', [portrait('en')]);
+        const journey = { kind: 'journey', key: row.id, title: 'Tour', working: true, published: true } as const;
+        await refuse(b, cookie, 'journey', [journey]);
+        const clear = { ...locale, heroImage: null };
+        await journeys.save(row.id, { ...draft, de: clear, en: clear }, published.updatedAt);
+        await refuse(b, cookie, 'journey', [{ ...journey, working: false }]);
+        await journeys.unpublish(row.id);
+        await refuse(b, cookie, 'journey', [{ ...journey, working: false, published: false }]);
+        for (const key of ['hero-2', 'other/hero']) await removeUnused(b, cookie, key);
+        await journeys.remove(row.id);
+        await posts.remove(tk);
+        await removeUnused(b, cookie, 'journey');
+        await removeUnused(b, cookie, 'hero');
+      } finally { await b.app.close(); }
+    });
+
+    it('resolves body-only aliases against the current primary and retains snapshots before the first promotion', async () => {
+      const b = build({ language: memoryLanguageStore({ primary: 'en', locales: ['en', 'de'] }) });
+      const { cookie } = await authed(b);
+      const keys = ['de/media-de/relative', 'root', 'network', 'encoded', 'escaped', 'entity', 'source'];
+      for (const key of [...keys, 'edited', 'foreign']) await seed(b.media, key);
+      const input = draftUsing(`${baseUrl}/other`);
+      input.de.bodyMarkdown = [
+        '![relative](relative-640.webp)', '![root](/root-640.avif#fragment)',
+        '![network](//img.simonswanderlust.com/network-640.jpeg?query=1)',
+        '![encoded](/%65ncoded-640.webp)', '![escaped](/escaped\\-640.webp)',
+        '<picture><source srcset="/source-640.webp 1x"><img src="&#47;entity-640.webp"></picture>',
+        '![foreign](//other.example/foreign-640.webp)',
+      ].join('\n\n');
+      const saved = await b.posts.upsertDraft(input);
+      const tk = saved.translationKey;
+      const story = { kind: 'post', key: tk, title: 'Mediennutzer', working: true, published: false } as const;
+      try {
+        for (const key of keys) await refuse(b, cookie, key, [story]);
+        await removeUnused(b, cookie, 'foreign');
+        await b.posts.publish(tk, await publishTokens(b.posts, tk));
+        saved.de.bodyMarkdown = '![new](/edited-640.webp)';
+        await b.posts.upsertDraft(saved);
+        await refuse(b, cookie, 'edited', [story]);
+        await refuse(b, cookie, keys[0]!, [{ ...story, working: false, published: true }]);
+        await b.posts.publish(tk, await publishTokens(b.posts, tk));
+        await removeUnused(b, cookie, keys[0]!);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects saved body references before promotion without splitting foreign URLs into hosted photos', async () => {
+      const current = 'https://img.example/media';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        for (const key of ['download', 'lake', 'gallery', 'nested', 'query', 'double']) await seed(media, key);
+        const input = draftUsing(`${current}/other`);
+        input.de.bodyMarkdown = [
+          '[download][photo]', `[photo]:${current}/download-640.webp`,
+          '![lake](/%6Dedia/lake-640.webp)', '![double](/%256Dedia/double-640.webp)',
+          '<pre><code class="language-gallery"><img src="/media/gallery-640.webp"></code></pre>',
+          '<picture><source srcset="https://foreign.example/photo?crop=1,/media/query-640.webp 1x"></picture>',
+          `[external](https://foreign.example/redirect/${current}/nested-640.webp)`,
+        ].join('\n\n');
+        const { translationKey } = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        for (const key of ['download', 'lake', 'gallery']) await refuse(b, cookie, key, [story]);
+        for (const key of ['nested', 'query', 'double']) await removeUnused(b, cookie, key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects direct saved downloads and local images, then deletes after only unrelated destinations remain', async () => {
+      const current = 'https://img.example';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        const keys = ['lake', 'en/story/lake', 'en/story/full', 'album/ref', 'pasted'];
+        for (const key of keys) await seed(media, key);
+        const input = draftUsing(`${current}/other`);
+        input.en.slug = 'story';
+        input.en.bodyMarkdown = [
+          `<a href="${current}/lake-640.webp&#63;download">Full</a>`,
+          '![x](%6Cake-640.webp)', '[relative](%66ull-640%2Eavif#here)',
+          '[original][photo]', '[photo]:../../album/%72ef-640.webp',
+          `Pasted base: ${current}/pasted`,
+        ].join('\n\n');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        for (const key of keys) await refuse(b, cookie, key, [story]);
+
+        saved.en.bodyMarkdown = [
+          `[external](//foreign.example/redirect?to=${current}/lake-640.webp)`,
+          '![x](%256Cake-640.webp)', '[navigation](full)',
+          '[external][photo]', `[photo]://foreign.example/#${current}/album/ref-640.webp`,
+          `<a href="//foreign.example/path/${current}/pasted">External</a>`,
+        ].join('\n\n');
+        await b.posts.upsertDraft(saved);
+        for (const key of keys) await removeUnused(b, cookie, key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects decoded and annotated autolinks before promotion without protecting a foreign redirect', async () => {
+      const b = build();
+      const { cookie } = await authed(b);
+      try {
+        const photo = await seed(b.media, 'lake');
+        const input = draftUsing(`${baseUrl}/other`);
+        const variant = `${photo.src}-640.webp`;
+        input.de.bodyMarkdown = variant.replace(':', '&#58;');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `${variant}<sup>1</sup>`;
+        await b.posts.upsertDraft(saved);
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `//outside.example/?to=**${variant.replace(':', '&colon;')}**`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects both pastes around a footnote but not a formatted target inside a foreign URL', async () => {
+      const current = 'https://img.example';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        const beach = await seed(media, 'beach');
+        const bay = await seed(media, 'bay', 'jpeg');
+        const lake = await seed(media, 'lake');
+        const input = draftUsing(`${current}/other`);
+        input.de.bodyMarkdown = [
+          `${beach.src}-640.avif?download=1<sup>1</sup>${bay.src}-640.jpeg`,
+          `<p>https://outside.example/?to=<ins>${lake.src}-640.webp</ins></p>`,
+        ].join('\n\n');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, bay.key, [story]);
+        await refuse(b, cookie, beach.key, [story]);
+        await removeUnused(b, cookie, lake.key);
+        saved.de.bodyMarkdown = `<p>https://outside.example/?to=<ins>${bay.src}-640.jpeg</ins></p>`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, bay.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('keeps originals and variants for formatted URL pastes until only a foreign redirect remains', async () => {
+      const b = build();
+      const { cookie } = await authed(b);
+      try {
+        const photo = await seed(b.media, 'lake');
+        const input = draftUsing(`${baseUrl}/other`);
+        const variant = `${photo.src}-640.webp`;
+        input.de.bodyMarkdown = `**${variant}**`;
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, photo.key, [story]);
+        for (const paste of [`See _${variant}?download=1#full_.`, `Foto—${variant}`, `Bild：${photo.src}。`]) {
+          saved.de.bodyMarkdown = paste;
+          await b.posts.upsertDraft(saved);
+          await refuse(b, cookie, photo.key, [story]);
+        }
+        saved.de.bodyMarkdown = `**//outside.example/redirect?to=${variant}** app+${variant} Foto—${photo.src}-2`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('never treats a legacy or corrupt current inventory as empty, even after a known read', async () => {
+      const workLock = createWorkLock();
+      const builder = siteBuilder(workLock, async () => '<main>No images</main>');
+      const b = build({ builder, workLock });
+      const { cookie } = await authed(b);
+      const photo = await seed(b.media, 'used');
+      await seed(b.media, 'free');
+      const saved = await b.posts.upsertDraft(draftUsing(photo.src));
+      const built = await builder.build('rebuild');
+      expect(built.ok).toBe(true);
+      const sidecar = join(dir, 'site', 'manifests', `${built.release}.media.json`);
+      try {
+        await observe(b, cookie, 'free', []);
+        await rm(sidecar);
+        await refuse(b, cookie, 'used', [{ kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false }], true);
+        expect(await refuse(b, cookie, 'free', [], true)).toMatch(/unavailable.*rebuild/);
+        await writeFile(sidecar, '{"keys":[]}');
+        await refuse(b, cookie, 'free', [], true);
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        await removeUnused(b, cookie, 'free');
+      } finally { await b.app.close(); }
+    });
+
+    it.each(['portraits', 'posts', 'body'])('retains independent evidence and acknowledged edits during failed %s reads, then recovers', async source => {
+      const identityStore = memorySiteIdentityStore();
+      const b = build({ identityStore });
+      const { cookie } = await authed(b);
+      const photo = await seed(b.media, 'known');
+      await seed(b.media, 'unknown');
+      const page = await b.pages.get('contact');
+      await b.pages.save({ ...page, de: { ...page.de, title: 'Contact', images: { [photo.src]: dims },
+        bodyMarkdown: `![cold-${source}](/unrelated-640.webp)` } });
+      const failure = new Error('private-source-failure');
+      const spy = source === 'portraits' ? vi.spyOn(identityStore, 'readPortraits').mockRejectedValue(failure)
+        : source === 'posts' ? vi.spyOn(b.posts, 'usageRows').mockRejectedValue(failure)
+        : vi.spyOn(bodyRenderer, 'renderMarkdownForUsage').mockRejectedValue(failure);
+      try {
+        await refuse(b, cookie, 'known', [{ kind: 'page', key: 'contact', title: 'Contact', working: true, published: true }], true);
+        await refuse(b, cookie, 'unknown', [], true);
+        const res = await b.app.inject({ method: 'PATCH', url: '/media/items/unknown', cookies: cookie,
+          payload: { conditional: { version: 1, patch: { title: 'Saved' }, expect: { title: '' } } } });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toMatchObject({ title: 'Saved', usedIn: [], usageUnavailable: true, impact: { availability: 'available' } });
+        expect(res.body).not.toContain('private-source-failure');
+        expect((await b.media.get('unknown'))?.title).toBe('Saved');
+        spy.mockRestore();
+        await removeUnused(b, cookie, 'unknown');
+      } finally { spy.mockRestore(); await b.app.close(); }
+    });
+
+    it.each(['identityStore', 'workLock', 'ownership'] as const)('cannot delete without %s', async missing => {
+      let writable = true;
+      const b = build(missing === 'ownership' ? { isWritable: () => writable } : { [missing]: undefined });
+      const { cookie } = await authed(b);
+      await seed(b.media, 'guarded');
+      try {
+        if (missing === 'identityStore') await refuse(b, cookie, 'guarded', [], true);
+        else {
+          if (missing === 'ownership') b.posts.usageRows = async () => { writable = false; return []; };
+          const res = await b.app.inject({ method: 'DELETE', url: '/media/items/guarded', cookies: cookie });
+          expect(res.statusCode).toBe(503);
+          expect(await b.media.get('guarded')).not.toBeNull();
+          expect(existsSync(join(dir, 'guarded-orig.jpg'))).toBe(true);
+        }
+      } finally { await b.app.close(); }
+    });
   });
 
   // #116: a running job holds the original in memory and writes its variants

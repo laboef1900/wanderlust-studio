@@ -51,3 +51,56 @@ export async function renderMarkdown(markdown: string): Promise<string> {
   const { code } = await renderer.render(markdown);
   return code;
 }
+
+/** Astro removes the src of local Markdown images in favour of a private
+ * marker. Its localImagePaths have already passed through decodeURI: both
+ * `a%2Fb` and `a%252Fb` become `a%2Fb`. Observe the original destinations in
+ * the same parse, using the metadata only for membership, never for resolution.
+ * A definition can also contain a pasted absolute URL even when unused. */
+export async function renderMarkdownForUsage(markdown: string) {
+  const images = new Set<string>();
+  const literals: string[] = [];
+  const options = MARKDOWN_OPTIONS.processor.options;
+  // Shiki reports unknown fence languages verbatim. This private analysis
+  // includes unpublished and inactive locales and needs no highlighting.
+  const renderer = await satteri({
+    ...options,
+    mdastPlugins: [...options.mdastPlugins, {
+      name: 'saved-media-destinations',
+      options: { position: true },
+      link(node, context) {
+        // Only a GFM literal has the same source span as its label. This
+        // holds even for a decoded scheme; [label](url), <url>, references
+        // and raw HTML must keep their own explicit destinations.
+        const span = node.position;
+        const label = node.children[0];
+        if (!span || !/^https?:\/\//i.test(node.url) || node.children.length !== 1
+          || label?.type !== 'text' || !label.position || label.position.start.offset !== span.start.offset
+          || label.position.end.offset !== span.end.offset) return;
+
+        // Keep the decoded destination in its text run. GFM can autolink
+        // only part of a token (//foreign/?to=https://… or a key ending
+        // in "_"), or combine two adjacent emphasized pastes in one link.
+        const parent = context.parent(node);
+        if ((parent.type === 'strong' || parent.type === 'emphasis' || parent.type === 'delete')
+          && parent.children.length === 1 && parent.position && node.url.indexOf('//', 8) !== -1) {
+          const before = context.source.slice(parent.position.start.offset, span.start.offset);
+          const after = context.source.slice(span.end.offset, parent.position.end.offset);
+          return { type: 'text', value: before + node.url + after };
+        }
+        return { type: 'text', value: node.url };
+      },
+      image({ url }) { images.add(url); },
+      definition({ url }) { if (/^https?:\/\//i.test(url)) literals.push(url); },
+    }],
+  }).createRenderer({ syntaxHighlight: false });
+  const { code, metadata } = await renderer.render(markdown);
+  const localImagePaths: string[] = [];
+  if (metadata.localImagePaths.length) {
+    const local = new Set(metadata.localImagePaths);
+    for (const url of images) {
+      if (local.has(decodeURI(url))) localImagePaths.push(url);
+    }
+  }
+  return { code, localImagePaths, literals };
+}

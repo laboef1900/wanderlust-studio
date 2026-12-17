@@ -325,7 +325,7 @@ must invalidate the same operational evidence offline before traffic resumes.
   per-locale gallery/following-caption/hero-title/inline counts. Mode, requested/committed
   coverage and working/snapshot bodies come from one consistent story-store read and use
   the actual renderer classifier; pages and retained ineligible translations are not reach.
-  Existing usage/deletion guards are unchanged. `livePending` is admin-only (absent, not null,
+  Deletion uses the independent protection checks below. `livePending` is admin-only (absent, not null,
   for authors); unknown release or failed comparison is null, not false. The existing
   admin summary owns aggregate pending counts; no extra build/status endpoint is added.
   The **owner-approved precise AC4 amendment** preserves camera/lens/capture fields on the
@@ -334,6 +334,15 @@ must invalidate the same operational evidence offline before traffic resumes.
   write or replace its own result; unavailable impact is not an empty usage list.
   Shared `PublicationRefresh` refreshes only impact/pending observations, never form values
   or conditional expectations. No Media read/save triggers a rebuild or grants Publish.
+- **Media deletion (#730)** — an authenticated reader can see which locale uses a saved About
+  portrait and whether a photo is on the live site, not the identity record or release inventory.
+  Only registered image fields carry hosted identity across origins; an arbitrary foreign URL
+  sharing a filename does not. Deletion requires admin rights, fresh usage evidence (including
+  saved portraits in inactive locales), and exclusion against build promotion. Missing, invalid
+  or unreadable evidence for an existing release blocks deletion even when no saved use remains.
+  Inventory files stay outside the public root, contain safe keys rather than URLs or metadata,
+  and follow the release’s ownership, atomic publication and retention rules. No change to the
+  gallery origin allow-list, private original isolation, or non-admin redaction.
 - **Media library** — browsing (`GET /media`, `GET /media/items/*`) and editing a photo's own
   metadata are **session-level**, a deliberate downgrade from the admin-only `GET /images` they
   replace: the gallery picker needs authors to browse. What makes that safe is the redaction
@@ -547,15 +556,17 @@ Identity lives in Postgres with content; operational settings remain in `setting
   accepted. Unchanged stored entries may outlive a host change; restore validates shape without
   binding the dump to its old host. The build revalidates and retargets images to the current
   image origin before rendering. The picker offers ready items, but a save does not verify file
-  existence or dimensions. Deleting a referenced photo can break its portrait until replaced.
+  existence or dimensions. Media deletion checks the saved portrait in **both** locales,
+  even when one is disabled. That check cannot repair a file already missing from storage.
 - Social links are bounded (six), `https:` only, without credentials, whitespace/control
   characters, IP literals or loopback destinations. Labels are plain text. Rendered links use
   escaped text/attribute interpolation and `rel="noopener noreferrer"`, never raw HTML.
 - Identity reaches HTML/JSON-LD/RSS through escaping serializers; admin consumers use
   `textContent`. The unauthenticated copy script exposes only site name, the localized studio
   descriptor and reserved canonical origin, never author identity, social links or credentials.
-- Runtime identity reads use a boot-loaded cache refreshed on successful saves, not a
-  per-request DB lookup. The build captures identity, assets and content in one exported
+- Runtime identity reads normally use a boot-loaded cache refreshed on successful saves.
+  Media usage reads the validated portrait map from Postgres instead: a lost save response
+  can leave that cache behind a committed change. The build captures identity, assets and content in one exported
   PostgreSQL snapshot under the exclusive lock; child loaders import it before reading.
   Malformed snapshots fail closed, preserving the live release. Builder-set internal env
   values override inherited ones. The exporter is bounded by the build deadline and released.

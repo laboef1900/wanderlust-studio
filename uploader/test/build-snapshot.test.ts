@@ -4,8 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
+import { STORY_BODY_SIZES, transformBodyImages } from '../../site/src/lib/body-images.js';
+import { writeReleaseManifest } from '../../site/src/lib/publication-manifest.js';
+import { renderMarkdown } from '../../site/src/lib/render-markdown.js';
 import { createSiteBuilder } from '../src/build.js';
 import { withBuildSnapshot } from '../src/build-snapshot.js';
+import { readReleaseMedia } from '../src/release-media.js';
 import type { IdentityRow } from '../src/site-identity.js';
 
 const identity: IdentityRow = {
@@ -65,6 +69,43 @@ describe('build snapshot deadline', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('inventories generated links and pictures using the canonical origin captured for each promotion', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'release-origins-'));
+  const siteAppDir = join(root, 'app');
+  const releasesRoot = join(root, 'site');
+  const row: IdentityRow = { ...identity, canonical_origin: 'https://blog.example' };
+  const { pool } = capturePool([languageRow], undefined, row);
+  const baseUrl = 'https://img.example';
+  const builder = createSiteBuilder({
+    pool, siteAppDir, releasesRoot, originRoles: { baseUrl, imgHost: 'img.example' },
+    async runBuild(out, manifest) {
+      // A later settings save must not change the document base of this build.
+      row.canonical_origin = null;
+      const html = await transformBodyImages(await renderMarkdown([
+        '[Download](/trips/lake-640.webp)',
+        `[Hosted](${baseUrl}/trips/shore-640.webp)`,
+        `![Mountain](${baseUrl}/trips/mountain)`,
+      ].join('\n\n')), { [`${baseUrl}/trips/mountain`]: { width: 900, height: 600 } },
+      baseUrl, { locale: 'en', inlineSizes: STORY_BODY_SIZES });
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'index.html'), html);
+      await writeReleaseManifest([], manifest);
+    },
+  });
+  try {
+    await mkdir(siteAppDir);
+    expect((await builder.build('publish')).ok).toBe(true);
+    const served = await readFile(join(releasesRoot, 'current', 'index.html'), 'utf8');
+    expect(served).toContain('href="/trips/lake-640.webp"');
+    expect(served).toContain('src="https://img.example/trips/mountain-900.webp"');
+    expect(await readReleaseMedia(releasesRoot)).toEqual({ release: 'known', keys: new Set(['trips/shore', 'trips/mountain']) });
+    expect((await builder.build('rebuild')).ok).toBe(true);
+    expect(await readReleaseMedia(releasesRoot)).toEqual({
+      release: 'known', keys: new Set(['trips/lake', 'trips/shore', 'trips/mountain']),
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 describe('build language capture integrity', () => {

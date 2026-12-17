@@ -30,8 +30,10 @@ function assetState(roles: readonly string[]): IdentityAssetState {
   return { logo: roles.includes('logo'), favicon: identityAssetRoles('favicon').every((role) => roles.includes(role)) };
 }
 export interface SiteIdentityStore {
-  /** A detached cached record; request-time reads never touch Postgres. */
+  /** Detached settings cache; a committed update can outlive its acknowledgement. */
   get(): IdentityRecord;
+  /** Media protection needs the authoritative saved map, including inactive locales. */
+  readPortraits(): Promise<Identity['aboutPortrait']>;
   update(revision: number, input: unknown, imageBase?: string): Promise<IdentityRecord>;
   getAssetState(): IdentityAssetState;
   replaceAssets(revision: number, group: IdentityAssetGroup, assets: readonly StoredIdentityAsset[]): Promise<IdentityRecord>;
@@ -115,6 +117,11 @@ export async function pgSiteIdentityStore(pool: pg.Pool): Promise<SiteIdentitySt
   let assetRevision = current.revision;
   return {
     get: () => structuredClone(current),
+    async readPortraits() {
+      const { rows } = await pool.query<IdentityRow>('SELECT * FROM site_identity WHERE id = true');
+      if (!rows[0]) throw new IdentityError('identity');
+      return identityFromRow(rows[0]).aboutPortrait;
+    },
     getAssetState: () => ({ ...assets }),
     async replaceAssets(revision, group, replacements) {
       await validateIdentityAssetGroup(group, replacements);
@@ -171,6 +178,7 @@ export function memorySiteIdentityStore(identity: Identity = neutralIdentity(), 
   let assets: IdentityAssetState = { logo: false, favicon: false };
   return {
     get: () => structuredClone(current),
+    readPortraits: async () => structuredClone(current.identity.aboutPortrait),
     getAssetState: () => ({ ...assets }),
     async replaceAssets(revision, group, replacements) {
       await validateIdentityAssetGroup(group, replacements);

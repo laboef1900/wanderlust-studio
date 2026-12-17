@@ -11,6 +11,7 @@ import { buildFailureMessage, projectBuildReport } from '../src/build-state.js';
 import { StorageReadOnlyError } from '../src/storage-owner.js';
 import { writeReleaseManifest } from '../../site/src/lib/publication-manifest.js';
 import { createReleaseManifestReader } from '../src/release-manifest.js';
+import { readReleaseMedia } from '../src/release-media.js';
 
 // Inject faults at the real filesystem boundaries, without relying on uid or
 // permission semantics. All successful copies, promotions and removals stay real.
@@ -25,6 +26,7 @@ const pruneFaults = vi.hoisted(() => ({
   manifestRemove: undefined as ((path: string) => Promise<void> | void) | undefined,
   manifestMkdir: undefined as (() => void) | undefined,
   manifestSourceRemove: undefined as ((path: string) => Promise<void> | void) | undefined,
+  mediaRename: undefined as (() => void) | undefined,
 }));
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof FileSystem>();
@@ -32,6 +34,7 @@ vi.mock('node:fs/promises', async (original) => {
     ...fs,
     rename: async (from: string, to: string) => {
       if (to.endsWith('/build-state.json')) pruneFaults.recordWrite?.();
+      if (to.endsWith('.media.json')) pruneFaults.mediaRename?.();
       const promoting = to.endsWith('/current');
       if (promoting) await pruneFaults.beforePromotion?.();
       await fs.rename(from, to);
@@ -82,6 +85,7 @@ afterEach(() => {
   pruneFaults.manifestRemove = undefined;
   pruneFaults.manifestMkdir = undefined;
   pruneFaults.manifestSourceRemove = undefined;
+  pruneFaults.mediaRename = undefined;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -779,6 +783,8 @@ describe('publication manifest deployment boundaries', () => {
       expect(await disk.readFile(join(site, 'releases', stamp!, 'index.html'), 'utf8')).toBe('new');
       expect(JSON.parse(await disk.readFile(join(site, 'manifests', `${stamp}.json`), 'utf8'))).toEqual({ schema: 1, stamp, posts: [] });
       expect(await createReleaseManifestReader(site).read()).toEqual({ release: 'none' });
+      expect(await readReleaseMedia(site)).toEqual({ release: 'none' });
+      expect(JSON.parse(await disk.readFile(join(site, 'manifests', `${stamp}.media.json`), 'utf8'))).toEqual({ schema: 1, stamp, keys: [] });
       await expect(disk.readdir(join(site, 'releases', stamp!, 'manifests'))).rejects.toMatchObject({ code: 'ENOENT' });
       observed = true;
     };
@@ -786,6 +792,73 @@ describe('publication manifest deployment boundaries', () => {
     expect(observed).toBe(true);
     expect(result.ok).toBe(true);
     expect(await createReleaseManifestReader(site).read()).toEqual({ release: 'known', manifest: { schema: 1, stamp: result.release, posts: [] } });
+  });
+
+  it('selects photos by current alone across pending promotion, failure, retry, removal and rollback', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const site = join(root, 'site');
+    const originRoles = { baseUrl: 'https://images.example', imgHost: 'images.example' };
+    let page = '<img src="https://images.example/x-640.webp">';
+    const builder = createSiteBuilder({ siteAppDir: siteApp, releasesRoot: site, originRoles, keep: 5,
+      runBuild: (out, manifest) => fakeBuild(page)(out, manifest) });
+    const first = await builder.build('publish');
+    expect(first.ok).toBe(true);
+    originRoles.baseUrl = 'https://new.example';
+    page = '<img src="https://new.example/y-640.webp">';
+    const pending = makeGate();
+    const finish = makeGate();
+    pruneFaults.beforePromotion = async () => { pending.open(); await finish.promise; throw new Error('flip failed'); };
+    const promotion = builder.build('publish');
+    await pending.promise;
+    const observed = await readReleaseMedia(site);
+    finish.open();
+    expect((await promotion).ok).toBe(false);
+    expect(observed).toEqual({ release: 'known', keys: new Set(['x']) });
+    expect(await readReleaseMedia(site)).toEqual(observed);
+    pruneFaults.beforePromotion = undefined;
+    expect((await builder.build('rebuild')).ok).toBe(true);
+    expect(await readReleaseMedia(site)).toEqual({ release: 'known', keys: new Set(['y']) });
+    page = '<p>Story removed</p>';
+    pruneFaults.beforePromotion = () => { throw new Error('flip failed'); };
+    expect((await builder.build('rebuild')).ok).toBe(false);
+    expect(await readReleaseMedia(site)).toEqual({ release: 'known', keys: new Set(['y']) });
+    pruneFaults.beforePromotion = undefined;
+    expect((await builder.build('rebuild')).ok).toBe(true);
+    expect(await readReleaseMedia(site)).toEqual({ release: 'known', keys: new Set() });
+    await disk.symlink(join('releases', first.release!), join(site, 'rollback'));
+    await disk.rename(join(site, 'rollback'), join(site, 'current'));
+    expect(await readReleaseMedia(site)).toEqual(observed);
+  });
+
+  it('keeps publication independent when media rename fails, then recovers and sweeps the temporary', async () => {
+    const site = join(root, 'site');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const builder = createSiteBuilder({ siteAppDir: siteApp, releasesRoot: site, runBuild: fakeBuild('<img src="/x-640.webp">') });
+    pruneFaults.mediaRename = () => { throw new Error('/private/path'); };
+    const first = await builder.build('rebuild');
+    expect(first.ok).toBe(true);
+    expect(await readReleaseMedia(site)).toEqual({ release: 'unknown' });
+    expect(await createReleaseManifestReader(site).read()).toMatchObject({ release: 'known', manifest: { stamp: first.release } });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/private/path');
+    const leftover = join(site, 'manifests', `.${first.release}.media.partial`);
+    expect(await disk.readFile(leftover, 'utf8')).toBeTruthy();
+    pruneFaults.mediaRename = undefined;
+    expect((await builder.build('rebuild')).ok).toBe(true);
+    expect(await readReleaseMedia(site)).toEqual({ release: 'known', keys: new Set(['x']) });
+    await expect(disk.stat(leftover)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not flip current when the admitted inventory rename loses ownership', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const site = join(root, 'site');
+    let writable = true;
+    const builder = createSiteBuilder({ siteAppDir: siteApp, releasesRoot: site,
+      isWritable: () => writable, runBuild: fakeBuild('<img src="/x-640.webp">') });
+    pruneFaults.mediaRename = () => { writable = false; };
+    const result = await builder.build('rebuild');
+    expect(result).toMatchObject({ ok: false, code: 'build_stopped' });
+    expect(await readReleaseMedia(site)).toEqual({ release: 'none' });
+    expect(await disk.readFile(join(site, 'manifests', `${result.attemptId}.media.json`), 'utf8')).toBeTruthy();
   });
 
   it('keeps optional scratch cleanup failures nonfatal and sweeps the leftover on the next build', async () => {
@@ -860,6 +933,7 @@ describe('publication manifest deployment boundaries', () => {
     expect(second.ok).toBe(true);
     expect(deletedManifests).toEqual([]);
     expect(await disk.readFile(join(site, 'manifests', `${first.release}.json`), 'utf8')).toBeTruthy();
+    expect(await disk.readFile(join(site, 'manifests', `${first.release}.media.json`), 'utf8')).toBeTruthy();
     expect(await createReleaseManifestReader(site).read()).toMatchObject({ release: 'known', manifest: { stamp: second.release } });
   });
 
@@ -869,9 +943,11 @@ describe('publication manifest deployment boundaries', () => {
     const first = await builder.build('rebuild');
     await disk.writeFile(join(site, 'manifests', '1-1-0000.json'), '{}');
     await disk.writeFile(join(site, 'manifests', '.1-1-0001.partial'), 'partial');
+    await disk.writeFile(join(site, 'manifests', '1-1-0000.media.json'), '{}');
+    await disk.writeFile(join(site, 'manifests', '.1-1-0001.media.partial'), 'partial');
     const second = await builder.build('rebuild');
     expect(second.ok).toBe(true);
-    expect(await disk.readdir(join(site, 'manifests'))).toEqual([`${second.release}.json`]);
+    expect((await disk.readdir(join(site, 'manifests'))).sort()).toEqual([`${second.release}.json`, `${second.release}.media.json`]);
     await expect(disk.readFile(join(site, 'manifests', `${first.release}.json`))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(JSON.parse(await disk.readFile(join(site, 'build-state.json'), 'utf8'))).toBeTruthy();
   });
@@ -925,6 +1001,8 @@ describe('publication manifest deployment boundaries', () => {
     expect(second.ok).toBe(true);
     await expect(disk.readdir(join(site, 'releases', first.release!))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await disk.readFile(join(site, 'manifests', `${first.release}.json`), 'utf8')).toBeTruthy();
+    expect(await disk.readFile(join(site, 'manifests', `${first.release}.media.json`), 'utf8')).toBeTruthy();
+    expect(await readReleaseMedia(site)).toEqual({ release: 'known', keys: new Set() });
     expect(await createReleaseManifestReader(site).read()).toMatchObject({ release: 'known', manifest: { stamp: second.release } });
   });
 });

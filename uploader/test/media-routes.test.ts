@@ -12,6 +12,8 @@ import { memoryMediaStore, type MediaStore, type NewMediaItem } from '../src/med
 import { memoryPageStore } from '../src/pages.js';
 import { memoryPostStore } from '../src/posts.js';
 import { memorySecretsStore } from '../src/secrets.js';
+import { memorySiteIdentityStore } from '../src/site-identity.js';
+import { createWorkLock } from '../src/work-lock.js';
 import { memorySessionStore } from '../src/sessions.js';
 import { defaultSettings, validate, type Settings, type SettingsStore } from '../src/settings.js';
 import { memoryUserStore } from '../src/users.js';
@@ -82,6 +84,7 @@ async function build(): Promise<Built> {
     storageDir: dir, baseUrl: 'https://img.example',
     users, sessions, settings: settingsStore(), secrets: memorySecretsStore(),
     posts, pages: memoryPageStore(posts.language), media, encodeQueue,
+    identityStore: memorySiteIdentityStore(), workLock: createWorkLock(),
     imgHost: 'img.example', siteDir: join(dir, 'site'),
     builder, backupDir: join(dir, 'backup'), dbBackup: backup, dbCheck: async () => {},
   });

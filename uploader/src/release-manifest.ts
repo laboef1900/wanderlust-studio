@@ -1,4 +1,4 @@
-import { mkdir, readdir, readlink, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readlink, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { readReleaseManifest, RELEASE_STAMP_RE, type ReleaseManifestV1 } from '../../site/src/lib/publication-manifest.js';
 import { assertWorkWritable, type WorkCancellationOptions } from './work-cancellation.js';
@@ -53,27 +53,44 @@ export function createReleaseManifestReader(siteDir: string): { read(): Promise<
   };
 }
 
+/** Both private sidecars use the same ownership and atomic visibility boundary.
+ * Leave temporary files to the next guarded sweep, including after lease loss. */
+export async function writeReleaseSidecar(
+  siteDir: string, stamp: string, kind: 'publication' | 'media', json: string, work: WorkCancellationOptions,
+): Promise<void> {
+  if (!RELEASE_STAMP_RE.test(stamp)) throw new Error('Invalid release stamp');
+  const directory = join(siteDir, 'manifests');
+  const stem = kind === 'media' ? `${stamp}.media` : stamp;
+  const temporary = join(directory, `.${stem}.partial`);
+  assertWorkWritable(work);
+  await mkdir(directory, { recursive: true });
+  if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid release manifest directory');
+  assertWorkWritable(work);
+  await writeFile(temporary, json, { flag: 'wx' });
+  assertWorkWritable(work);
+  await rename(temporary, join(directory, `${stem}.json`));
+}
+
 /** Called after release rename and before current flip; never gates promotion. */
 export async function publishReleaseManifest(source: string, siteDir: string, stamp: string, work: WorkCancellationOptions): Promise<void> {
-  const directory = join(siteDir, 'manifests');
-  const temporary = join(directory, `.${stamp}.partial`);
   try {
     const manifest = await readReleaseManifest(source, stamp);
-    assertWorkWritable(work);
-    await mkdir(directory, { recursive: true });
-    assertWorkWritable(work);
-    await writeFile(temporary, JSON.stringify(manifest));
-    assertWorkWritable(work);
-    await rename(temporary, join(directory, `${stamp}.json`));
+    await writeReleaseSidecar(siteDir, stamp, 'publication', JSON.stringify(manifest), work);
   } catch { warnManifest(); }
-  // Temp cleanup is deferred to the guarded sweep, including after lease loss.
 }
 
 /** Only call after successful old-release deletion; loss admits no new mutation. */
 export async function removeReleaseManifest(siteDir: string, stamp: string, work: WorkCancellationOptions): Promise<void> {
-  assertWorkWritable(work);
-  try { await rm(join(siteDir, 'manifests', `${stamp}.json`), { force: true }); }
-  catch { warnManifest(); }
+  if (!RELEASE_STAMP_RE.test(stamp)) return;
+  const directory = join(siteDir, 'manifests');
+  try {
+    if (!(await lstat(directory)).isDirectory()) return;
+  } catch (error) { if (!missing(error)) warnManifest(); return; }
+  for (const suffix of ['.json', '.media.json']) {
+    assertWorkWritable(work);
+    try { await rm(join(directory, stamp + suffix), { force: true }); }
+    catch { warnManifest(); }
+  }
 }
 
 /** Orphans and SIGKILL temporaries are optional cleanup, never build blockers. */
@@ -83,12 +100,15 @@ export async function sweepReleaseManifests(siteDir: string, work: WorkCancellat
     let current: string | undefined;
     try { current = basename(await readlink(join(siteDir, 'current'))); }
     catch (error) { if (!missing(error)) return; }
-    for (const name of await readdir(join(siteDir, 'manifests'))) {
-      const stamp = name.endsWith('.json') ? name.slice(0, -5) : undefined;
-      if (stamp === current || (stamp && releases.has(stamp))) continue;
-      if (!/^\.\d{1,16}-\d{1,10}-\d{4,10}\.partial$/.test(name) && !(stamp && RELEASE_STAMP_RE.test(stamp))) continue;
+    const directory = join(siteDir, 'manifests');
+    if (!(await lstat(directory)).isDirectory()) return;
+    for (const name of await readdir(directory)) {
+      const temporary = name.startsWith('.');
+      const stamp = (temporary ? /^\.(.+?)(?:\.media)?\.partial$/ : /^(.+?)(?:\.media)?\.json$/).exec(name)?.[1];
+      if (!stamp || !RELEASE_STAMP_RE.test(stamp)) continue;
+      if (!temporary && (stamp === current || releases.has(stamp))) continue;
       assertWorkWritable(work);
-      await rm(join(siteDir, 'manifests', name), { force: true });
+      await rm(join(directory, name), { force: true });
     }
   } catch (error) { if (!missing(error)) warnManifest(); }
 }
