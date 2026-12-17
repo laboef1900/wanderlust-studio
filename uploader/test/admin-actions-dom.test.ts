@@ -2398,6 +2398,103 @@ describe('posts.html row actions', () => {
     expect(el('bulkBar').hidden).toBe(false);
     expect(doc.activeElement).toBe(el('bulkPublish'));
   });
+
+  describe('a bulk response redraws the table a constant number of times', () => {
+    // Counts the real `tbody.innerHTML = ''` replacements renderRows performs.
+    const bulkRedraws = async (count: number, mixed: boolean) => {
+      const rows = Array.from({ length: count }, (_, index) => ({
+        ...draft, translationKey: 'k' + index, title: 'Story ' + index, status: 'published', publication: publication('published'),
+      }));
+      const outcome = (index: number) => !mixed || index % 3 === 0 ? 'ok' : index % 3 === 1 ? 'failed' : 'deleted';
+      const results = rows.map((row, index) => outcome(index) === 'ok'
+        ? { key: row.translationKey, ok: true, publication: publication('draft') }
+        : outcome(index) === 'failed'
+          ? { key: row.translationKey, ok: false, error: 'excerpt required' }
+          : { key: row.translationKey, ok: true, publication: { availability: 'missing' } });
+      // What the server's list answers after the batch.
+      const refreshed = rows.flatMap((row, index) => outcome(index) === 'deleted' ? []
+        : [outcome(index) === 'ok' ? { ...row, status: 'draft', publication: publication('draft') } : row]);
+      const { ctx, el } = loadPosts({
+        fetch: async (url: string) => url === '/posts/bulk'
+          ? Response.json({
+              succeeded: results.filter((r) => r.ok).length,
+              failed: results.filter((r) => !r.ok).length,
+              results,
+            })
+          : Response.json(url === '/posts' ? refreshed : { record: 'missing' }),
+      });
+      await settled();
+      vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify(rows)}; ${rows.map((row) => `selected.add('${row.translationKey}');`).join('')}`, ctx);
+      (vm.runInContext('render', ctx) as () => void)();
+      const list = el('postsList');
+      const redraw = Object.getOwnPropertyDescriptor(list, 'innerHTML')!;
+      let replacements = 0;
+      Object.defineProperty(list, 'innerHTML', {
+        get: redraw.get,
+        set: (value: string) => { replacements += 1; redraw.set!.call(list, value); },
+      });
+      const doc = ctx.document as { activeElement: Element | null };
+      el('bulkUnpublish').focus();
+      await el('bulkUnpublish').click();
+      return { ctx, el, doc, replacements, rows };
+    };
+
+    it('performs the same bounded number of replacements for 1 result and for 100 mixed results', async () => {
+      const one = await bulkRedraws(1, false);
+      const many = await bulkRedraws(100, true);
+      // action-start render, one batch render and the finally render; the count must not grow with the response
+      expect(one.replacements).toBe(3);
+      expect(many.replacements).toBe(one.replacements);
+    });
+
+    it('ends with the right rows, statuses, selection and focus after 100 mixed results', async () => {
+      const { ctx, el, doc } = await bulkRedraws(100, true);
+      const keys = (el('postsList').querySelectorAll('.post-title-link')).map((link) => link.dataset.postKey);
+      const failed = Array.from({ length: 100 }, (_, index) => index).filter((index) => index % 3 === 1).map((index) => 'k' + index);
+      const drafted = Array.from({ length: 100 }, (_, index) => index).filter((index) => index % 3 === 0).map((index) => 'k' + index);
+      expect(keys).toHaveLength(67);
+      expect(keys.some((key) => Number(key!.slice(1)) % 3 === 2)).toBe(false);
+      expect(vm.runInContext('[...selected]', ctx)).toEqual(failed);
+      const statuses = vm.runInContext('Object.fromEntries(allPosts.map((p) => [p.translationKey, p.status]))', ctx) as Record<string, string>;
+      expect(drafted.every((key) => statuses[key] === 'draft')).toBe(true);
+      expect(failed.every((key) => statuses[key] === 'published')).toBe(true);
+      expect(el('bulkBar').hidden).toBe(false);
+      expect(doc.activeElement).toBe(el('bulkUnpublish'));
+    });
+
+    it.each([undefined, []])('applies nothing for a bulk response whose results are %j', async (results) => {
+      const { ctx, el } = loadPosts();
+      await settled();
+      vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify([draft])};`, ctx);
+      (vm.runInContext('render', ctx) as () => void)();
+      let invalidations = 0;
+      let replacements = 0;
+      const list = el('postsList');
+      const redraw = Object.getOwnPropertyDescriptor(list, 'innerHTML')!;
+      Object.defineProperty(list, 'innerHTML', {
+        get: redraw.get,
+        set: (value: string) => { replacements += 1; redraw.set!.call(list, value); },
+      });
+      vm.runInContext('publicationRefresh', ctx).invalidate = () => { invalidations += 1; };
+      (vm.runInContext('acceptMutations', ctx) as (results?: unknown[]) => void)(results);
+      expect({ invalidations, replacements }).toEqual({ invalidations: 0, replacements: 0 });
+    });
+
+    it('lets a removal stand and the later result win for a repeated key', () => {
+      const { ctx } = loadPosts();
+      const rows = ['a', 'b'].map((key) => ({ ...draft, translationKey: key, status: 'published', publication: publication('published') }));
+      vm.runInContext(`allPosts = ${JSON.stringify(rows)}; selected.add('a'); selected.add('b');`, ctx);
+      (vm.runInContext('acceptMutations', ctx) as (results: unknown[]) => void)([
+        { key: 'a', publication: publication('draft') },
+        { key: 'a', publication: { availability: 'missing' } },
+        { key: 'a', publication: publication('published') },
+        { key: 'b', publication: publication('draft') },
+        { key: 'b', publication: publication('published') },
+      ]);
+      expect(vm.runInContext('allPosts.map((p) => [p.translationKey, p.status])', ctx)).toEqual([['b', 'published']]);
+      expect(vm.runInContext('[...selected]', ctx)).toEqual(['b']);
+    });
+  });
 });
 
 // ---- settings.html ------------------------------------------------------------
