@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
+import { Window, type HTMLElement, type HTMLInputElement, type HTMLOptionElement } from 'happy-dom';
 import { ui } from '../../site/src/i18n/ui.js';
 import * as MediaConditional from '../public/media-conditional.js';
 import type { MediaImpact, StoryUse } from '../src/media-impact.js';
@@ -21,6 +22,7 @@ const captionUrl = '/ai-config?purpose=caption';
 const ownerId = '11111111-1111-4111-8111-111111111111';
 const apiSrc = readFileSync('public/media-api.js', 'utf8');
 const adminUiSrc = readFileSync('public/admin-ui.js', 'utf8');
+const adminSelectSrc = readFileSync('public/admin-select.js', 'utf8');
 const aiSrc = readFileSync('public/media-ai.js', 'utf8');
 const dialogSrc = readFileSync('public/media-ai-dialog.js', 'utf8');
 const browserSrc = readFileSync('public/media-browser.js', 'utf8');
@@ -267,7 +269,7 @@ interface Page {
 }
 
 function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' | 'en'; folders?: string[]; prompt?: string | null; xhr?: new () => object; mobile?: boolean;
-  search?: string;
+  search?: string; dom?: Window;
   request?: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => Promise<unknown> | undefined } = {}): Page {
   const focusState = { activeElement: null as FakeNode | null };
   const roots = new Map<string, FakeNode>();
@@ -454,6 +456,20 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   // The page's own load order: shared presentation helpers before every module that formats.
   vm.runInContext(apiSrc, ctx);
   vm.runInContext(adminUiSrc, ctx);
+  // Exercise the actual combobox and native select together when a test
+  // needs active vs selected options, bubbling events and mutation delivery.
+  if (opts.dom) {
+    const dom = opts.dom;
+    dom.document.body.innerHTML = markup.match(/<header\b[\s\S]*<\/main>/)![0];
+    // As in admin-select.test.ts, supply the option label missing in happy-dom.
+    Object.defineProperty(dom.HTMLOptionElement.prototype, 'label', {
+      configurable: true,
+      get(this: HTMLOptionElement) { return this.getAttribute('label') ?? this.textContent.trim(); },
+    });
+    Object.assign(ctx, { document: dom.document, Event: dom.Event, MutationObserver: dom.MutationObserver,
+      getComputedStyle: dom.getComputedStyle.bind(dom), innerHeight: dom.innerHeight, innerWidth: dom.innerWidth });
+    vm.runInContext(adminSelectSrc, ctx);
+  }
   vm.runInContext(altSuggestSrc, ctx);
   // The prepared "image" is the URL itself, so the model stub sees which photo it got.
   Object.assign(ctx.AltSuggest as object, { prepHosted: async (url: string) => ({ dataUrl: url }) });
@@ -3063,6 +3079,80 @@ describe('media conditional save recovery in real consumers', () => {
       patch: { caption: { de: 'Next caption' } }, expect: { caption: { de: '' } } } } }]);
     expect(page.rows.get('a')?.title).toBe('Submitted');
     expect(page.rows.get('a')?.caption.de).toBe('Next caption');
+  });
+
+  it.each([
+    ['Tab', '', 'B'], ['Enter', '', 'B'], [' ', '', 'B'], ['click', '', 'B'],
+    ['Escape', 'End', 'B'], ['toggle', 'End', 'B'], ['outside', 'End', 'B'],
+    ['Tab', 'ArrowDown', 'B'], ['click', 'ArrowDown', 'B'],
+    ['Tab', 'End', 'C'], ['Enter', 'End', 'C'], ['click', 'End', 'C'],
+    ['Tab', 'dirty', 'A'], ['Enter', 'dirty', 'A'],
+  ])('keeps folder intent through a discarded save and relist: %s after %s → %s', async (exit, move, expected) => {
+    const dom = new Window({ url: 'https://app.example/admin/media.html' });
+    try {
+      const pending = Promise.withResolvers<unknown>();
+      const folders = ['A', 'B', 'C'];
+      let writes = 0;
+      const page = loadPage({ dom, folders, request: (_, init) => {
+        if (init?.method === 'PATCH' && ++writes === 1) return pending.promise;
+      } });
+      const el = (id: string) => dom.document.querySelector<HTMLElement>('#' + id)!;
+      const choose = async (key: string) => {
+        el('grid').querySelector<HTMLElement>(`[data-key="${key}"]`)!.click();
+        await page.flush();
+      };
+      const press = (key: string) => el('dFolder-combo').dispatchEvent(
+        new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      const title = (value: string) => {
+        const input = el('dTitle') as HTMLInputElement;
+        input.value = value;
+        input.dispatchEvent(new dom.Event('input', { bubbles: true }));
+      };
+      const original = { ...item('a'), title: 'Original', folder: 'A' };
+      await showLibrary(page, [original, item('b')]);
+      await choose('a');
+      el('dFolder-combo').focus();
+      press(' '); press('ArrowDown'); press('Enter');
+      el('dSave').click(); await page.flush();
+      page.confirmAnswer.value = true;
+      await choose('b'); await choose('a');
+      expect(page.confirms).toHaveLength(1);
+      if (move === 'dirty') title('Draft');
+      const combo = el('dFolder-combo');
+      combo.focus();
+      press(' ');
+      if (move && move !== 'dirty') press(move);
+      const moved = { ...original, folder: 'B', conditionalVersion: 1,
+        changedDescriptions: { de: { alt: false, caption: false }, en: { alt: false, caption: false } } };
+      // Option indices can shift while the author is navigating the menu.
+      if (move === 'End') folders.splice(1, 0, 'Alps');
+      pending.resolve(await response(200, moved));
+      await page.flush();
+      await showLibrary(page, [{ ...moved, title: 'Updated' }, item('b')]);
+      expect(dom.document.activeElement === combo).toBe(true);
+      expect(combo.getAttribute('aria-expanded')).toBe('true');
+      expect(combo.textContent).toBe('A');
+      expect(el(combo.getAttribute('aria-activedescendant')!).textContent)
+        .toBe(move === 'End' ? 'C' : move === 'ArrowDown' ? 'B' : 'A');
+      expect((el('dTitle') as HTMLInputElement).value).toBe(move === 'dirty' ? 'Draft' : 'Updated');
+
+      if (exit === 'click') el(combo.getAttribute('aria-activedescendant')!).click();
+      else if (exit === 'toggle') combo.click();
+      else if (exit === 'outside') el('dSave').dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true }));
+      else press(exit);
+      await page.flush();
+      expect(combo.getAttribute('aria-expanded')).toBe('false');
+      expect(combo.textContent).toBe(expected);
+      expect(el('dUnsaved').hidden).toBe(expected === 'B');
+      title('Next title');
+      el('dSave').click(); await page.flush();
+      expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+        version: 1, patch: { title: 'Next title', ...(expected === 'C' ? { folder: 'C' } : {}) },
+        expect: { title: move === 'dirty' ? 'Original' : 'Updated', ...(expected === 'C' ? { folder: 'A' } : {}) },
+      } }]);
+    } finally {
+      await dom.happyDOM.close();
+    }
   });
 
   it.each([false, true])('holds only the focused leaf until the first edit or blur (typed: %s)', async typed => {

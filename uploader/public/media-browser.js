@@ -770,11 +770,24 @@
     { id: 'dTags', label: 'Tags (comma-separated)', field: 'tags' },
   ];
 
+  function syncDetailFolder(folder) {
+    var folders = state.folders;
+    // An acknowledged/current item can name a folder created since this list loaded.
+    if (folder && folders.indexOf(folder) === -1) folders = folders.concat(folder);
+    fillFolderSelect($('dFolder'), folders, folder);
+    if (detailFolderMenu) detailFolderMenu.sync();
+  }
+
+  function clearHeldField() {
+    state.detailPanel.heldField?.observer?.disconnect();
+    state.detailPanel.heldField = null;
+  }
+
   // Only a clean form can adopt a listing. Update the values and conditional
   // base together, without interrupting a key press, link or open folder menu.
   function syncDetailMetadata(item, active) {
     var base = item;
-    state.detailPanel.heldField = null;
+    clearHeldField();
     detailFields.forEach(function (f) {
       var input = $(f.id);
       var field = item[f.field];
@@ -789,24 +802,37 @@
       base[f.field] = f.locale ? Object.assign({}, field, { [f.locale]: previous[f.locale] }) : previous;
       state.detailPanel.heldField = { input: input, value: value, item: item };
     });
+
+    // AdminSelect keeps the active option by value and commits it even on
+    // Tab. Moving the selection underneath it would turn an untouched menu
+    // into an edit. Keep the displayed folder and its expectation together.
+    if (active && active === detailFolderMenu?.trigger && active.getAttribute('aria-expanded') === 'true'
+        && item.folder !== state.detailItem.folder) {
+      base = Object.assign({}, item, { folder: state.detailItem.folder });
+      var select = $('dFolder');
+      // A changed choice fires input/change synchronously. Cancellation and
+      // picking the current option only collapse the menu, often without blur.
+      var observer = new MutationObserver(function () { releaseDetailField(select); });
+      observer.observe(active, { attributeFilter: ['aria-expanded'] });
+      state.detailPanel.heldField = { input: select, value: item.folder, item: item, observer: observer };
+    }
     state.detailItem = base;
-    var folders = state.folders;
-    // An acknowledged/current item can name a folder created since this list loaded.
-    if (item.folder && folders.indexOf(item.folder) === -1) folders = folders.concat(item.folder);
-    fillFolderSelect($('dFolder'), folders, item.folder);
-    if (detailFolderMenu) detailFolderMenu.sync();
+    syncDetailFolder(base.folder);
     restoreOffers();
   }
 
-  // Typing retires the held value in markDetailDirty. Tabbing past an
-  // untouched input instead brings it up to date with the rest of the form.
-  function releaseDetailField(event) {
+  // An edit retires the held value in markDetailDirty. Leaving an untouched
+  // field brings it up to date with the rest of the form.
+  function releaseDetailField(input) {
     var held = state.detailPanel.heldField;
-    if (!held || event.target !== held.input) return;
-    state.detailPanel.heldField = null;
-    held.input.value = held.value;
+    if (!held || input !== held.input) return;
+    clearHeldField();
     state.detailItem = held.item;
-    restoreOffers();
+    if (input.id === 'dFolder') syncDetailFolder(held.value);
+    else {
+      input.value = held.value;
+      restoreOffers();
+    }
   }
 
   // Relists and encoding polls may refresh the photo and actions while the
@@ -839,6 +865,7 @@
     if (!item) state.detailKey = null;
     var selectionChanged = state.detailPanel.key !== state.detailKey;
     if (selectionChanged) {
+      clearHeldField();
       detailRefresh.beginAction();
       if (state.deleteResult?.refused) state.deleteResult = null;
       // When a saved photo leaves the grid automatically, the empty panel
@@ -1324,10 +1351,14 @@
     });
   }
 
-  function markDetailDirty() {
+  function markDetailDirty(event) {
     // Hiding the deleted form can commit a focused input's change event.
     if (!state.detailKey) return;
-    state.detailPanel.heldField = null;
+    // Choosing the very folder just listed also needs no write. Let the
+    // close observer adopt it after both native select events have fired.
+    var held = state.detailPanel.heldField;
+    if (held?.input.id === 'dFolder' && event?.target === held.input && held.input.value === held.value) return;
+    clearHeldField();
     state.detailGeneration++;
     state.detailDirty = true;
     if (state.detailPanel.result?.message === copy.mediaConditionalSaved) detailResult('');
@@ -2410,7 +2441,7 @@
     // Delegated: the panel's inputs are rebuilt by renderDetail; the panel is not.
     $('detail').addEventListener('input', markDetailDirty);
     $('detail').addEventListener('change', markDetailDirty);
-    $('detail').addEventListener('focusout', releaseDetailField);
+    $('detail').addEventListener('focusout', function (event) { releaseDetailField(event.target); });
     detailRefresh.start(false);
     // The folder and the alt filter survive a reload through the URL. A folder
     // that no longer exists falls back to All photos instead of an empty view.
