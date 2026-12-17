@@ -363,7 +363,7 @@ describe('interrupted page load and owner epochs', () => {
         if (url !== '/pages/contact' || init.method || ++reads === 1) return;
         if (reads === 2 || outcome === 'offline') throw new TypeError('Connection lost');
         if (outcome === 'deleted') return response(absentContact());
-        if (outcome === '404') return response({}, 404);
+        if (outcome === '404' && reads === 3) return response({}, 404);
         if (outcome === 'other owner') return response({ ...absentContact(), updatedAt: stamp, ownerUserId: otherOwner });
       } });
       expect(h.resume().hidden).toBe(false);
@@ -387,6 +387,14 @@ describe('interrupted page load and owner epochs', () => {
         expect([...h.storage]).toEqual(draft);
       }
       expect(lists).toBe(outcome === 'present' ? 2 : 1);
+      if (outcome === '404') {
+        h.expectPageRetry(copy.en.writeUnknown);
+        h.check().click(); await settle();
+        expect(h.reads()).toBe(4);
+        expect(lists).toBe(2);
+        expect(h.el('revisionsList').textContent).toContain(revision.title);
+        expect([...h.storage]).toEqual(draft);
+      }
       expect(h.el('deTitle').value).toBe('Unsaved heading');
       expect(h.editors[0]!.value()).toBe('de body');
       expect(h.beforeUnload().defaultPrevented).toBe(true);
@@ -1727,7 +1735,7 @@ describe('recovering a single-language draft in a bilingual page', () => {
         expect(h.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
         h.el('saveBtn').click(); await settle();
       } else {
-        if (outcome === '404') h.expectPageRetry(copy.en.writeNotVisible);
+        if (outcome === '404') h.expectPageRetry(copy.en.writeUnknown);
         (outcome === '401' ? h.resume() : h.check()).click(); await settle();
         expect(h.reads()).toBe(3);
       }
@@ -1845,6 +1853,56 @@ describe('recovering a single-language draft in a bilingual page', () => {
     expect(reopened.editors[1]!.value()).toBe('Newer English');
     expect(interrupted.get(key)).toBe(raw);
     expect(pageWrites(reopened.requests)).toEqual([]);
+  });
+
+  it.each([
+    { resume: false, status: 404 }, { resume: false, status: 503 },
+    { resume: true, status: 404 }, { resume: true, status: 503 },
+  ])('keeps a comparison read-only after a failed recheck (resume: $resume, status: $status)', async ({ resume, status }) => {
+    const { key, raw, storage } = await singleDraft('de', true);
+    const record = JSON.parse(raw);
+    record.recovery.baseUpdatedAt = nextNavigation;
+    const original = JSON.stringify(record);
+    storage.set(key, original);
+    const held = Promise.withResolvers<Reply>();
+    let reads = 0, auth = 0;
+    const h = await editor('contact', 'draft', false, { storage, nativeConfirm: true, intercept(url) {
+      if (url === '/auth/me' && ++auth === 1) return response({}, 401);
+      if (url === '/pages/contact' && ++reads === 3) return held.promise;
+    } });
+    await answer(h.dom, 'ok');
+    const mine = h.choice(copy.en.writeRebase!), stored = h.choice(copy.en.writeUseStored!);
+    expect(mine.disabled).toBe(false);
+    expect(stored.disabled).toBe(false);
+    if (resume) { h.dispatch('focus'); await settle(); }
+    (resume ? h.resume() : h.check()).click(); await settle();
+    expect(reads).toBe(3);
+    expect(mine.disabled).toBe(true);
+    expect(stored.disabled).toBe(true);
+    held.resolve(response({}, status)); await settle();
+    h.expectPageRetry(copy.en.writeUnknown);
+    h.editors[1]!.codemirror.replaceSelection('Typing ');
+    h.choice(copy.en.writeKeepEditing!).click(); await settle();
+    for (const choice of [stored, mine]) {
+      expect(choice.disabled).toBe(true);
+      choice.fire('click'); await settle();
+    }
+    h.el('saveBtn').click(); await settle();
+    expect(h.editors[0]!.value()).toBe('Local de body');
+    expect(h.editors[1]!.value()).toBe('Typing en body');
+    expect(pageWrites(h.requests)).toEqual([]);
+    h.page.en.bodyMarkdown = 'Current translation';
+    h.page.updatedAt = languageUpdatedAt;
+    h.check().click(); await settle();
+    expect(reads).toBe(4);
+    expect(mine.disabled).toBe(false);
+    expect(stored.disabled).toBe(false);
+    const comparison = h.dom.document.querySelector('.write-recovery')!.querySelector('details')!;
+    expect(comparison.textContent).toContain('Current translation');
+    (resume ? mine : stored).click(); await settle();
+    expect(h.editors[1]!.value()).toBe(resume ? 'Typing en body' : 'Current translation');
+    expect(storage.get(key)).toBe(original);
+    expect(pageWrites(h.requests)).toEqual([]);
   });
 
   it('does not import a newer single-language PUT through an older held bilingual page read', async () => {

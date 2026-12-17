@@ -396,6 +396,11 @@ describe('scoped draft recovery', () => {
     current.handle(async url => url === '/auth/me' ? response({ userId: original.owner }) : response({}, 404));
     current.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
     await nextTurn();
+    expect(current.recovery.unresolved()).toBe(true);
+    expect([...current.local.map.entries()]).toEqual(retained);
+    current.handle(async () => response({ key: 'about', ownerUserId: original.owner, lastSaveId: null,
+      updatedAt: '2026-10-01T00:00:00.000Z', de: {}, en: {} }));
+    await current.recovery.probe();
     expect(current.recovery.unresolved()).toBe(false);
     expect([...current.local.map.entries()]).toEqual(retained);
     expect(page().guard.tryRestore()).toEqual(offered);

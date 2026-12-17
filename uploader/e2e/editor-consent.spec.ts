@@ -583,7 +583,7 @@ interruption('a held translation cannot inherit a newer single-language draft to
   const pages = await seedContact(instance, 'mixed');
   const path = '/admin/about.html?key=contact';
   const endpoint = instance.base + '/pages/contact';
-  const check = await openEditor(instance, page, path, '404 /pages/contact');
+  const check = await openEditor(instance, page, path, '404 /pages/contact', '503 /pages/contact');
   await expect(title(page)).toHaveValue('Latest mixed');
   await savePage(page);
   const languages = await context.request.put(instance.base + '/language', {
@@ -613,11 +613,21 @@ interruption('a held translation cannot inherit a newer single-language draft to
   await older.getByText(ui.en['editor.chrome.writeCompare'], { exact: true }).click();
   await expect(older.locator('.write-recovery table')).toContainText(english.bodyMarkdown);
   await expect(title(older)).toHaveValue('New DE draft');
+  // A failed recheck cannot turn an older comparison into authority to write.
+  await older.route(endpoint, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await older.getByRole('button', retry).press('Enter');
+  await expect(older.getByText(ui.en['editor.chrome.writeUnknown'], { exact: true })).toBeVisible();
+  await expect(older.getByRole('button', stored)).toBeDisabled();
+  await expect(older.getByRole('button', { name: ui.en['editor.chrome.writeRebase'] })).toBeDisabled();
   await older.locator('#saveBtn').press('Enter');
+  const current = { ...english, title: 'Current translation', bodyMarkdown: 'Current EN' };
+  await pages.save({ key: 'contact', de: (await pages.get('contact')).de, en: current });
+  await older.getByRole('button', retry).press('Enter');
+  await expect(older.locator('.write-recovery table')).toContainText(current.bodyMarkdown);
   await older.getByRole('button', stored).click();
   await older.locator('#tabbtn-en').click();
-  await expect(older.locator('#enTitle')).toHaveValue(english.title);
-  expect((await pages.get('contact')).en).toMatchObject(english);
+  await expect(older.locator('#enTitle')).toHaveValue(current.title);
+  expect((await pages.get('contact')).en).toMatchObject(current);
   check('PUT /pages/contact');
 });
 
@@ -894,7 +904,7 @@ interruption('Check again recovers revision history when the page read after log
   page.on('request', request => { if (request.url() === list) lists++; });
   await page.route(list, async route => { await release.promise; await route.continue(); }, { times: 1 });
   const check = await openEditor(instance, page, '/admin/about.html?key=contact',
-    '401 /pages/contact/revisions', 'net::ERR_CONNECTION_RESET /pages/contact');
+    '401 /pages/contact/revisions', 'net::ERR_CONNECTION_RESET /pages/contact', '404 /pages/contact');
   try {
     await expect(title(page)).toHaveValue('Latest recovery');
     await expect.poll(() => lists).toBe(1);
@@ -910,6 +920,11 @@ interruption('Check again recovers revision history when the page read after log
   await page.route(read, route => route.abort('connectionreset'), { times: 1 });
   await Promise.all([page.waitForEvent('requestfailed', request => request.url() === read), resume.click()]);
   const again = page.getByText(ui.en['editor.chrome.writeCheckAgain'], { exact: true });
+  await expect(again).toBeEnabled();
+  expect(lists).toBe(1);
+  await page.route(read, route => route.fulfill({ status: 404, json: {} }), { times: 1 });
+  await Promise.all([page.waitForResponse(read), again.press('Enter')]);
+  await expect(again).toBeVisible();
   await expect(again).toBeEnabled();
   expect(lists).toBe(1);
   await whileHeld(page, read, () => again.press('Enter'), async () => {

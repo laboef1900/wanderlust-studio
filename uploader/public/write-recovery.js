@@ -203,8 +203,14 @@ window.WriteRecovery = (function () {
       if (value.length <= LONG && other.length <= LONG) return value;
       return differingLine(value, other) + ' (' + AdminFormat.count(value.length, 'character') + ')';
     }
+    // A previous comparison can remain useful for reading while a newer
+    // page check is unresolved, but it cannot authorize replacement.
+    function comparisonReady() {
+      return comparison && !paused && !busy && (options.kind !== 'pages' || !needsProbe);
+    }
     function renderComparison() {
-      useMine.disabled = !hasLocalCopy();
+      useStored.disabled = options.kind === 'pages' && !comparisonReady();
+      useMine.disabled = useStored.disabled || !hasLocalCopy();
       latest.href = options.kind === 'pages'
         ? '/admin/about.html?key=' + encodeURIComponent(resource()) + '#revisionsCard'
         : '/admin/editor.html?tk=' + encodeURIComponent(resource()) + '#revisionsCard';
@@ -413,9 +419,9 @@ window.WriteRecovery = (function () {
       try {
         const response = await fetch('/' + options.kind + '/' + encodeURIComponent(resource()), { cache: 'no-store', signal: controller.signal });
         if (response.status === 401) { observeOwner(null); return false; }
-        // A missing response cannot establish a base for a composite page.
-        // Keep Check again available until a validated comparison is possible.
-        if (response.status === 404 && !(options.kind === 'pages' && unsafeRestore)) {
+        // A missing Story can be a pending creation. An absent page instead
+        // has an authenticated 200 with a null version; a 404 proves nothing.
+        if (response.status === 404 && options.kind === 'posts') {
           needsProbe = false; status = attempts.some(pendingAttempt) ? copy.writeNotVisible : ''; render(); return false;
         }
         if (!response.ok) throw new Error('unavailable');
@@ -581,7 +587,7 @@ window.WriteRecovery = (function () {
       if (options.kind === 'posts') attempts = [];
     }
     useMine.addEventListener('click', async () => {
-      if (!comparison || paused || busy || !hasLocalCopy()) return;
+      if (!comparisonReady() || !hasLocalCopy()) return;
       busy = true;
       const saved = comparison;
       try {
@@ -601,7 +607,7 @@ window.WriteRecovery = (function () {
       } finally { busy = false; render(); }
     });
     useStored.addEventListener('click', async () => {
-      if (!comparison || paused || busy) return;
+      if (!comparisonReady()) return;
       busy = true;
       const saved = comparison;
       try {

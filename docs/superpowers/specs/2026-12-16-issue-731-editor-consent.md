@@ -172,3 +172,7 @@ No language policy, public URL, schema or API changes. Revert these client chang
 When a single-language draft and the other translation came from different page versions, neither token covers both. Require a stored-version comparison before Save. Preserve the original evidence; even after closing and reopening the combined copy, a failed check must offer a retry, not authorize a write. A 404 cannot establish which version is current.
 
 After confirmed deletion starts, an earlier revision cannot replace a navigation conflict message. A 401 still requires sign-in. Save owns its own URL confirmation, so Escape returns the keyboard to Save. A new keyboard shortcut takes precedence over an older upload even if focus never moved. Test both response orders, mixed-version recovery across interruption and retry, and native keyboard use. The D22 boundaries, rollback and scoped design-only authorization still apply.
+
+## D25 — rechecking a stored version
+
+The earlier Pages comparison remains readable during a recheck or after a failed one. Neither loading that version nor using it as the base for local edits is available until a successful check. This includes resuming after sign-in. A missing page has an authenticated response with a null version; a 404 leaves Check again available even when no write is pending. Retry must show the current translation and recover missing history without sending a write. The D24 boundaries, rollback and scoped design-only authorization still apply.
