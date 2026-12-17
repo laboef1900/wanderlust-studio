@@ -1,4 +1,5 @@
 import { expect, test as base, type BrowserContext, type Locator, type Page, type Request, type Response } from '@playwright/test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
 import sharp from 'sharp';
 import { pgPostStore } from '../src/posts.js';
@@ -104,23 +105,50 @@ async function holdEncoding(pool: pg.Pool) {
   };
 }
 
-interface StatusRound { request: Request; keys: string[]; answer?: { key: string; status?: string }[] }
+interface StatusRound { request: Request; keys: string[]; answer?: { key: string; status?: string }[]; answeredAt?: number }
+/** The parts of a CDP `Runtime.StackTrace` the read attribution needs. */
+interface Stack { description?: string; callFrames: { functionName: string; url: string }[]; parent?: Stack }
+interface ItemRead { path: string; at: number; stack: Stack[] }
 
-/** Records every encoding poll and every item read of one Media tab. */
-function recordMedia(page: Page, studio: StudioFixture) {
+/**
+ * True when the read was started by PublicationRefresh's own 30 s timer: an
+ * async segment created by setTimeout inside its `schedule()`. Async stacks
+ * make the cause of each item read visible instead of guessing from timing.
+ */
+const periodic = (read: ItemRead) => read.stack.some(segment => segment.description === 'setTimeout'
+  && segment.callFrames[0]?.functionName === 'schedule' && segment.callFrames[0].url.endsWith('/admin/publication-refresh.js'));
+const startedBy = (read: ItemRead, name: string) => read.stack.some(segment => segment.callFrames.some(frame => frame.functionName === name));
+
+/**
+ * Records every encoding poll and every item read of one Media tab, with when
+ * and why each read started. Call it before the tab opens Media: a timer only
+ * carries its async origin when it was scheduled after tracking was enabled.
+ */
+async function recordMedia(page: Page, studio: StudioFixture) {
   const rounds: StatusRound[] = [];
-  const itemReads: string[] = [];
+  const reads: ItemRead[] = [];
   page.on('request', request => {
     const url = new URL(request.url());
-    if (url.origin !== studio.base) return;
-    if (request.method() === 'POST' && url.pathname === '/media/status') rounds.push({ request, keys: request.postDataJSON().keys });
-    if (request.method() === 'GET' && url.pathname.startsWith('/media/items/')) itemReads.push(url.pathname.slice('/media/items/'.length) + url.search);
+    if (url.origin === studio.base && request.method() === 'POST' && url.pathname === '/media/status') rounds.push({ request, keys: request.postDataJSON().keys });
   });
   page.on('response', async response => {
     const round = rounds.find(r => r.request === response.request());
-    if (round && response.ok()) round.answer = (await response.json()).items;
+    if (!round || !response.ok()) return;
+    round.answer = (await response.json()).items;
+    round.answeredAt = Date.now();
   });
-  return { rounds, itemReads };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Debugger.enable');
+  await cdp.send('Debugger.setAsyncCallStackDepth', { maxDepth: 32 });
+  await cdp.send('Network.enable');
+  cdp.on('Network.requestWillBeSent', event => {
+    const url = new URL(event.request.url);
+    if (url.origin !== studio.base || event.request.method !== 'GET' || !url.pathname.startsWith('/media/items/')) return;
+    const stack: Stack[] = [];
+    for (let segment: Stack | undefined = event.initiator.stack; segment; segment = segment.parent) stack.push(segment);
+    reads.push({ path: url.pathname.slice('/media/items/'.length) + url.search, at: Date.now(), stack });
+  });
+  return { rounds, reads, paths: () => reads.map(read => read.path) };
 }
 
 test('Media polls encoding in one status request per round and settles tiles and the open photo in place', async ({ studio, page, browser, expected }, info) => {
@@ -128,10 +156,10 @@ test('Media polls encoding in one status request per round and settles tiles and
   let author: BrowserContext | undefined;
   try {
     await gate.closeGate();
+    const media = await recordMedia(page, studio);
     await signIn(page, studio, '/admin/media.html');
     const grid = page.getByRole('listbox', { name: 'Photos', exact: true });
     await expect(grid.getByRole('option')).toHaveCount(1);
-    const media = recordMedia(page, studio);
     await page.getByRole('button', { name: 'Upload photos' }).click();
     await page.locator('#fileInput').setInputFiles(await Promise.all([
       photo('aurora.png', '#5b7f95'), photo('basalt.png', '#3d3a36'), photo('cinder.png', '#a4532e'),
@@ -149,13 +177,17 @@ test('Media polls encoding in one status request per round and settles tiles and
     const tile = (key: string) => grid.locator(`[data-key="${key}"]`);
     const badge = (key: string) => tile(key).locator('.media-cell__badge');
 
-    // Panel closed: every round asks for all three in one request and reads no item.
-    await expect.poll(() => media.rounds.filter(round => round.answer).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
-    for (const round of media.rounds) {
+    // Panel closed: once all three are listed, every round asks for all of them in
+    // one request, and no item is read. The first round can start (3 s after the
+    // first listing with a processing tile) before a later upload is listed.
+    const complete = () => media.rounds.findIndex(round => round.keys.length === keys.length);
+    await expect.poll(() => complete() < 0 ? 0 : media.rounds.slice(complete()).filter(round => round.answer).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    for (const round of media.rounds.slice(0, complete())) expect(keys).toEqual(expect.arrayContaining(round.keys));
+    for (const round of media.rounds.slice(complete())) {
       expect(round.keys.toSorted()).toEqual(keys);
       if (round.answer) expect(round.answer.map(item => [item.key, item.status])).toEqual(round.keys.map(key => [key, 'processing']));
     }
-    expect(media.itemReads).toEqual([]);
+    expect(media.paths()).toEqual([]);
     await expect(page.locator('#detail')).toBeHidden();
     for (const key of keys) await expect(badge(key)).toHaveText('processing');
     // The first poll starts 3 s after the last relist; from here every tile is the one on screen.
@@ -170,7 +202,7 @@ test('Media polls encoding in one status request per round and settles tiles and
     expect(await inPlace(first)).toBe(true);
     await expect(page.locator('#out')).toHaveText('1 photo ready.');
     await expect.poll(() => media.rounds.at(-1)?.keys.toSorted()).toEqual(keys.filter(key => key !== first));
-    expect(media.itemReads).toEqual([]);
+    expect(media.paths()).toEqual([]);
 
     // Open a photo that is still processing and type into it while it finishes.
     await expect.poll(gate.waiting).toEqual(keys.filter(key => key !== first));
@@ -184,8 +216,8 @@ test('Media polls encoding in one status request per round and settles tiles and
     const title = page.getByRole('textbox', { name: 'Title', exact: true });
     await title.click();
     await page.keyboard.type('Shore at dusk');
-    const readsBeforeFlip = media.itemReads.length;
     const roundsBeforeFlip = media.rounds.length;
+    const releasedAt = Date.now();
     await gate.release(opened);
     await expect(badge(opened)).toHaveCount(0);
     await expect(page.locator('#dVersions .media-versions li')).not.toHaveCount(0);
@@ -195,12 +227,17 @@ test('Media polls encoding in one status request per round and settles tiles and
     await expect(tile(opened)).toHaveAttribute('aria-selected', 'true');
     expect(await inPlace(opened)).toBe(true);
     await expect(page.getByText('Unsaved changes — Save details to keep them.')).toBeVisible();
-    // The next round (the last photo alone, 3 s later) closes the window that started at
-    // the flip; the panel's own periodic refresh runs 30 s after page load.
-    await expect.poll(() => media.rounds.slice(roundsBeforeFlip).filter(round => round.answer?.some(item => item.key === opened && item.status === 'ready')).length).toBe(1);
-    await expect.poll(() => media.rounds.at(-1)?.keys).toEqual([last]);
-    await expect.poll(() => media.rounds.at(-1)?.answer).toBeDefined();
-    expect(media.itemReads.slice(readsBeforeFlip)).toEqual([versionsRead]);
+    // Exactly one versions read follows the flip, counted until the next answered
+    // round (the last photo alone, 3 s later). A read the panel's own 30 s timer
+    // started is not caused by the flip and is left out by its initiator.
+    const flip = media.rounds.findIndex((round, index) => index >= roundsBeforeFlip && round.answer?.some(item => item.key === opened && item.status === 'ready'));
+    expect(flip).toBeGreaterThanOrEqual(roundsBeforeFlip);
+    await expect.poll(() => media.rounds[flip + 1]?.answeredAt).toBeDefined();
+    expect(media.rounds[flip + 1]!.keys).toEqual([last]);
+    const closedAt = media.rounds[flip + 1]!.answeredAt!;
+    const afterFlip = media.reads.filter(read => read.at > releasedAt && read.at <= closedAt && !periodic(read));
+    expect(afterFlip.map(read => read.path)).toEqual([versionsRead]);
+    expect(startedBy(afterFlip[0]!, 'refreshDetailAfterStatus')).toBe(true);
 
     await gate.release(last);
     await expect(badge(last)).toHaveCount(0);
@@ -209,7 +246,7 @@ test('Media polls encoding in one status request per round and settles tiles and
     await expect(title).toHaveValue('Shore at dusk');
     await expect(title).toBeFocused();
     // The last photo settled while the panel showed another: never a read for it.
-    expect(media.itemReads.every(read => read.startsWith(opened + '?'))).toBe(true);
+    expect(media.paths().every(path => path.startsWith(opened + '?'))).toBe(true);
     await expect(page.locator('html')).toHaveAttribute('data-e2e-same-page', 'true');
     await page.screenshot({ path: info.outputPath('media-settled.png') });
 
@@ -221,8 +258,8 @@ test('Media polls encoding in one status request per round and settles tiles and
     await guard(author, studio, authorProblems, expected);
     const phone = await author.newPage();
     await gate.closeGate();
+    const own = await recordMedia(phone, studio);
     await signIn(phone, studio, '/admin/media.html', username, password);
-    const own = recordMedia(phone, studio);
     const phoneGrid = phone.getByRole('listbox', { name: 'Photos', exact: true });
     await expect(phoneGrid.getByRole('option')).toHaveCount(4);
     await phone.getByRole('button', { name: 'Upload photos' }).click();
@@ -236,7 +273,7 @@ test('Media polls encoding in one status request per round and settles tiles and
       key: delta[0], status: 'processing', error: null, thumbSrc: null, fullSrc: null, variantBytes: expect.any(Number),
     }]);
     expect(own.rounds.every(round => JSON.stringify(round.keys) === JSON.stringify(delta))).toBe(true);
-    expect(own.itemReads).toEqual([]);
+    expect(own.paths()).toEqual([]);
     expect(await noHorizontalOverflow(phone)).toBe(true);
     await phone.screenshot({ path: info.outputPath('media-author-processing-390.png') });
 
@@ -248,11 +285,11 @@ test('Media polls encoding in one status request per round and settles tiles and
     await expect(deltaTile).toBeFocused();
     await expect(deltaTile).toHaveAttribute('aria-selected', 'true');
     const deltaRead = `${delta[0]}?versions=1`;
-    await expect.poll(() => own.itemReads.at(-1)).toBe(deltaRead);
+    await expect.poll(() => own.paths().at(-1)).toBe(deltaRead);
     await expect(phone.locator('#dVersions')).toHaveText('Versions appear once encoding finishes.');
     expect(await noHorizontalOverflow(phone)).toBe(true);
     const deltaNode = await deltaTile.elementHandle();
-    const authorReads = own.itemReads.length;
+    const openedAt = Date.now();
     await gate.openGate();
     await expect(deltaTile.locator('.media-cell__badge')).toHaveCount(0);
     expect(await deltaTile.evaluate((node, original) => node === original, deltaNode)).toBe(true);
@@ -260,7 +297,9 @@ test('Media polls encoding in one status request per round and settles tiles and
     await expect.poll(() => own.rounds.at(-1)?.answer?.[0]?.status).toBe('ready');
     await expect(phone.locator('#out')).toHaveText('1 photo ready.');
     await expect(phone.locator('#dVersions .media-versions li')).not.toHaveCount(0);
-    expect(own.itemReads.slice(authorReads)).toEqual([deltaRead]);
+    const authorFlip = own.reads.filter(read => read.at > openedAt && !periodic(read));
+    expect(authorFlip.map(read => read.path)).toEqual([deltaRead]);
+    expect(startedBy(authorFlip[0]!, 'refreshDetailAfterStatus')).toBe(true);
     expect(await noHorizontalOverflow(phone)).toBe(true);
     expect(authorProblems).toEqual([]);
   } finally {
@@ -528,6 +567,11 @@ test('stories, bulk results, journeys, backups and the built site keep their obs
   const listing = { files: after.files, imageArchives: after.imageArchives, routeArchives: after.routeArchives };
   const shown = await page.locator('#backupFiles, #imageArchives, #routeArchives').allTextContents();
   expect(shown.join(' ')).toContain(added[0].name);
+  // Deliberate wait, tied to the manifest index's two-second rule: a dump read
+  // within two seconds of its change time is read again on the next call. Past
+  // that, the first view below records a trusted entry and the later views are
+  // served from the index instead of decoding the dumps again.
+  await delay(2_200);
   for (let view = 1; view <= 3; view++) {
     loaded = backups();
     await page.reload();
