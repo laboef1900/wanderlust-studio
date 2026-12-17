@@ -60,6 +60,8 @@ import { memorySiteIdentityStore } from '../src/site-identity.js';
 import { normalizeIdentityUpload } from '../src/site-identity-assets.js';
 import * as disk from '../src/disk.js';
 import * as bodyRenderer from '../../site/src/lib/render-markdown.js';
+import * as bodyContent from '../src/body-content.js';
+import type { ImageMeta } from '../src/body-content.js';
 import * as gallerySource from '../../site/src/lib/gallery-source.js';
 import * as articleTranslation from '../../site/src/lib/article-translation.js';
 import * as altAudit from '../src/alt-audit.js';
@@ -8045,5 +8047,45 @@ describe('expedition details over HTTP on the memory store (#705)', () => {
       sql: (text, values) => pool.query(text, values),
       close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); },
     };
+  });
+});
+
+describe('a disabled story locale keeps its stored images on the memory store (#726 review)', () => {
+  it('keeps the disabled row exactly as stored and converges it on its own save', async () => {
+    const photo = 'https://img.simonswanderlust.com/trips/override/x';
+    // The retained occurrence override sends this already canonical line down the field-merge path.
+    const body = `~~~gallery\n${photo} | caption-override=""\n~~~\n`;
+    const legacy = JSON.parse(JSON.stringify({ [photo]: { width: 30, height: 20, alt: null, caption: null } })) as PostPair['de']['images'];
+    const canonical = { [photo]: { width: 30, height: 20 } };
+    const language = memoryLanguageStore();
+    const posts = memoryPostStore({ language });
+    const row = (locale: 'de' | 'en') => ({ locale, slug: `override-${locale}`, title: 'T', excerpt: 'e', country: 'X',
+      heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: body, images: legacy });
+    // Simulates rows persisted before #726: both normalizers are bypassed for the seed save only.
+    const canonicalize = vi.spyOn(bodyContent, 'canonicalImagesMap').mockImplementation((images) => images as Record<string, ImageMeta>);
+    const gallery = vi.spyOn(bodyContent, 'normalizeGalleryFences').mockImplementation(async (bodyMarkdown, images) => ({ bodyMarkdown, images, galleryWarnings: [] }));
+    let tk = '';
+    try {
+      tk = (await posts.upsertDraft({ translationKey: '', status: 'draft',
+        shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+        de: row('de'), en: row('en') })).translationKey;
+    } finally { canonicalize.mockRestore(); gallery.mockRestore(); }
+    const stored = (await posts.get(tk))!;
+    expect(stored.en.images).toStrictEqual(legacy);
+    await language.update({ primary: 'de', locales: ['de'] });
+    const disabled = (await posts.get(tk))!;
+    expect(disabled.en.images).toStrictEqual(legacy);
+    await posts.upsertDraft({ ...disabled, de: { ...disabled.de, title: 'T2' } }, disabled.updatedAt);
+    const after = (await posts.get(tk))!;
+    expect(after.de.images).toStrictEqual(canonical);
+    expect(after.de.bodyMarkdown).toBe(body);
+    expect(after.en.images).toStrictEqual(legacy);
+    expect(after.en.bodyMarkdown).toBe(body);
+    await language.update({ primary: 'de', locales: ['de', 'en'] });
+    const enabled = (await posts.get(tk))!;
+    await posts.upsertDraft({ ...enabled, en: { ...enabled.en, title: 'T3' } }, enabled.updatedAt);
+    const converged = (await posts.get(tk))!;
+    expect(converged.en.images).toStrictEqual(canonical);
+    expect(converged.en.bodyMarkdown).toBe(body);
   });
 });

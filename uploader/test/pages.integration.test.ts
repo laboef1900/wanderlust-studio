@@ -143,6 +143,44 @@ maybe('pgPageStore (Postgres)', () => {
     }
   });
 
+  it.each(['disabled', 'omitted'] as const)('keeps a %s locale\'s stored map and occurrence-override gallery line through another locale\'s save (#726 review)', async (scenario) => {
+    const store = pgPageStore(pool, { imageOrigin: 'https://img' });
+    const key = 'contact';
+    const photo = 'https://img/contact-override';
+    // The retained occurrence override sends this already canonical line down the field-merge path.
+    const body = `~~~gallery\n${photo} | caption-override=""\n~~~`;
+    const legacy = { [photo]: { width: 30, height: 20, alt: null, caption: null } };
+    const canonical = { [photo]: { width: 30, height: 20 } };
+    const rows = async () => Object.fromEntries((await pool.query<{ locale: string; images: unknown; body_markdown: string }>(
+      'SELECT locale, images, body_markdown FROM pages WHERE key=$1', [key])).rows
+      .map((row) => [row.locale, { images: row.images, body: row.body_markdown }]));
+    await pool.query('DELETE FROM page_revisions WHERE key=$1', [key]);
+    await pool.query('DELETE FROM pages WHERE key=$1', [key]);
+    try {
+      await store.save({ key,
+        de: { locale: 'de', title: 'Kontakt', bodyMarkdown: body, images: {} },
+        en: { locale: 'en', title: 'Contact', bodyMarkdown: body, images: {} } });
+      await pool.query('UPDATE pages SET images=$2::jsonb WHERE key=$1', [key, JSON.stringify(legacy)]);
+      const before = await store.get(key);
+      if (scenario === 'disabled') {
+        await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de'], updated_at=clock_timestamp() WHERE id=true`);
+      }
+      try {
+        await store.save({ key, de: { ...before.de, title: 'Kontakt 2' } }, before.updatedAt ?? undefined);
+      } finally {
+        await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de','en'], updated_at=clock_timestamp() WHERE id=true`);
+      }
+      expect(await rows()).toStrictEqual({ de: { images: canonical, body }, en: { images: legacy, body } });
+      // The same fixture converges when its own locale is written.
+      const current = await store.get(key);
+      await store.save({ key, en: { ...current.en, title: 'Contact 2' } }, current.updatedAt ?? undefined);
+      expect(await rows()).toStrictEqual({ de: { images: canonical, body }, en: { images: canonical, body } });
+    } finally {
+      await pool.query('DELETE FROM page_revisions WHERE key=$1', [key]);
+      await pool.query('DELETE FROM pages WHERE key=$1', [key]);
+    }
+  });
+
   it('keys() lists every saved key exactly once', async () => {
     const store = pgPageStore(pool);
     // Save a second key to prove keys() is neither hardcoded nor duplicated

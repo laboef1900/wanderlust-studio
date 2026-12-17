@@ -818,6 +818,40 @@ maybe('pgPostStore revisions + optimistic concurrency (integration)', () => {
     expect(snapshot.en.images).toStrictEqual(legacy);
   });
 
+  it('keeps a disabled locale\'s stored map and occurrence-override gallery line through another locale\'s save (#726 review)', async () => {
+    const store = pgPostStore(pool);
+    const photo = 'https://i/trips/override/x';
+    // The retained occurrence override sends this already canonical line down the field-merge path.
+    const body = `~~~gallery\n${photo} | caption-override=""\n~~~\n`;
+    const input = base('override-text');
+    input.de.bodyMarkdown = body;
+    input.en.bodyMarkdown = body;
+    const tk = (await store.upsertDraft(input)).translationKey;
+    const legacy = { [photo]: { width: 30, height: 20, alt: null, caption: null } };
+    await pool.query('UPDATE posts SET images=$2::jsonb WHERE translation_key=$1', [tk, JSON.stringify(legacy)]);
+    const rows = async () => Object.fromEntries((await pool.query<{ locale: string; images: unknown; body_markdown: string }>(
+      'SELECT locale, images, body_markdown FROM posts WHERE translation_key=$1', [tk])).rows
+      .map((row) => [row.locale, { images: row.images, body: row.body_markdown }]));
+    const reloaded = (await store.get(tk))!;
+    await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de'], updated_at=clock_timestamp() WHERE id=true`);
+    try {
+      await store.upsertDraft({ ...reloaded, de: { ...reloaded.de, title: 'T2' } }, reloaded.updatedAt);
+    } finally {
+      await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de','en'], updated_at=clock_timestamp() WHERE id=true`);
+    }
+    expect(await rows()).toStrictEqual({
+      de: { images: { [photo]: { width: 30, height: 20 } }, body },
+      en: { images: legacy, body },
+    });
+    // The same fixture converges when its own locale is written.
+    const current = (await store.get(tk))!;
+    await store.upsertDraft({ ...current, en: { ...current.en, title: 'T3' } }, current.updatedAt);
+    expect(await rows()).toStrictEqual({
+      de: { images: { [photo]: { width: 30, height: 20 } }, body },
+      en: { images: { [photo]: { width: 30, height: 20 } }, body },
+    });
+  });
+
   it('rejects a stale baseUpdatedAt with code "conflict" and leaves the row untouched', async () => {
     const store = pgPostStore(pool);
     const created = await store.upsertDraft(base('conf'));

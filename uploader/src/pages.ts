@@ -116,12 +116,14 @@ async function mergePageUpdate(update: PageUpdate, existing: StoredPagePair, mod
   for (const locale of LOCALES) {
     const row = pair[locale];
     if (existing[locale].publishedAt && row.slug !== existing[locale].slug) throw new PageError(`${locale}: a previously published page URL cannot change.`, 'page_slug_locked');
-    // Only a row this update writes is rebuilt without nullish alt/caption keys (#726), after
-    // validation; an absent or `null` map becomes `{}`. Rows carried from storage stay as stored.
-    const images = written.has(locale) ? canonicalImagesMap(row.images) : row.images;
-    const normalized = await normalizeGalleryFences(row.bodyMarkdown, images);
+    // Diagnostics run for every row, but only a row this update writes is rebuilt: after
+    // validation, without nullish alt/caption keys (#726; an absent or `null` map becomes `{}`),
+    // then gallery-normalized. A carried row (disabled, or enabled but not submitted) keeps its
+    // stored body and images exactly; only its own author's save converges it.
+    const write = written.has(locale);
+    const normalized = await normalizeGalleryFences(row.bodyMarkdown, write ? canonicalImagesMap(row.images) : row.images);
     galleryWarnings.push(...normalized.galleryWarnings.map((warning) => ({ ...warning, locale })));
-    pair[locale] = { ...row, bodyMarkdown: normalized.bodyMarkdown, images: normalized.images };
+    if (write) pair[locale] = { ...row, bodyMarkdown: normalized.bodyMarkdown, images: normalized.images };
   }
   return { pair, galleryWarnings };
 }

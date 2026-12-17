@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { memoryPageStore, validatePagePair, isSafePageKey, PageError, type PagePair } from '../src/pages.js';
 import { REVISION_CAP } from '../src/posts.js';
 import * as bodyContent from '../src/body-content.js';
+import type { ImageMeta } from '../src/body-content.js';
+import { memoryLanguageStore } from '../src/language.js';
 
 const pair = (key = 'about'): PagePair => ({
   key,
@@ -250,5 +252,45 @@ describe('memoryPageStore', () => {
     expect(full!.snapshot.de.publishedAt).toBeInstanceOf(Date);
     expect(await s.getRevision('about', 'nope')).toBeNull();
     expect(await s.getRevision('other', revs[0]!.id)).toBeNull();
+  });
+});
+
+describe('rows a page save does not write keep their stored images (#726 review)', () => {
+  const photo = 'https://img/g/override';
+  // The retained occurrence override sends this already canonical line down the field-merge path.
+  const body = `~~~gallery\n${photo} | caption-override=""\n~~~`;
+  const legacy = JSON.parse(JSON.stringify({ [photo]: { width: 30, height: 20, alt: null, caption: null } })) as PagePair['de']['images'];
+  const canonical = { [photo]: { width: 30, height: 20 } };
+
+  /** Simulates rows persisted before #726: both normalizers are bypassed for the seed save only. */
+  async function seeded(language = memoryLanguageStore()) {
+    const store = memoryPageStore(language, { imageOrigin: 'https://img' });
+    const canonicalize = vi.spyOn(bodyContent, 'canonicalImagesMap').mockImplementation((images) => images as Record<string, ImageMeta>);
+    const gallery = vi.spyOn(bodyContent, 'normalizeGalleryFences').mockImplementation(async (bodyMarkdown, images) => ({ bodyMarkdown, images, galleryWarnings: [] }));
+    try {
+      await store.save({ key: 'contact',
+        de: { locale: 'de', title: 'Kontakt', bodyMarkdown: body, images: legacy },
+        en: { locale: 'en', title: 'Contact', bodyMarkdown: body, images: legacy } });
+    } finally { canonicalize.mockRestore(); gallery.mockRestore(); }
+    const stored = await store.get('contact');
+    expect(stored.en.images).toStrictEqual(legacy);
+    return { store, stored };
+  }
+
+  it.each(['disabled', 'omitted'] as const)('keeps a %s locale exactly as stored and converges it on its own save', async (scenario) => {
+    const language = memoryLanguageStore();
+    const { store, stored } = await seeded(language);
+    if (scenario === 'disabled') await language.update({ primary: 'de', locales: ['de'] });
+    await store.save({ key: 'contact', de: { ...stored.de, title: 'Kontakt 2' } }, stored.updatedAt ?? undefined);
+    const after = await store.get('contact');
+    expect(after.de.images).toStrictEqual(canonical);
+    expect(after.de.bodyMarkdown).toBe(body);
+    expect(after.en).toStrictEqual(stored.en);
+    if (scenario === 'disabled') await language.update({ primary: 'de', locales: ['de', 'en'] });
+    await store.save({ key: 'contact', en: { ...after.en, title: 'Contact 2' } }, after.updatedAt ?? undefined);
+    const converged = await store.get('contact');
+    expect(converged.en.images).toStrictEqual(canonical);
+    expect(converged.en.bodyMarkdown).toBe(body);
+    expect(converged.de).toStrictEqual(after.de);
   });
 });

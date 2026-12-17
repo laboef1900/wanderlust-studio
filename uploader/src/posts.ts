@@ -696,12 +696,14 @@ async function draftWithDefaults(pair: DraftPostPair, language: LanguageConfig, 
       heroImage: l.heroImage ?? PLACEHOLDER_HERO,
       bodyMarkdown: l.bodyMarkdown ?? '',
       // Validated above; the author's map is rebuilt without nullish alt/caption keys (#726).
-      // A disabled locale's stored row is carried as stored, never canonicalized.
       images: enabled ? canonicalImagesMap(l.images) : l.images ?? {},
     };
+    // Diagnostics still run for every row, but only a row this save writes takes the
+    // normalized body and map: a disabled locale keeps its stored body and images exactly,
+    // converging only on its own author's save (#726).
     const n = await normalizeBodyImages(filled.bodyMarkdown, filled.images);
     galleryWarnings.push(...n.galleryWarnings.map((warning) => ({ ...warning, locale })));
-    return { ...filled, bodyMarkdown: n.bodyMarkdown, images: n.images };
+    return enabled ? { ...filled, bodyMarkdown: n.bodyMarkdown, images: n.images } : filled;
   };
   // `confirmedDetails` is request-only: never stored, returned or revisioned.
   const { confirmedDetails: _confirmed, ...s } = pair.shared;
