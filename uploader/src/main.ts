@@ -12,7 +12,7 @@ import { pgPageStore } from './pages.js';
 import { pgNavigationStore } from './navigation.js';
 import { reportNamespaceCollisions } from './namespace-report.js';
 import { bootstrapRelease, createSiteBuilder } from './build.js';
-import { createDbBackup, createRouteManifestPinReader, isBackupDue, resolveBackupDir, dumpDatabase } from './backup.js';
+import { createDbBackup, createRetainedManifestIndex, createRouteManifestPinReader, isBackupDue, resolveBackupDir, dumpDatabase } from './backup.js';
 import { createImportRunner, pgImportJobStore } from './import-jobs.js';
 import { createShutdown } from './shutdown.js';
 import { makeDbCheck } from './health.js';
@@ -187,16 +187,21 @@ const uploads = createUploadService({
 await reconciler.run();
 await uploads.start();
 owner.assertWritable();
+// One retained-manifest index for the dump directory, shared by listing,
+// cleanup and the original pin reader; it lives only in this process.
+const dbBackupDir = join(backupDir, 'db');
+const retainedManifests = createRetainedManifestIndex(dbBackupDir);
 const gpx = createGpxService({
-  pool, files: routeFiles, worker: createGpxWorker(), backupDir: join(backupDir, 'db'),
-  isWritable: owner.isWritable, readManifestPins: createRouteManifestPinReader(join(backupDir, 'db')),
+  pool, files: routeFiles, worker: createGpxWorker(), backupDir: dbBackupDir,
+  isWritable: owner.isWritable, readManifestPins: createRouteManifestPinReader(dbBackupDir, retainedManifests),
 });
 const dbBackup = createDbBackup({
   db: pool,
-  dir: join(backupDir, 'db'),
+  dir: dbBackupDir,
   retention: () => settings.get().backupRetention,
   storageDir, // scheduled/on-demand runs also write the incremental images tar
   routeFiles,
+  manifests: retainedManifests,
   ...runtime,
 });
 // A SIGKILLed archive leaves its multi-GB .tmp behind; reclaim it before the

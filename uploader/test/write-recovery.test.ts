@@ -1,14 +1,16 @@
 import { randomUUID, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { editorDocument } from './editor-dom-harness.js';
 
 interface Attempt { saveId: string; expectedOwnerId: string; resource: string; generation: number; sentPayload: Record<string, unknown> }
 interface Recovery {
-  initialize(owner: string): boolean; observeOwner(owner: string | null): void; resumeOwner(owner: string): boolean;
+  initialize(owner: string): boolean; observeOwner(owner: string | null): void; ownerEpoch(): number; resumeOwner(owner: string, epoch: number): boolean;
   save(payload: object, generation: number): Promise<boolean>; probe(): Promise<boolean>;
   exportState(): { attempts: Attempt[]; createKey: string }; restore(state: unknown): boolean; unresolved(): boolean;
+  settled(): boolean; pageDecisionReady(): boolean;
 }
 interface Guard { initialize(owner: string): boolean; markDirty(): void; markClean(generation?: number): void;
   snapshot(): number; isDirty(): boolean; stashNow(): boolean; tryRestore(): { recovery: unknown; key: string; raw: string } | null;
@@ -19,6 +21,7 @@ function storage() {
     getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => { map.set(key, value); }, removeItem: (key: string) => { map.delete(key); } };
 }
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const languageUpdatedAt = '2026-10-01T00:05:00.000Z';
 type Payload = { de: Record<string, string>; en: Record<string, string> };
 type Describe = (version: Payload) => { label: string; value: string }[];
 function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?: string; storage?: ReturnType<typeof storage>; describe?: Describe } = {}) {
@@ -44,6 +47,7 @@ function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?:
   const adoptions: unknown[] = [];
   recovery = (context.WriteRecovery as { create(options: object): Recovery }).create({ kind, guard,
     copy: new Proxy({}, { get: (_target, key) => String(key) }), resourceId: () => resource, base: () => base,
+    editableLocales: () => ['de', 'en'],
     collect: () => payload, restoreBase: (value: string | null) => { base = value; }, error() {},
     adopt: async (saved: { translationKey?: string; updatedAt: string }) => { adoptions.push(saved); resource = saved.translationKey ?? resource; base = saved.updatedAt; },
     useStored: async () => {},
@@ -53,7 +57,8 @@ function fixture(options: { owner?: string; kind?: 'posts' | 'pages'; resource?:
   return { owner, recovery, guard, local, calls, adoptions, dom, context,
     handle: (fn: typeof handle) => { handle = fn; }, edit: (title: string) => { payload = { ...payload, de: { title } }; guard.markDirty(); },
     setPayload: (value: Payload) => { payload = value; guard.markDirty(); },
-    save: () => recovery.save(payload, guard.snapshot()), setBase: (value: string | null) => { base = value; } };
+    save: (version = languageUpdatedAt) => recovery.save(kind === 'pages' ? { ...payload, languageUpdatedAt: version } : payload, guard.snapshot()),
+    setBase: (value: string | null) => { base = value; } };
 }
 
 describe('write outcome reconciliation', () => {
@@ -162,7 +167,8 @@ describe('write outcome reconciliation', () => {
     });
     expect(await f.save()).toBe(false); expect(f.adoptions).toEqual([]); expect(f.guard.isDirty()).toBe(true);
     expect(await f.save()).toBe(false); expect(f.calls.filter(c => c.init?.method === 'POST')).toHaveLength(1);
-    expect(f.recovery.resumeOwner(other)).toBe(false); expect(f.recovery.resumeOwner(f.owner)).toBe(true);
+    expect(f.recovery.resumeOwner(other, f.recovery.ownerEpoch())).toBe(false);
+    expect(f.recovery.resumeOwner(f.owner, f.recovery.ownerEpoch())).toBe(true);
     expect([...f.local.map.keys()].every(key => key.includes(f.owner))).toBe(true);
   });
   it('does not adopt a late A response after detecting B, even when the response itself names A', async () => {
@@ -243,6 +249,123 @@ describe('write outcome reconciliation', () => {
     f.dom.document.querySelector('main')!.fire('input');
     expect(table.querySelector('tbody')!.querySelectorAll('tr').map(row => row.children[0]!.textContent)).toEqual(['Body (DE)']);
   });
+  it('compares an older narrow receipt even after accepting a subsequent bilingual Save', async () => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    const base = '2026-10-01T00:00:00.000Z';
+    const page = { key: 'contact', ownerUserId: f.owner, de: { title: 'Local' }, en: { title: 'English' } };
+    const earlier = {
+      resource: page.key, expectedOwnerId: f.owner, generation: 0, saveId: randomUUID(), baseUpdatedAt: base,
+      sentPayload: { de: page.de, updatedAt: base, languageUpdatedAt: '2026-10-01T00:01:00.000Z' },
+    };
+    expect(f.recovery.restore({ ...f.recovery.exportState(), attempts: [earlier] })).toBe(true);
+    f.handle(async () => response({ ...page, updatedAt: base, lastSaveId: null }));
+    await f.recovery.probe();
+    f.edit('Bilingual');
+    f.handle(async (_url, init) => response({ saveId: JSON.parse(String(init?.body)).saveId, ownerUserId: f.owner,
+      saved: { ...page, de: { title: 'Bilingual' }, updatedAt: '2026-10-01T00:06:00.000Z' } }));
+    expect(await f.save()).toBe(true);
+    expect(f.guard.isDirty()).toBe(false);
+    f.edit('Keep this edit');
+    f.handle(async () => response({ ...page, lastSaveId: earlier.saveId, updatedAt: '2026-10-01T00:04:00.000Z' }));
+    expect(await f.recovery.probe()).toBe(false);
+    expect(f.adoptions).toHaveLength(1);
+    expect(f.recovery.exportState()).toMatchObject({ attempts: [earlier], baseUpdatedAt: '2026-10-01T00:06:00.000Z' });
+    expect(f.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+    expect(f.guard.isDirty()).toBe(true);
+    expect(await f.save()).toBe(false);
+    expect(f.calls.map(c => c.init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET']);
+  });
+
+  describe.each(['direct', 'probe'])('legacy page coverage on %s receipt', mode => {
+    const sent = {
+      de: { title: 'Kontakt', slug: 'kontakt', bodyMarkdown: 'Hallo', images: {} },
+      en: { title: 'Contact', slug: 'contact', bodyMarkdown: 'Hello', images: { photo: { width: 30, height: 40, alt: 'Harbour' } } },
+    };
+    const stored = {
+      de: { ...sent.de, publishedAt: languageUpdatedAt },
+      en: { images: { photo: { alt: 'Harbour', height: 40, width: 30 } }, bodyMarkdown: 'Hello', slug: 'contact', title: 'Contact', publishedAt: null },
+    };
+    function receipt(en: object) {
+      const f = fixture({ kind: 'pages', resource: 'contact' });
+      f.edit('Kontakt');
+      f.handle(async (_url, init) => {
+        if (mode === 'probe' && init?.method) throw new Error('lost response');
+        const saveId = f.recovery.exportState().attempts[0]!.saveId;
+        const saved = { key: 'contact', updatedAt: '2026-10-02T00:00:00.000Z', de: stored.de, en };
+        // A version in the response cannot upgrade an older request.
+        return response(init?.method
+          ? { ownerUserId: f.owner, languageUpdatedAt, saveId, saved }
+          : { ...saved, ownerUserId: f.owner, languageUpdatedAt, lastSaveId: saveId });
+      });
+      return f;
+    }
+    it('accepts identical editable rows regardless of JSON order and publication dates', async () => {
+      const f = receipt(stored.en);
+      expect(await f.recovery.save(sent, f.guard.snapshot())).toBe(true);
+      expect(f.adoptions).toHaveLength(1);
+      expect(f.guard.isDirty()).toBe(false);
+      expect(f.local.map.size).toBe(0);
+    });
+    it.each([
+      { field: 'images', change: { images: { photo: { ...sent.en.images.photo, alt: 'Beach' } } }, token: undefined },
+      { field: 'title', change: { title: 'Previous heading' }, token: null },
+      { field: 'slug', change: { slug: 'old' }, token: 123 },
+      { field: 'body', change: { bodyMarkdown: 'Old body' }, token: '2026-10-01T00:05:00Z' },
+      { field: 'invalid date', change: { bodyMarkdown: 'Old body' }, token: '2026-02-30T00:05:00.000Z' },
+      { field: 'extended year', change: { bodyMarkdown: 'Old body' }, token: '-000001-10-01T00:05:00.000Z' },
+    ])('keeps the attempted content and offers comparison on $field mismatch', async ({ change, token }) => {
+      const f = receipt({ ...stored.en, ...change });
+      const payload = token === undefined ? sent : { ...sent, languageUpdatedAt: token };
+      expect(await f.recovery.save(payload, f.guard.snapshot())).toBe(false);
+      expect(f.adoptions).toEqual([]);
+      expect(f.guard.isDirty()).toBe(true);
+      expect(f.guard.tryRestore()?.recovery).toMatchObject({ attempts: [{ sentPayload: payload }] });
+      expect(f.dom.document.querySelector('.write-recovery')!.querySelector('details')!.hidden).toBe(false);
+      expect(await f.save()).toBe(false);
+      expect(f.calls.map(c => c.init?.method ?? 'GET')).toEqual(mode === 'direct' ? ['PUT'] : ['PUT', 'GET']);
+    });
+  });
+  it.each(['pages', 'posts'] as const)('retains earlier %s evidence after an acknowledged later save and recheck', async kind => {
+    const f = fixture({ kind, resource: 'example' });
+    const next = '2026-10-02T00:00:00.000Z';
+    const same = '2026-10-01T00:00:00.000Z';
+    const page = { key: 'example', translationKey: 'example', ownerUserId: f.owner, de: {}, en: {} };
+    let writes = 0;
+    f.handle(async (_url, init) => {
+      if (init?.method !== 'PUT') return response({ ...page, updatedAt: writes === 1 ? same : next, lastSaveId: null });
+      if (++writes === 1) return response({}, 500);
+      return response({ ...page, saveId: JSON.parse(String(init.body)).saveId, updatedAt: next });
+    });
+    f.edit('First');
+    expect(await f.save()).toBe(false);
+    const retained = f.recovery.exportState().attempts;
+    expect(retained).toHaveLength(1);
+    if (kind === 'pages') expect(f.recovery.pageDecisionReady()).toBe(false);
+    f.edit('Second');
+    expect(await f.save()).toBe(true);
+    await f.recovery.probe();
+    expect(f.recovery.exportState().attempts).toEqual(retained);
+    expect(f.recovery.settled()).toBe(false);
+    if (kind === 'pages') expect(f.recovery.pageDecisionReady()).toBe(true);
+    expect(f.calls.map(call => call.init?.method ?? 'GET')).toEqual(['PUT', 'GET', 'PUT', 'GET']);
+  });
+  it('retains the last durable page evidence if storage fills during a superseding save', async () => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    const page = { key: 'contact', ownerUserId: f.owner, de: {}, en: {} };
+    let writes = 0;
+    f.handle(async (_url, init) => {
+      if (init?.method !== 'PUT') return response({ ...page, updatedAt: '2026-10-01T00:00:00.000Z', lastSaveId: null });
+      if (++writes === 1) return response({}, 500);
+      f.local.setItem = () => { throw new Error('quota'); };
+      return response({ ...page, saveId: JSON.parse(String(init.body)).saveId, updatedAt: '2026-10-02T00:00:00.000Z' });
+    });
+    f.edit('First'); await f.save();
+    const first = f.recovery.exportState().attempts[0]!;
+    f.edit('Second');
+    expect(await f.save()).toBe(true);
+    expect(f.guard.tryRestore()?.recovery).toMatchObject({ attempts: expect.arrayContaining([first]) });
+    expect(f.recovery.pageDecisionReady()).toBe(true);
+  });
   it('sends explicit null for initial generic-page preparation and never borrows a loaded base on restore', async () => {
     const f = fixture({ kind: 'pages', resource: 'about' }); f.setBase(null); f.edit('First page');
     f.handle(async () => response({}, 400)); await f.save();
@@ -253,6 +376,229 @@ describe('write outcome reconciliation', () => {
 });
 
 describe('scoped draft recovery', () => {
+  it('leaves a Story paused after a stuck sign-in check and resumes only on explicit retry', async () => {
+    const f = fixture({ resource: 'tk1' });
+    f.edit('Keep this draft');
+    f.recovery.observeOwner(null);
+    const original = [...f.local.map];
+    const resume = f.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!;
+    let expire!: () => void;
+    f.context.setTimeout = (callback: () => void) => { expire = callback; return 1; };
+    f.handle(async (_url, init) => new Promise<never>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    }));
+    resume.click(); await nextTurn();
+    expect(resume.disabled).toBe(true);
+    expire(); await nextTurn();
+    expect(resume.disabled).toBe(false);
+    expect(f.recovery.unresolved()).toBe(true);
+    expect([...f.local.map]).toEqual(original);
+    expect(f.calls.map(c => c.url)).toEqual(['/auth/me']);
+    f.handle(async url => url === '/auth/me' ? response({ userId: f.owner }) : response({
+      translationKey: 'tk1', ownerUserId: f.owner, updatedAt: '2026-10-01T00:00:00.000Z', lastSaveId: null, de: {}, en: {},
+    }));
+    resume.click(); await nextTurn();
+    expect(f.recovery.unresolved()).toBe(false);
+    expect(f.guard.isDirty()).toBe(true);
+    expect(f.calls.map(c => c.url)).toEqual(['/auth/me', '/auth/me', '/posts/tk1']);
+  });
+
+  it.each(['401', 'other owner'])('pauses a pristine page on focus (%s) without masking the offered draft', async reason => {
+    const original = fixture({ kind: 'pages', resource: 'about' });
+    original.edit('Recover this heading');
+    original.guard.stashNow();
+    const retained = [...original.local.map.entries()];
+    const page = () => fixture({ kind: 'pages', resource: 'about', owner: original.owner, storage: original.local });
+    const current = page();
+    const offered = current.guard.tryRestore();
+    current.handle(async () => reason === '401' ? response({}, 401) : response({ userId: randomUUID() }));
+    current.dom.document.querySelector('main')!.fire('focus');
+    const settled = Promise.withResolvers<void>();
+    setImmediate(settled.resolve);
+    await settled.promise;
+    expect(current.recovery.unresolved()).toBe(true);
+    expect(await current.save()).toBe(false);
+    expect(current.calls.map(call => call.url)).toEqual(['/auth/me']);
+    expect(current.recovery.resumeOwner(original.owner, current.recovery.ownerEpoch())).toBe(false);
+    current.handle(async url => url === '/auth/me' ? response({ userId: original.owner }) : response({}, 404));
+    current.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
+    await nextTurn();
+    expect(current.recovery.unresolved()).toBe(true);
+    expect([...current.local.map.entries()]).toEqual(retained);
+    current.handle(async () => response({ key: 'about', ownerUserId: original.owner, lastSaveId: null,
+      updatedAt: '2026-10-01T00:00:00.000Z', de: {}, en: {} }));
+    await current.recovery.probe();
+    expect(current.recovery.unresolved()).toBe(false);
+    expect([...current.local.map.entries()]).toEqual(retained);
+    expect(page().guard.tryRestore()).toEqual(offered);
+  });
+  it.each(['before', 'during', 'while checking'])('preserves edits made %s a receipt-checked page conflict', async phase => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    if (phase === 'before') f.edit('Private');
+    f.handle(async (_url, init) => {
+      if (init?.method) {
+        if (phase === 'during') f.edit('Private');
+        return response({ code: 'conflict' }, 409);
+      }
+      if (phase === 'while checking') f.edit('Private');
+      return response({ key: 'contact', ownerUserId: f.owner, lastSaveId: null, updatedAt: languageUpdatedAt, de: {}, en: {} });
+    });
+    expect(await f.save()).toBe(false);
+    const sent = JSON.parse(String(f.calls[0]!.init?.body));
+    expect(f.calls.map(call => call.init?.method ?? 'GET')).toEqual(['PUT', 'GET']);
+    expect(f.guard.isDirty()).toBe(true);
+    expect(JSON.parse([...f.local.map.values()][0]!)).toMatchObject({
+      payload: { de: { title: 'Private' } }, recovery: { attempts: [{ saveId: sent.saveId }] },
+    });
+    expect(f.adoptions).toEqual([]);
+  });
+
+  it.each(['replaced', 'owner pause', 'older read', 'missing page', 'extended year'])('requires exact pristine evidence and proven supersession: %s', async phase => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    const current = { key: 'contact', ownerUserId: f.owner, lastSaveId: null, updatedAt: languageUpdatedAt, de: {}, en: {} };
+    let reads = 0;
+    f.handle(async (url, init) => {
+      if (url === '/auth/me') return response({ userId: f.owner });
+      if (init?.method) return response({ code: 'conflict' }, 409);
+      if (++reads === 1) {
+        if (phase === 'owner pause') return response({}, 401);
+        if (phase === 'older read') return response({ ...current, updatedAt: '2026-09-01T00:00:00.000Z' });
+        if (phase === 'missing page') return response({ ...current, updatedAt: null });
+        if (phase === 'extended year') return response({ ...current, updatedAt: '+010000-10-01T00:05:00.000Z' });
+        return response({}, 503);
+      }
+      return response(current);
+    });
+    expect(await f.save()).toBe(false);
+    const [key, raw] = [...f.local.map][0]!;
+    expect(f.recovery.exportState().attempts).toMatchObject([{ saveId: JSON.parse(raw).recovery.attempts[0].saveId }]);
+    expect(f.recovery.pageDecisionReady()).toBe(false);
+    if (phase === 'replaced') f.local.map.set(key, raw + ' ');
+    if (phase === 'owner pause') {
+      f.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
+      await nextTurn();
+    } else await f.recovery.probe();
+    expect(reads).toBe(2);
+    expect([...f.local.map]).toEqual(phase === 'replaced' ? [[key, raw + ' ']] : []);
+    expect(f.adoptions).toEqual([]);
+    expect(f.calls.filter(c => c.init?.method === 'PUT')).toHaveLength(1);
+  });
+
+  it.each(['replaced', 'quota', 'read error', 'delete error', 'protected'])('does not discard protected evidence on pristine refusal (%s)', async failure => {
+    const f = fixture({ kind: 'pages', resource: 'contact' });
+    if (failure === 'protected' || failure === 'quota') f.guard.stashNow();
+    const protectedCopy = [...f.local.map];
+    if (failure === 'quota') f.local.setItem = () => { throw new Error('quota'); };
+    let retained = protectedCopy;
+    f.handle(async () => {
+      if (failure === 'replaced') {
+        const [key, raw] = [...f.local.map][0]!;
+        f.local.map.set(key, raw + ' ');
+        retained = [...f.local.map];
+        f.recovery.observeOwner(null);
+      }
+      if (failure === 'read error' || failure === 'delete error') {
+        retained = [...f.local.map];
+        if (failure === 'read error') f.local.getItem = () => { throw new Error('unavailable'); };
+        else f.local.removeItem = () => { throw new Error('unavailable'); };
+      }
+      return response({ code: 'page_scope_changed' }, 409);
+    });
+    expect(await f.save()).toBe(false);
+    expect(retained).toHaveLength(1);
+    expect([...f.local.map]).toEqual(retained);
+    expect(f.adoptions).toEqual([]);
+    expect(f.guard.isDirty()).toBe(false);
+  });
+  it.each(['before', 'during', 'adopted'])('keeps real edits from %s a refused page save', async phase => {
+    const original = fixture({ kind: 'pages', resource: 'contact' });
+    const f = fixture({ kind: 'pages', resource: 'contact', owner: original.owner, storage: original.local });
+    if (phase === 'adopted') {
+      original.edit('Local'); original.guard.stashNow();
+      expect(f.guard.adopt(f.guard.tryRestore())).toBe(true);
+    }
+    const before = [...f.local.map];
+    if (phase === 'before') f.edit('Private');
+    f.handle(async () => {
+      if (phase === 'during') f.edit('Private');
+      return response({ error: 'Rejected' }, 400);
+    });
+    expect(await f.save()).toBe(false);
+    expect(f.guard.isDirty()).toBe(true);
+    for (const [key, raw] of before) expect(f.local.map.get(key)).toBe(raw);
+    expect(JSON.parse([...f.local.map.values()].at(-1)!)).toMatchObject({
+      payload: { de: { title: phase === 'adopted' ? 'Local' : 'Private' } }, recovery: { attempts: [] },
+    });
+    expect(f.adoptions).toEqual([]);
+  });
+  it.each([401, 403])('keeps a story’s original create identity across an auth refusal (%i)', async status => {
+    const f = fixture();
+    f.edit('Private story');
+    f.handle(async () => response({ code: 'owner_changed' }, status));
+    expect(await f.save()).toBe(false);
+    const sent = JSON.parse(String(f.calls[0]!.init?.body));
+    expect(f.guard.tryRestore()).toMatchObject({
+      ownerUserId: f.owner, payload: { de: { title: 'Private story' } },
+      recovery: { createKey: sent.translationKey, attempts: [{ saveId: sent.saveId, resource: sent.translationKey }] },
+    });
+    expect(f.adoptions).toEqual([]);
+  });
+  describe.each([401, 403, 409])('page refusal %i after an uncertain write', status => {
+    it.each(['same', 'new edit', 'new scope'])('keeps only the earlier attempt in memory and on disk (%s)', async mode => {
+      const f = fixture({ kind: 'pages', resource: 'about' });
+      let sends = 0;
+      f.handle(async (url, init) => {
+        if (url === '/auth/me') return response({ userId: f.owner });
+        if (!init?.method) return response({ key: 'about', de: {}, en: {}, ownerUserId: f.owner, lastSaveId: null, updatedAt: '2026-10-01T00:00:00.000Z' });
+        if (++sends === 1) throw new Error('lost');
+        return response({ code: status === 403 ? 'owner_changed' : 'page_scope_changed' }, status);
+      });
+      expect(await f.save()).toBe(false);
+      const pending = f.recovery.exportState().attempts;
+      expect(pending).toHaveLength(1);
+      if (mode === 'new edit') f.edit('Different');
+      expect(await f.save(mode === 'new scope' ? '2026-10-02T00:00:00.000Z' : languageUpdatedAt)).toBe(false);
+      const last = JSON.parse(String(f.calls.at(-1)!.init?.body));
+      expect(last.saveId === pending[0]!.saveId).toBe(mode === 'same');
+      expect(f.guard.isDirty()).toBe(mode === 'new edit');
+      expect(f.recovery.exportState().attempts).toEqual(pending);
+      const reopened = fixture({ kind: 'pages', resource: 'about', owner: f.owner, storage: f.local });
+      const draft = reopened.guard.tryRestore()!;
+      expect(draft).toMatchObject({
+        ownerUserId: f.owner, payload: { de: { title: mode === 'new edit' ? 'Different' : 'Local' } },
+        recovery: { expectedOwnerId: f.owner, attempts: pending },
+      });
+      expect(reopened.recovery.restore(draft.recovery)).toBe(true);
+      expect(reopened.recovery.pageDecisionReady()).toBe(false);
+      if (status !== 409) {
+        expect(f.recovery.unresolved()).toBe(true);
+        f.dom.document.querySelectorAll('button').find(button => button.textContent === 'writeResume')!.click();
+        await nextTurn();
+        expect(f.recovery.unresolved()).toBe(false);
+      }
+      expect(f.recovery.pageDecisionReady()).toBe(false);
+      expect(f.adoptions).toEqual([]);
+      expect(sends).toBe(2);
+    });
+  });
+  it('preserves dirty pages, clean pages with pending attempts and pristine stories on owner loss', async () => {
+    const dirty = fixture({ kind: 'pages', resource: 'about' });
+    dirty.edit('Unsaved heading');
+    dirty.recovery.observeOwner(null);
+    expect(dirty.guard.tryRestore()).toMatchObject({ payload: { de: { title: 'Unsaved heading' } } });
+    const pending = fixture({ kind: 'pages', resource: 'about' });
+    pending.handle(async () => {
+      pending.local.map.clear(); // Only the pause can back up this in-flight attempt now.
+      pending.recovery.observeOwner(null);
+      return response({}, 503);
+    });
+    expect(await pending.save()).toBe(false);
+    expect(pending.guard.isDirty()).toBe(false);
+    expect(pending.guard.tryRestore()).toMatchObject({ recovery: { attempts: [{ resource: 'about' }] } });
+    const story = fixture();
+    story.recovery.observeOwner(null);
+    expect(story.guard.tryRestore()).toMatchObject({ payload: { de: { title: 'Local' } } });
+  });
   it('keeps legacy bytes private and preserves them across logout or session expiry', () => {
     const local = storage(); local.setItem('swl:draft:new', '{"private":"legacy"}');
     const f = fixture({ storage: local }); f.edit('A'); f.guard.stashNow();

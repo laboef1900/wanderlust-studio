@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DbPool, DbClient } from './db.js';
-import { imagesMapError, normalizeGalleryFences, type ImageMeta } from './body-content.js';
+import { canonicalImagesMap, imagesMapError, normalizeGalleryFences, type ImageMeta } from './body-content.js';
 import { REVISION_CAP, isSafeSlug, type SaveReceipt, type SaveRead } from './posts.js';
 import { memoryLanguageStore, readLanguage, LanguageError, type LanguageStore, type LanguageState, type LanguageConfig, type LanguageLocale, type LanguageBlocker } from './language.js';
 import { isPageKind, PAGE_KINDS } from '../../site/src/lib/page-kinds.js';
@@ -21,7 +21,7 @@ export interface SavedPagePair extends StoredPagePair { galleryWarnings: Gallery
 export type PageRevisionSnapshot = Pick<PagePair, 'de' | 'en'>;
 export interface PageRevisionSummary { id: string; savedAt: Date; title: string }
 export interface PageRevision extends PageRevisionSummary { snapshot: PageRevisionSnapshot }
-export type PageErrorCode = 'conflict' | 'invalid_page' | 'images_not_ready' | 'foreign_images' | 'unknown_page_kind' | 'reserved_slug' | 'page_slug_locked' | 'page_fixed' | 'not_found';
+export type PageErrorCode = 'conflict' | 'page_scope_changed' | 'invalid_page' | 'images_not_ready' | 'foreign_images' | 'unknown_page_kind' | 'reserved_slug' | 'page_slug_locked' | 'page_fixed' | 'not_found';
 export class PageError extends Error {
   constructor(message: string, public readonly code: PageErrorCode = 'invalid_page',
     public readonly owner?: { type: string; name: string }, public readonly locale?: Locale, public readonly foreignImages?: string[]) { super(message); }
@@ -51,14 +51,17 @@ export function validatePagePair(pair: PagePair): void {
 export type PageUpdate = Pick<PagePair, 'key'> & Partial<Pick<PagePair, 'de' | 'en'>>;
 export interface PageSaveOptions {
   prepareLocale?: LanguageLocale;
+  /** When supplied, a receipt must cover exactly the reviewed writable locales. */
+  languageUpdatedAt?: Date;
   receipt?: SaveReceipt;
   /** An explicit null base cannot overwrite a concurrently created page. */
   expectAbsent?: boolean;
   validate?: (pair: StoredPagePair, language: LanguageConfig, client?: DbClient) => Promise<void>;
 }
-export interface PageRemoval {
+interface PageRemovalVersions { updatedAt: Date; navigationUpdatedAt: Date; languageUpdatedAt: Date }
+export interface PageRemoval extends PageRemovalVersions {
   key: string; titles: Record<Locale, string>; paths: string[]; revisions: number;
-  navigation: PageNavReference[]; bodyReferences: number; updatedAt: Date | null; published: boolean;
+  navigation: PageNavReference[]; bodyReferences: number; published: boolean;
 }
 export interface PageStore {
   configureImageOrigin(origin: string): void;
@@ -69,7 +72,7 @@ export interface PageStore {
   publish(key: string, baseUpdatedAt?: Date, options?: PageSaveOptions): Promise<StoredPagePair>;
   unpublish(key: string, baseUpdatedAt?: Date): Promise<StoredPagePair>;
   removalInfo(key: string): Promise<PageRemoval>;
-  remove(key: string, baseUpdatedAt?: Date): Promise<PageRemoval>;
+  remove(key: string, reviewed: PageRemovalVersions): Promise<PageRemoval>;
   keys(): Promise<string[]>;
   listRevisions(key: string): Promise<PageRevisionSummary[]>;
   getRevision(key: string, id: string): Promise<PageRevision | null>;
@@ -84,13 +87,26 @@ function assignedPagePaths(pair: StoredPagePair, mode: LanguageConfig): string[]
 export function pagePaths(pair: StoredPagePair, mode: LanguageConfig): string[] {
   return pair.status === 'published' ? assignedPagePaths(pair, mode) : [];
 }
+function writableLocale(locale: Locale, mode: LanguageConfig, preparing?: Locale): boolean {
+  return preparing ? locale === preparing : mode.locales.includes(locale);
+}
+function assertPageSaveScope(update: PageUpdate, mode: LanguageState, { languageUpdatedAt, prepareLocale }: PageSaveOptions): void {
+  if (languageUpdatedAt === undefined) return; // Legacy saves allow partial updates and ignore inactive rows.
+  if (languageUpdatedAt.getTime() !== mode.updatedAt.getTime()
+    || (prepareLocale && mode.locales.includes(prepareLocale))
+    || LOCALES.some((locale) => (update[locale] !== undefined) !== writableLocale(locale, mode, prepareLocale))) {
+    throw new PageError('Page languages changed. Reload before saving.', 'page_scope_changed');
+  }
+}
 async function mergePageUpdate(update: PageUpdate, existing: StoredPagePair, mode: LanguageConfig, options: PageSaveOptions): Promise<{ pair: StoredPagePair; galleryWarnings: GalleryWarning[] }> {
   const preparing = options.prepareLocale;
   if (preparing && (mode.locales.includes(preparing) || update[mode.primary] !== undefined)) throw new PageError('Preparation edits only the inactive language.');
   const pair = structuredClone(existing);
+  const written = new Set<Locale>();
   for (const locale of LOCALES) {
-    if (update[locale] !== undefined && (locale === preparing || (!preparing && mode.locales.includes(locale)))) {
+    if (update[locale] !== undefined && writableLocale(locale, mode, preparing)) {
       pair[locale] = { ...update[locale]!, slug: update[locale]!.slug ?? existing[locale].slug ?? '', publishedAt: existing[locale].publishedAt ?? null };
+      written.add(locale);
     }
   }
   validatePagePair(pair);
@@ -100,9 +116,14 @@ async function mergePageUpdate(update: PageUpdate, existing: StoredPagePair, mod
   for (const locale of LOCALES) {
     const row = pair[locale];
     if (existing[locale].publishedAt && row.slug !== existing[locale].slug) throw new PageError(`${locale}: a previously published page URL cannot change.`, 'page_slug_locked');
-    const normalized = await normalizeGalleryFences(row.bodyMarkdown, row.images);
+    // Diagnostics run for every row, but only a row this update writes is rebuilt: after
+    // validation, without nullish alt/caption keys (#726; an absent or `null` map becomes `{}`),
+    // then gallery-normalized. A carried row (disabled, or enabled but not submitted) keeps its
+    // stored body and images exactly; only its own author's save converges it.
+    const write = written.has(locale);
+    const normalized = await normalizeGalleryFences(row.bodyMarkdown, write ? canonicalImagesMap(row.images) : row.images);
     galleryWarnings.push(...normalized.galleryWarnings.map((warning) => ({ ...warning, locale })));
-    pair[locale] = { ...row, bodyMarkdown: normalized.bodyMarkdown, images: normalized.images };
+    if (write) pair[locale] = { ...row, bodyMarkdown: normalized.bodyMarkdown, images: normalized.images };
   }
   return { pair, galleryWarnings };
 }
@@ -127,21 +148,32 @@ function stamp(pair: StoredPagePair, mode: LanguageConfig): void {
   if (pair.status === 'published') for (const locale of mode.locales) pair[locale].publishedAt ??= new Date();
   pair.updatedAt = new Date(Math.max(Date.now(), (pair.updatedAt?.getTime() ?? 0) + 1));
 }
-function removal(pair: StoredPagePair, mode: LanguageConfig, config: Navigation, revisions: number, bodies: readonly string[]): PageRemoval {
+type ExistingPage = StoredPagePair & { updatedAt: Date };
+interface NavigationSnapshot { config: Navigation; updatedAt: Date }
+function assertRemovalCurrent(pair: ExistingPage, mode: LanguageState, nav: NavigationSnapshot, reviewed: PageRemovalVersions): void {
+  if (reviewed.updatedAt.getTime() !== pair.updatedAt.getTime()
+    || reviewed.navigationUpdatedAt.getTime() !== nav.updatedAt.getTime()
+    || reviewed.languageUpdatedAt.getTime() !== mode.updatedAt.getTime()) {
+    throw new PageError('Page, navigation or language changed. Review deletion again.', 'conflict');
+  }
+}
+function removal(pair: ExistingPage, mode: LanguageState, nav: NavigationSnapshot, revisions: number, bodies: readonly string[]): PageRemoval {
   const paths = pagePaths(pair, mode);
   // Unpublishing retains slug claims and inbound body links, but removes live paths.
   const referencedPaths = pair.status === 'published' ? paths : assignedPagePaths(pair, mode);
   return { key: pair.key, titles: { de: pair.de.title, en: pair.en.title }, paths, revisions,
-    navigation: pageNavReferences(config, pair.key), bodyReferences: bodies.filter((body) => referencedPaths.some((path) => body.includes(path))).length,
-    updatedAt: pair.updatedAt, published: pair.status === 'published' };
+    navigation: pageNavReferences(nav.config, pair.key), bodyReferences: bodies.filter((body) => referencedPaths.some((path) => body.includes(path))).length,
+    updatedAt: pair.updatedAt, navigationUpdatedAt: nav.updatedAt, languageUpdatedAt: mode.updatedAt, published: pair.status === 'published' };
 }
 function fixed(key: string): void { if (key === 'about') throw new PageError('About cannot be deleted or unpublished.', 'page_fixed'); }
-function requireExisting(pair: StoredPagePair): void { if (!pair.updatedAt) throw new PageError('Page not found.', 'not_found'); }
+function requireExisting(pair: StoredPagePair | undefined): asserts pair is ExistingPage {
+  if (!pair?.updatedAt) throw new PageError('Page not found.', 'not_found');
+}
 function blocker(key: string, error: unknown, mode: LanguageConfig): LanguageBlocker[] {
   if (!(error instanceof PageError)) throw error;
   return [{ key, locale: error.locale ?? mode.primary, field: error.code === 'foreign_images' || error.code === 'images_not_ready' ? 'images' : 'content', reason: error.message }];
 }
-export interface MemoryPageOptions { imageOrigin?: string; navigation?: { config: Navigation; updatedAt: Date }; storyBodies?: () => Promise<string[]> }
+export interface MemoryPageOptions { imageOrigin?: string; navigation?: NavigationSnapshot; storyBodies?: () => Promise<string[]> }
 export function memoryPageStore(language: LanguageStore = memoryLanguageStore(), options: MemoryPageOptions = {}): PageStore {
   const pairs = new Map<string, StoredPagePair>();
   const receipts = new Map<string, SaveReceipt>();
@@ -163,6 +195,7 @@ export function memoryPageStore(language: LanguageStore = memoryLanguageStore(),
     // write cannot interleave with another save (#344).
     const receipt = action === 'save' && opts.receipt ? { ...opts.receipt } : undefined;
     return language.runExclusive(async (mode) => {
+      if (update) assertPageSaveScope(update, mode, opts);
       const existing = await store.get(key);
       if (base && !existing.updatedAt) throw new PageError('Page not found.', 'not_found');
       if (action !== 'save') requireExisting(existing);
@@ -184,6 +217,12 @@ export function memoryPageStore(language: LanguageStore = memoryLanguageStore(),
       return { ...structuredClone(pair), galleryWarnings };
     });
   }
+  async function info(pair: ExistingPage, mode: LanguageState): Promise<PageRemoval> {
+    const bodies = [...pairs.values()].filter((p) => p.key !== pair.key).flatMap((p) => [p.de.bodyMarkdown, p.en.bodyMarkdown]);
+    const stories = await options.storyBodies?.() ?? memoryStoryBodies(language);
+    // The returned dates and link labels must not grant write access to the stores.
+    return structuredClone(removal(pair, mode, nav, revisions.get(pair.key)?.length ?? 0, bodies.concat(stories)));
+  }
   const store: PageStore = {
     configureImageOrigin(value) { origin = new URL(value).origin; },
     async get(key) { return structuredClone(pairs.get(key) ?? emptyPair(key)); },
@@ -198,14 +237,21 @@ export function memoryPageStore(language: LanguageStore = memoryLanguageStore(),
     unpublish: (key, base) => mutate(key, base, 'unpublish'),
     async keys() { return [...pairs.keys()].sort(); },
     async removalInfo(key) {
-      const pair = await store.get(key); requireExisting(pair);
-      return removal(pair, await language.get(), nav.config, revisions.get(key)?.length ?? 0,
-        [...pairs.values()].filter((p) => p.key !== key).flatMap((p) => [p.de.bodyMarkdown, p.en.bodyMarkdown]).concat(await options.storyBodies?.() ?? memoryStoryBodies(language)));
+      return language.runExclusive(async (mode) => {
+        const pair = pairs.get(key); requireExisting(pair);
+        return info(pair, mode);
+      });
     },
-    async remove(key, base) {
-      return language.runExclusive(async () => {
-        fixed(key); const info = await store.removalInfo(key); assertPageNotStale(info.updatedAt, base);
-        pairs.delete(key); receipts.delete(key); revisions.delete(key); nav.config = withoutPageNavigation(nav.config, key); nav.updatedAt = new Date(Math.max(Date.now(), nav.updatedAt.getTime() + 1)); return info;
+    async remove(key, reviewed) {
+      return language.runExclusive(async (mode) => {
+        fixed(key);
+        const pair = pairs.get(key); requireExisting(pair);
+        assertRemovalCurrent(pair, mode, nav, reviewed);
+        const result = await info(pair, mode);
+        nav.config = withoutPageNavigation(nav.config, key);
+        nav.updatedAt = new Date(Math.max(Date.now(), nav.updatedAt.getTime() + 1));
+        pairs.delete(key); receipts.delete(key); revisions.delete(key);
+        return result;
       });
     },
     async listRevisions(key) {
@@ -264,6 +310,7 @@ export function pgPageStore(pool: DbPool, options: { imageOrigin?: string } = {}
   async function mutate(key: string, base: Date | undefined, action: 'save' | 'publish' | 'unpublish', update?: PageUpdate, opts: PageSaveOptions = {}): Promise<SavedPagePair> {
     const receipt = action === 'save' && opts.receipt ? { ...opts.receipt } : undefined;
     return transaction(async (client, mode) => {
+      if (update) assertPageSaveScope(update, mode, opts);
       // @ai-warning (#344) `transaction` already holds the language row FOR UPDATE, so
       // every page mutation is serialized before this read. Row locks alone cannot
       // serialize two creations of a never-saved key (no row to lock); keep the
@@ -298,12 +345,17 @@ export function pgPageStore(pool: DbPool, options: { imageOrigin?: string } = {}
       return { ...pair, galleryWarnings };
     });
   }
-  async function info(client: DbPool | DbClient, key: string, mode: LanguageConfig): Promise<PageRemoval> {
-    const pair = await readPage(client, key); requireExisting(pair);
-    const nav = await client.query<{ config: Navigation }>('SELECT config FROM site_nav WHERE id=1');
+  async function readNavigation(client: DbClient, lock = false): Promise<NavigationSnapshot> {
+    const { rows } = await client.query<{ config: unknown; updated_at: Date }>(
+      `SELECT config, updated_at FROM site_nav WHERE id=1${lock ? ' FOR UPDATE' : ''}`);
+    if (!rows[0]) throw new Error('Navigation singleton is missing');
+    return { config: validateNavigation(rows[0].config), updatedAt: rows[0].updated_at };
+  }
+  async function info(client: DbClient, pair: ExistingPage, mode: LanguageState, nav: NavigationSnapshot): Promise<PageRemoval> {
+    const { key } = pair;
     const revs = await client.query<{ count: string }>('SELECT count(*) FROM page_revisions WHERE key=$1', [key]);
     const bodies = await client.query<{ body: string }>(`SELECT body_markdown AS body FROM posts UNION ALL SELECT published_snapshot->>'body_markdown' FROM posts WHERE published_snapshot IS NOT NULL UNION ALL SELECT body_markdown FROM pages WHERE key<>$1`, [key]);
-    return removal(pair, mode, validateNavigation(nav.rows[0]?.config), Number(revs.rows[0]!.count), bodies.rows.map((r) => r.body ?? ''));
+    return removal(pair, mode, nav, Number(revs.rows[0]!.count), bodies.rows.map((r) => r.body ?? ''));
   }
   const store: PageStore = {
     configureImageOrigin(value) { origin = new URL(value).origin; },
@@ -331,15 +383,26 @@ export function pgPageStore(pool: DbPool, options: { imageOrigin?: string } = {}
     publish: (key, base, opts) => mutate(key, base, 'publish', undefined, opts),
     unpublish: (key, base) => mutate(key, base, 'unpublish'),
     async keys() { return (await pool.query<{ key: string }>('SELECT DISTINCT key FROM pages ORDER BY key')).rows.map((r) => r.key); },
-    async removalInfo(key) { return transaction((client, mode) => info(client, key, mode)); },
-    async remove(key, base) {
+    async removalInfo(key) {
       return transaction(async (client, mode) => {
-        fixed(key); await readPage(client, key, true); await lockContentNamespaces(client);
-        const result = await info(client, key, mode); assertPageNotStale(result.updatedAt, base);
-        const nav = await client.query<{ config: Navigation }>('SELECT config FROM site_nav WHERE id=1 FOR UPDATE');
+        const pair = await readPage(client, key); requireExisting(pair);
+        return info(client, pair, mode, await readNavigation(client));
+      });
+    },
+    async remove(key, reviewed) {
+      return transaction(async (client, mode) => {
+        fixed(key);
+        const pair = await readPage(client, key, true); requireExisting(pair);
+        await lockContentNamespaces(client);
+        // A writer may commit while we wait. Check, report and prune only the row we locked.
+        const nav = await readNavigation(client, true);
+        assertRemovalCurrent(pair, mode, nav, reviewed);
+        const result = await info(client, pair, mode, nav);
         await client.query('DELETE FROM pages WHERE key=$1', [key]);
         await client.query('DELETE FROM page_revisions WHERE key=$1', [key]);
-        await client.query("UPDATE site_nav SET config=$1,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=1", [JSON.stringify(withoutPageNavigation(validateNavigation(nav.rows[0]?.config), key))]);
+        const updated = await client.query("UPDATE site_nav SET config=$1,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=1",
+          [JSON.stringify(withoutPageNavigation(nav.config, key))]);
+        if (updated.rowCount !== 1) throw new Error('Navigation cleanup failed');
         return result;
       });
     },

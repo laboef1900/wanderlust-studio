@@ -65,7 +65,7 @@ async function loadPages() {
         const restoreFocus = AdminFocus.hold(remove);
         remove.disabled = true; errorEl.hidden = true;
         try {
-          const result = await PagesUI.remove(page.key);
+          const result = await PagesUI.remove(page.key, () => remove.isConnected);
           if (result) {
             BuildReporting.renderOutcome(document.getElementById('pagesOutcome'), 'delete', result, { title: PagesUI.kind(page.key) });
             await loadPages();

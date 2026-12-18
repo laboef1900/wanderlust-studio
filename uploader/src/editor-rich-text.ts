@@ -491,7 +491,9 @@ export function createRichEditor(options: RichEditorOptions): RichEditor {
       finally { suppress = false; }
     },
     refreshImageMetadata() { imageViews.forEach((refresh) => refresh()); },
-    focus() { editor.commands.focus(); },
+    // Restore the DOM selection now. A deferred Tiptap focus command could
+    // interrupt typing in a different field on the next animation frame.
+    focus() { editor.view.focus(); },
     destroy() { editor.destroy(); },
     getSelection() {
       const document = model.render(editor.state.doc);

@@ -1,6 +1,7 @@
 ---
 import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import type { PageLayout } from '../../lib/site-inventory';
 import { useTranslations, type Locale, type UIKey } from '../../i18n/ui';
 import { countLabel } from '../../i18n/count';
 import { cardMetaLabel, coordsLabel, entryLabel } from '../../lib/format';
@@ -10,9 +11,10 @@ import { mapPath } from '../../lib/paths';
 import { localeAlternates } from '../../lib/seo';
 interface Props {
   locale: Locale;
+  layout: PageLayout;
 }
 
-const { locale } = Astro.props;
+const { locale, layout } = Astro.props;
 const t = useTranslations(locale);
 const all = await getCollection('trips');
 const trips = byLocale(all, locale);
@@ -30,6 +32,7 @@ const filter =
   title={t('map.title')}
   description={t('map.intro')}
   locale={locale}
+  layout={layout}
   alternates={localeAlternates(mapPath)}
 >
   <section class="mx-auto max-w-6xl px-5 py-10">

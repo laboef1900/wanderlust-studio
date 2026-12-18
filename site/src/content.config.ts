@@ -24,6 +24,9 @@ const trips = defineCollection({
     z.object({
       title: z.string(),
       date: z.coerce.date(),
+      // The authored day as text (#710), set by the loader; optional so entries without it
+      // (the MDX stubs, older fixtures) stay valid. `feedDate` falls back to `date`.
+      dateText: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       country: z.string(),
       countryCode: z.string().length(2),
       region: z.enum(regions),

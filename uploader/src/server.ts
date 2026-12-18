@@ -16,6 +16,7 @@ import { compressionHook } from './compress.js';
 import { diskSpace, formatBytes } from './disk.js';
 import { registerGpxRoutes } from './gpx-routes.js';
 import { renderGpxCopy } from './gpx-copy.js';
+import { prepareBodyUsage } from './media-body-usage.js';
 import { VARIANT_FILE_RE } from './media-files.js';
 import { createImportRunner, memoryImportJobStore } from './import-jobs.js';
 import { memoryJourneyStore } from './journeys.js';
@@ -29,8 +30,9 @@ import { createPublicationProjection } from './publication.js';
 import { accountLockoutLimiter, commentLimiters, fixedWindowLimiter, rateLimitPreHandler } from './rate-limit.js';
 import { legacyRedirectForRelease } from './redirects.js';
 import { createReleaseManifestReader } from './release-manifest.js';
+import { readReleaseMedia } from './release-media.js';
 import { escapeRegExp } from './request-guards.js';
-import { createPublishHelpers, type AppServer, type ServerConfig, type ServerContext } from './server-context.js';
+import { createPublishHelpers, isReadOnlyPost, type AppServer, type ServerConfig, type ServerContext } from './server-context.js';
 import { registerSettingsRoutes } from './settings-routes.js';
 import { StorageReadOnlyError } from './storage-owner.js';
 
@@ -73,7 +75,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
     if (!methods.some(isMutation)) return;
     const handler = route.handler;
     route.handler = async function (request, reply) {
-      if (!isMutation(request.method) || route.url === '/media/lookup') return handler.call(this, request, reply);
+      if (!isMutation(request.method) || isReadOnlyPost(request.method, route.url)) return handler.call(this, request, reply);
       if (!isWritable()) return readOnly(reply);
       const completion = Promise.withResolvers<void>();
       activeMutations.add(completion.promise);
@@ -100,7 +102,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
       return reply.code(503).header('cache-control', 'no-store')
         .send({ ok: false, db: false, release: cfg.builder.hasRelease(), storageWritable: false });
     }
-    if (isMutation(request.method) && request.routeOptions.url !== '/media/lookup') return readOnly(reply);
+    if (isMutation(request.method) && !isReadOnlyPost(request.method, request.routeOptions.url)) return readOnly(reply);
   });
 
   const cleanupDeletedRoutes = async (): Promise<boolean> => {
@@ -202,15 +204,30 @@ export function buildServer(cfg: ServerConfig): AppServer {
     onUnavailable: () => console.warn('Publication projection unavailable'),
   });
 
+  // Keep positive evidence from independent sources when one read fails.
+  // Only a complete observation can authorize deletion, including before the first build.
+  async function usageSource<T>(read: () => Promise<T>): Promise<T | undefined> {
+    try { return await read(); }
+    catch { console.warn('Media usage source unavailable'); return undefined; }
+  }
   const usageCorpus = async () => {
-    const [postRows, pagePairs, journeyRows] = await Promise.all([
-      cfg.posts.usageRows(),
-      cfg.pages.getAll
+    const { identityStore } = cfg;
+    const [posts, pages, journeyRows, aboutPortrait, mode, release] = await Promise.all([
+      usageSource(() => cfg.posts.usageRows()),
+      usageSource(() => cfg.pages.getAll
         ? cfg.pages.getAll()
-        : cfg.pages.keys().then((pageKeys) => Promise.all(pageKeys.map((k) => cfg.pages.get(k)))),
-      journeys.list(),
+        : cfg.pages.keys().then((keys) => Promise.all(keys.map((key) => cfg.pages.get(key))))),
+      usageSource(() => journeys.list()),
+      identityStore && usageSource(() => identityStore.readPortraits()),
+      usageSource(() => language.get()),
+      readReleaseMedia(cfg.siteDir),
     ]);
-    return { posts: postRows, pages: pagePairs, journeys: journeyRows };
+    const bodyKeys = mode && await usageSource(() => prepareBodyUsage(posts ?? [], pages ?? [], imageBase, mode));
+    return {
+      posts: posts ?? [], pages: pages ?? [], journeys: journeyRows ?? [],
+      options: { imageBase, aboutPortrait, bodyKeys, releaseKeys: release.release === 'known' ? release.keys : undefined },
+      usageUnavailable: !posts || !pages || !journeyRows || !aboutPortrait || !bodyKeys || release.release === 'unknown',
+    };
   };
 
   const publishHelpers = createPublishHelpers(cfg, imageBase);

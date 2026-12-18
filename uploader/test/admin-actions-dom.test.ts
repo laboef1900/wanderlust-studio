@@ -4,12 +4,14 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import vm from 'node:vm';
 import { createSettingsStore, defaultSettings } from '../src/settings.js';
 import { DEFAULT_TRANSLATION_PROMPT } from '../src/translation-prompt.js';
 import { DEFAULT_DRAFTING_PROMPT } from '../src/drafting-prompt.js';
 import { DEFAULT_REVIEW_UPDATE_PROMPT } from '../src/editorial-review.js';
 import { buildServer } from '../src/server.js';
+import { MAX_BULK_KEYS } from '../src/server-context.js';
 import { memoryUserStore } from '../src/users.js';
 import { memorySessionStore } from '../src/sessions.js';
 import { memorySecretsStore } from '../src/secrets.js';
@@ -810,15 +812,15 @@ describe('posts action build reporting', () => {
     });
     const fn = vm.runInContext(action === 'delete' ? 'deletePost' : 'unpublishPost', ctx) as (post: unknown, button: Element) => Promise<void>;
     await fn(post, element());
-    expect(el('out').textContent).toContain(action === 'delete' ? 'Deleted “Bukarest”.' : 'Unpublished “Bukarest”.');
-    expect(el('out').textContent).toContain('The live site was not updated because the rebuild failed');
+    expect(el('out').textContent).toContain(action === 'delete' ? 'Deleted “Bukarest” from the CMS.' : 'Unpublished “Bukarest” in the CMS.');
+    expect(el('out').textContent).toContain('The live site may not reflect the change. The rebuild failed');
     expect(el('out').textContent).toContain('Nothing is live yet.');
     expect(el('out').textContent).not.toContain('SECRET');
-    expect(el('out').textContent).not.toMatch(/\d{13}-\d+-\d+|promoted|CMS/);
+    expect(el('out').textContent).not.toMatch(/\d{13}-\d+-\d+/);
     expect(el('out').children.some((node) => node.href === '/admin/settings.html#site')).toBe(true);
   });
 
-  it.each(['delete', 'unpublish'])('%s of a live story says what the live site now does, with the build moment and no release id', async (action) => {
+  it.each(['delete', 'unpublish'])('%s reports the current site release without promising the story is absent', async (action) => {
     const release = '1793000000000-1-0001';
     const { ctx, el } = loadPosts({
       fetch: async (_url: string, init?: RequestInit) => init?.method
@@ -829,9 +831,7 @@ describe('posts action build reporting', () => {
     const fn = vm.runInContext(action === 'delete' ? 'deletePost' : 'unpublishPost', ctx) as (post: unknown, button: Element) => Promise<void>;
     await fn(post, element());
     const outcome = el('out').textContent;
-    expect(outcome).toMatch(action === 'delete'
-      ? /^Deleted “Bukarest”\. The live site no longer shows it \(built \d{1,2} \w{3} 2026, \d{2}:\d{2}\)\.$/
-      : /^Unpublished “Bukarest”\. The live site no longer shows it \(built \d{1,2} \w{3} 2026, \d{2}:\d{2}\)\.$/);
+    expect(outcome).toMatch(/^(Deleted “Bukarest” from|Unpublished “Bukarest” in) the CMS\. The site was rebuilt and released\. The live site is serving the version built \d{1,2} \w{3} 2026, \d{2}:\d{2}\.$/);
     expect(outcome).not.toContain(release);
   });
 
@@ -845,9 +845,9 @@ describe('posts action build reporting', () => {
     vm.runInContext("selected.add('tk1'); selected.add('tk2'); allPosts = [" + JSON.stringify(post) + ']', ctx);
     const runBulk = vm.runInContext('runBulk', ctx) as (action: string) => Promise<void>;
     await runBulk('publish');
-    expect(el('out').textContent).toContain('Publish: 1 done, 1 failed.');
+    expect(el('out').textContent).toContain('Publish in the CMS: 1 succeeded, 1 failed.');
     expect(el('out').textContent).toContain('The live site’s current version could not be checked.');
-    if (ok) expect(el('out').textContent).toContain('A new version of the site was built.');
+    if (ok) expect(el('out').textContent).toContain(ui.en['admin.build.built']);
     expect(el('out').textContent).not.toContain('1793000000000');
     expect(el('out').textContent).not.toContain('SECRET');
     if (!ok) expect(el('out').children.some((node) => node.textContent === ui.en['admin.build.stoppedRecovery'])).toBe(true);
@@ -860,7 +860,7 @@ describe('posts action build reporting', () => {
     const remove = vm.runInContext('deletePost', ctx) as (post: unknown, button: Element) => Promise<void>;
     await remove({ ...post, status: 'draft' }, element());
     expect(el('out').textContent).toContain('Deleted draft');
-    expect(el('out').textContent).toContain('The site was not rebuilt');
+    expect(el('out').textContent).toContain(ui.en['admin.build.noBuild']);
     expect(el('out').textContent).not.toContain('live');
   });
 });
@@ -889,10 +889,84 @@ describe('posts.html selection, recovery and disclosures', () => {
     el('fStatus').value = 'draft';
     (vm.runInContext('refreshBulkBar', ctx) as () => void)();
 
-    expect(el('bulkCount').textContent).toBe('2 selected · 1 outside current view');
+    expect(el('bulkCount').textContent).toBe('2 selected · 1 outside current view · Limit: 100');
     expect(el('selectionList').children.map((item) => item.textContent)).toEqual(['Draft story', 'Live story']);
     await el('clearSelection').click();
     expect(vm.runInContext('selected.size', ctx)).toBe(0);
+    expect(el('bulkBar').hidden).toBe(true);
+  });
+
+  it.each(['publish', 'unpublish', 'delete'])('guards %s before confirmation and sends only the corrected cross-filter selection', async (action) => {
+    const rows = Array.from({ length: MAX_BULK_KEYS + 1 }, (_, index) => ({
+      ...post, translationKey: `story-${index}`, title: `Story ${index}`,
+      ...(index === MAX_BULK_KEYS ? { status: 'draft', publication: publication('draft') } : {}),
+    }));
+    const ask = vi.fn(async (_question: { body: string; typed?: string }) => true);
+    const requests: unknown[] = [];
+    const page = loadPosts({ PostsFilter: filterStub, AdminConfirm: { ask },
+      fetch: async (url: string, init?: RequestInit) => {
+        if (url === '/posts/bulk') {
+          requests.push(JSON.parse(String(init?.body)));
+          return Response.json({ succeeded: MAX_BULK_KEYS, failed: 0 });
+        }
+        return Response.json(url === '/posts' ? rows : { record: 'missing' });
+      },
+    });
+    await nextTurn(); // Let the harness's anonymous bootstrap finish.
+    const { ctx, el } = page;
+    vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify(rows)}; render()`, ctx);
+    const filter = async (status: string) => { el('fStatus').value = status; await el('fStatus').fire('input'); };
+    const selectVisible = async () => { el('selectAll').checked = true; await el('selectAll').fire('change'); };
+    const controls = ['bulkPublish', 'bulkUnpublish', 'bulkDelete'];
+    const run = vm.runInContext('runBulk', ctx) as (action: string) => Promise<void>;
+    const assertBlocked = async (hidden: number) => {
+      expect(el('bulkCount').textContent).toBe(`101 selected · ${hidden} outside current view · Limit: 100\nDeselect stories or clear the selection.`);
+      expect(el('selectionList').children.map((li) => li.textContent)).toEqual(rows.map((row) => row.title));
+      for (const id of controls) expect(el(id).disabled).toBe(true);
+      expect(el('clearSelection').disabled).toBe(false);
+      expect(el('selectAll').disabled).toBe(false);
+      await run(action); // Bypass native disabled handling to exercise the snapshot guard.
+      expect(ask).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
+    };
+    await selectVisible();
+    await assertBlocked(0);
+    await el('clearSelection').click();
+    expect(el('bulkBar').hidden).toBe(true);
+    await filter('published');
+    await selectVisible();
+    expect(el('bulkCount').textContent).toBe('100 selected · 0 outside current view · Limit: 100');
+    for (const id of controls) expect(el(id).disabled).toBe(false);
+    await filter('draft');
+    const extra = el('postsList').querySelectorAll('input')[0]!;
+    extra.focus();
+    extra.checked = true;
+    await extra.fire('change');
+    await assertBlocked(MAX_BULK_KEYS);
+    expect(documentOf(page).activeElement).toBe(extra);
+    await filter('published');
+    await assertBlocked(1);
+    const first = el('postsList').querySelectorAll('input')[0]!;
+    expect(first.disabled).toBe(false);
+    first.checked = false;
+    await first.fire('change');
+    expect(el('bulkCount').textContent).toBe('100 selected · 1 outside current view · Limit: 100');
+    for (const id of controls) expect(el(id).disabled).toBe(false);
+    await filter('draft');
+    el('selectAll').checked = false;
+    await el('selectAll').fire('change');
+    expect(el('bulkCount').textContent).toBe('99 selected · 99 outside current view · Limit: 100');
+    for (const id of controls) expect(el(id).disabled).toBe(false);
+    await selectVisible();
+    expect(el('bulkCount').textContent).toBe('100 selected · 99 outside current view · Limit: 100');
+    await el(action === 'publish' ? 'bulkPublish' : action === 'unpublish' ? 'bulkUnpublish' : 'bulkDelete').click();
+    expect(ask).toHaveBeenCalledTimes(1);
+    const question = ask.mock.calls[0]![0];
+    expect(question.typed).toBe(action === 'delete' ? 'DELETE' : undefined);
+    expect(question.body).toContain('"Story 100"');
+    expect(question.body).not.toContain('"Story 0"');
+    expect(requests).toEqual([{ action, keys: rows.slice(1).map((row) => row.translationKey),
+      ...(action === 'publish' ? { baseLanguageUpdatedAt: '2026-10-27T00:00:00.000Z' } : {}) }]);
     expect(el('bulkBar').hidden).toBe(true);
   });
 
@@ -926,7 +1000,7 @@ describe('posts.html selection, recovery and disclosures', () => {
     expect(el('bulkBar').hidden).toBe(false);
     expect((el('bulkBar') as Element & { inert?: boolean }).inert).toBe(false);
     expect(el('postsTable').classList.contains('is-selecting')).toBe(true);
-    expect(el('bulkCount').textContent).toBe('1 selected · 0 outside current view');
+    expect(el('bulkCount').textContent).toBe('1 selected · 0 outside current view · Limit: 100');
     expect(doc.activeElement).toBe(first);
 
     let focusOptions: unknown;
@@ -2084,7 +2158,7 @@ describe('posts.html status views and language states', () => {
     expect(el('fCountry').value).toBe('Romania');
     expect(el('fSort').value).toBe('title');
     expect(vm.runInContext('[...selected]', ctx)).toEqual(['a', 'c']);
-    expect(el('bulkCount').textContent).toBe('2 selected · 1 outside current view');
+    expect(el('bulkCount').textContent).toBe('2 selected · 1 outside current view · Limit: 100');
     const lastUrl = urls.at(-1);
     if (!lastUrl) throw new Error('Status switch did not update the URL');
     expect(new URL(lastUrl).search).toBe('?status=draft&country=Romania&sort=title');
@@ -2241,16 +2315,19 @@ describe('posts.html row actions', () => {
     expect(draftDelete.attrs['aria-label']).toBe('Delete Draft story');
   });
 
-  it('says story, not trip, and what Unpublish does now when asking before it acts', async () => {
+  it.each(['en', 'de'])('explains both CMS changes without promising an immediate rebuild (%s)', async lang => {
     const questions: { title: string; body: string }[] = [];
     const { ctx } = loadPosts({ AdminConfirm: { ask: async (question: { title: string; body: string }) => { questions.push(question); return false; } } });
+    vm.runInContext(`document.documentElement.lang = ${JSON.stringify(lang)}`, ctx);
     await (vm.runInContext('unpublishPost', ctx) as (p: unknown, b: Element) => Promise<void>)(post, element());
     await (vm.runInContext('deletePost', ctx) as (p: unknown, b: Element) => Promise<void>)(post, element());
     expect(questions.map((q) => q.title)).toEqual(['Unpublish this story?', 'Delete this story?']);
-    expect(questions[0]!.body).toContain('removed from the live site now (the site rebuilds; this can take several minutes) and returns to your drafts');
-    expect(questions[0]!.body).not.toMatch(/next build|trip/i);
-    expect(questions[1]!.body).toContain('is deleted and removed from the live site now');
-    expect(questions.every((q) => !/\btrip\b|\bpost\b/i.test(q.title + q.body))).toBe(true);
+    expect(questions[0]!.body).toContain(lang === 'de' ? 'wird wieder zum Entwurf.' : 'returns to your drafts.');
+    expect(questions[1]!.body).toContain(lang === 'de' ? 'wird aus dem CMS gelöscht.' : 'will be deleted from the CMS.');
+    for (const { title, body } of questions) {
+      expect(body).toContain(lang === 'de' ? 'fordert einen Neuaufbau der Website an' : 'will request a site rebuild');
+      expect(title + body).not.toMatch(/\btrip\b|\bpost\b|next build|right away|immediately|sofort/i);
+    }
   });
 
   // What a browser does on its own: focus inside the rows is lost when the
@@ -2320,6 +2397,126 @@ describe('posts.html row actions', () => {
     await el('bulkPublish').click();
     expect(el('bulkBar').hidden).toBe(false);
     expect(doc.activeElement).toBe(el('bulkPublish'));
+  });
+
+  it.each([
+    { removed: ['b', 'c'], focused: 'c', expected: 'd' },
+    { removed: ['c', 'd'], focused: 'd', expected: 'b' },
+    { removed: ['a', 'b', 'c', 'd'], focused: 'b', expected: 'newPost' },
+  ])('hands focus from removed row $focused to $expected when a bulk response removes $removed', async ({ removed, focused, expected }) => {
+    const keys = ['a', 'b', 'c', 'd'];
+    const rows = keys.map((key) => ({ ...draft, translationKey: key, title: 'Story ' + key }));
+    const { ctx, el } = loadPosts({
+      fetch: async (url: string) => url === '/posts/bulk'
+        ? Response.json({ succeeded: removed.length, failed: 0, results: removed.map((key) => ({ key, ok: true, publication: { availability: 'missing' } })) })
+        : Response.json(url === '/posts' ? rows.filter((row) => !removed.includes(row.translationKey)) : { record: 'missing' }),
+    });
+    await settled();
+    vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify(rows)}; ${removed.map((key) => `selected.add('${key}');`).join('')}`, ctx);
+    (vm.runInContext('render', ctx) as () => void)();
+    const doc = ctx.document as { activeElement: Element | null };
+    editLinkOf(el, focused)!.focus();
+    expect(doc.activeElement).toBe(editLinkOf(el, focused));
+    await el('bulkDelete').click();
+    expect(doc.activeElement).toBe(expected === 'newPost' ? el('newPost') : editLinkOf(el, expected));
+  });
+
+  describe('a bulk response redraws the table a constant number of times', () => {
+    // Counts the real `tbody.innerHTML = ''` replacements renderRows performs.
+    const bulkRedraws = async (count: number, mixed: boolean) => {
+      const rows = Array.from({ length: count }, (_, index) => ({
+        ...draft, translationKey: 'k' + index, title: 'Story ' + index, status: 'published', publication: publication('published'),
+      }));
+      const outcome = (index: number) => !mixed || index % 3 === 0 ? 'ok' : index % 3 === 1 ? 'failed' : 'deleted';
+      const results = rows.map((row, index) => outcome(index) === 'ok'
+        ? { key: row.translationKey, ok: true, publication: publication('draft') }
+        : outcome(index) === 'failed'
+          ? { key: row.translationKey, ok: false, error: 'excerpt required' }
+          : { key: row.translationKey, ok: true, publication: { availability: 'missing' } });
+      // What the server's list answers after the batch.
+      const refreshed = rows.flatMap((row, index) => outcome(index) === 'deleted' ? []
+        : [outcome(index) === 'ok' ? { ...row, status: 'draft', publication: publication('draft') } : row]);
+      const { ctx, el } = loadPosts({
+        fetch: async (url: string) => url === '/posts/bulk'
+          ? Response.json({
+              succeeded: results.filter((r) => r.ok).length,
+              failed: results.filter((r) => !r.ok).length,
+              results,
+            })
+          : Response.json(url === '/posts' ? refreshed : { record: 'missing' }),
+      });
+      await settled();
+      vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify(rows)}; ${rows.map((row) => `selected.add('${row.translationKey}');`).join('')}`, ctx);
+      (vm.runInContext('render', ctx) as () => void)();
+      const list = el('postsList');
+      const redraw = Object.getOwnPropertyDescriptor(list, 'innerHTML')!;
+      let replacements = 0;
+      Object.defineProperty(list, 'innerHTML', {
+        get: redraw.get,
+        set: (value: string) => { replacements += 1; redraw.set!.call(list, value); },
+      });
+      const doc = ctx.document as { activeElement: Element | null };
+      el('bulkUnpublish').focus();
+      await el('bulkUnpublish').click();
+      return { ctx, el, doc, replacements, rows };
+    };
+
+    it('performs the same bounded number of replacements for 1 result and for 100 mixed results', async () => {
+      const one = await bulkRedraws(1, false);
+      const many = await bulkRedraws(100, true);
+      // action-start render, one batch render and the finally render; the count must not grow with the response
+      expect(one.replacements).toBeGreaterThan(0);
+      expect(one.replacements).toBeLessThanOrEqual(5);
+      expect(many.replacements).toBe(one.replacements);
+    });
+
+    it('ends with the right rows, statuses, selection and focus after 100 mixed results', async () => {
+      const { ctx, el, doc } = await bulkRedraws(100, true);
+      const keys = (el('postsList').querySelectorAll('.post-title-link')).map((link) => link.dataset.postKey);
+      const failed = Array.from({ length: 100 }, (_, index) => index).filter((index) => index % 3 === 1).map((index) => 'k' + index);
+      const drafted = Array.from({ length: 100 }, (_, index) => index).filter((index) => index % 3 === 0).map((index) => 'k' + index);
+      expect(keys).toHaveLength(67);
+      expect(keys.some((key) => Number(key!.slice(1)) % 3 === 2)).toBe(false);
+      expect(vm.runInContext('[...selected]', ctx)).toEqual(failed);
+      const statuses = vm.runInContext('Object.fromEntries(allPosts.map((p) => [p.translationKey, p.status]))', ctx) as Record<string, string>;
+      expect(drafted.every((key) => statuses[key] === 'draft')).toBe(true);
+      expect(failed.every((key) => statuses[key] === 'published')).toBe(true);
+      expect(el('bulkBar').hidden).toBe(false);
+      expect(doc.activeElement).toBe(el('bulkUnpublish'));
+    });
+
+    it.each([undefined, []])('applies nothing for a bulk response whose results are %j', async (results) => {
+      const { ctx, el } = loadPosts();
+      await settled();
+      vm.runInContext(`me = { isAdmin: true }; allPosts = ${JSON.stringify([draft])};`, ctx);
+      (vm.runInContext('render', ctx) as () => void)();
+      let invalidations = 0;
+      let replacements = 0;
+      const list = el('postsList');
+      const redraw = Object.getOwnPropertyDescriptor(list, 'innerHTML')!;
+      Object.defineProperty(list, 'innerHTML', {
+        get: redraw.get,
+        set: (value: string) => { replacements += 1; redraw.set!.call(list, value); },
+      });
+      vm.runInContext('publicationRefresh', ctx).invalidate = () => { invalidations += 1; };
+      (vm.runInContext('acceptMutations', ctx) as (results?: unknown[]) => void)(results);
+      expect({ invalidations, replacements }).toEqual({ invalidations: 0, replacements: 0 });
+    });
+
+    it('lets a removal stand and the later result win for a repeated key', () => {
+      const { ctx } = loadPosts();
+      const rows = ['a', 'b'].map((key) => ({ ...draft, translationKey: key, status: 'published', publication: publication('published') }));
+      vm.runInContext(`allPosts = ${JSON.stringify(rows)}; selected.add('a'); selected.add('b');`, ctx);
+      (vm.runInContext('acceptMutations', ctx) as (results: unknown[]) => void)([
+        { key: 'a', publication: publication('draft') },
+        { key: 'a', publication: { availability: 'missing' } },
+        { key: 'a', publication: publication('published') },
+        { key: 'b', publication: publication('draft') },
+        { key: 'b', publication: publication('published') },
+      ]);
+      expect(vm.runInContext('allPosts.map((p) => [p.translationKey, p.status])', ctx)).toEqual([['b', 'published']]);
+      expect(vm.runInContext('[...selected]', ctx)).toEqual(['b']);
+    });
   });
 });
 
@@ -2787,7 +2984,7 @@ describe('Settings rebuild report and independent status', () => {
     await el('rebuild').click();
     await (vm.runInContext('publicationRefresh.refresh()', ctx) as Promise<void>);
     expect(requests).toEqual(['/rebuild', '/publication/summary', '/rebuild/status']);
-    expect(el('out').textContent).toContain(ok ? 'A new version of the site was built' : 'The rebuild failed, so the live site was not updated');
+    expect(el('out').textContent).toContain(ok ? ui.en['admin.build.built'] : 'This rebuild failed:');
     expect(el('out').textContent).toContain('Nothing is live yet');
     expect(el('out').textContent).not.toContain('SECRET');
     expect(el('buildStatus').textContent).toContain('record could not be read');
@@ -5377,7 +5574,7 @@ it.each([true, false])('Desk rebuild remains an explicit admin action and refres
   if (admin) {
     await (vm.runInContext('publicationRefresh.refresh()', page.ctx) as Promise<void>);
     expect(requests.filter(({ method }) => method !== 'GET')).toEqual([{ url: '/rebuild', method: 'POST' }]);
-    expect(page.el('deskRebuildOutcome').textContent).toContain('The rebuild failed, so the live site was not updated');
+    expect(page.el('deskRebuildOutcome').textContent).toContain('This rebuild failed:');
     expect(page.el('deskRebuildOutcome').textContent).toContain('Nothing is live yet.');
     expect(page.el('deskPublicationSummary').textContent).toContain('No live release');
     expect(page.el('deskRebuild').disabled).toBe(false);

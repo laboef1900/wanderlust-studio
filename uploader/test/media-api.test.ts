@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as MediaConditional from '../public/media-conditional.js';
+import { READ_ONLY_POST_ROUTES, isReadOnlyPost } from '../src/server-context.js';
 
 // media-api.js is a plain browser IIFE (window.MediaApi) holding the library
 // client's pure parts — selection math, formatting, query building and the
@@ -14,9 +15,11 @@ const src = readFileSync('public/media-api.js', 'utf8');
 interface QueueSnapshot {
   items: { id: number; name: string; state: string; progress: number; error: string | null; result: unknown }[];
   total: number; done: number; failed: number; rejected: number; refused: number; waiting: number; active: number;
+  paused: boolean; currentOwnerId: string | null;
 }
 interface Api {
   UPLOAD_CONCURRENCY: number;
+  READ_ONLY_POST_ROUTES: readonly string[];
   formatBytes(n: unknown): string;
   sentence(text: unknown): string;
   folderNameRefusal(name: unknown, parent?: string): string;
@@ -33,8 +36,10 @@ interface Api {
   debounce(fn: (...args: unknown[]) => void, ms: number): (...args: unknown[]) => void;
   makeSequence(): { next(): number; isCurrent(ticket: number): boolean };
   makeClient(opts: Record<string, unknown>): Record<string, (...args: never[]) => Promise<unknown>>;
+  savePatch(client: unknown, key: string, patch: Record<string, unknown>, expect: Record<string, unknown>): Promise<unknown>;
   createUploadQueue(client: unknown, opts?: Record<string, unknown>): {
     initialize(ownerId: string): void;
+    pause(): void;
     observeOwner(ownerId: string | null): void;
     resume(): Promise<unknown>;
     check(id: number): Promise<void>;
@@ -117,12 +122,37 @@ describe('MediaApi pure helpers', () => {
     expect(api.rangeBetween(['a', 'b'], 'a', 'gone')).toEqual(['gone']);
   });
 
-  it('builds a folder tree with depth, sorted', () => {
-    expect(api.folderTree(['b', 'a/x', 'a'])).toEqual([
-      { path: 'a', name: 'a', depth: 0 },
-      { path: 'a/x', name: 'x', depth: 1 },
-      { path: 'b', name: 'b', depth: 0 },
+  it('keeps shuffled prefix siblings, repeated leaves and deep descendants in their own subtrees', () => {
+    const paths = [
+      'Iceland 2024/Reykjavik', 'Iceland/Reykjavik/Port', 'Iceland 2024',
+      'Iceland/Reykjavik', 'Iceland', 'Iceland/Reykjavik-East', 'Norway/Oslo/Port',
+    ];
+    const original = paths.slice();
+    expect(api.folderTree(paths)).toEqual([
+      { path: 'Iceland', name: 'Iceland', depth: 0 },
+      { path: 'Iceland/Reykjavik', name: 'Reykjavik', depth: 1 },
+      { path: 'Iceland/Reykjavik/Port', name: 'Port', depth: 2 },
+      { path: 'Iceland/Reykjavik-East', name: 'Reykjavik-East', depth: 1 },
+      { path: 'Iceland 2024', name: 'Iceland 2024', depth: 0 },
+      { path: 'Iceland 2024/Reykjavik', name: 'Reykjavik', depth: 1 },
+      { path: 'Norway/Oslo/Port', name: 'Port', depth: 2 },
     ]);
+    expect(paths).toEqual(original);
+  });
+
+  it('uses locale order for siblings and breaks collation ties before comparing descendants', () => {
+    const siblings = ['Zürich', 'Ålesund', 'Berlin'];
+    expect(api.folderTree(siblings).map(({ path }) => path)).toEqual(
+      siblings.toSorted((a, b) => a.localeCompare(b)),
+    );
+    const first = 'Cafe\u0301';
+    const second = 'Café';
+    const paths = [second, `${first}/Z`, `${second}/A`, first];
+    for (const input of [paths, paths.toReversed()]) {
+      expect(api.folderTree(input).map(({ path }) => path)).toEqual([
+        first, `${first}/Z`, second, `${second}/A`,
+      ]);
+    }
   });
 
   it('finds a folder parent', () => {
@@ -403,6 +433,40 @@ describe('MediaApi upload queue', () => {
     expect(q.snapshot().items[0]!.state).toBe('unknown');
   });
 
+  it.each([403, 401])('distinguishes a receipt refusal (%i) and retains the unknown upload across Resume', async status => {
+    const api = load();
+    const owner = randomUUID();
+    const { FakeXhr, instances } = fakeXhrClass([{ fail: true }]);
+    const receipt = Promise.withResolvers<unknown>();
+    const me = Promise.withResolvers<unknown>();
+    const probes: string[] = [];
+    const client = api.makeClient({ XMLHttpRequest: FakeXhr, fetch: (url: string) => {
+      if (url === '/auth/me') return me.promise;
+      probes.push(url);
+      return receipt.promise;
+    } });
+    const pauses: boolean[] = [];
+    const q = api.createUploadQueue(client, { onPause: (ownerChanged: boolean) => pauses.push(ownerChanged) });
+    q.initialize(owner);
+    q.add([file('coast.jpg')]);
+    instances[0]!.resolve();
+    await flush();
+    expect(q.snapshot().items[0]!.state).toBe('checking');
+    q.observeOwner(randomUUID());
+    const pending = q.resume();
+    receipt.resolve({ status, ok: false, json: async () => ({ code: status === 403 ? 'owner_changed' : 'unauthorized' }) });
+    await flush();
+    me.resolve({ status: 200, ok: true, json: async () => ({ userId: owner }) });
+    expect(await pending).toBe(false);
+    expect(pauses).toEqual([true, status === 403]);
+    expect(q.snapshot()).toMatchObject({ paused: true, items: [{ state: 'unknown', ownerUserId: owner }] });
+    await q.resume();
+    q.retryFailed();
+    expect(q.snapshot()).toMatchObject({ paused: false, items: [{ state: 'unknown', uploadId: probes[0]!.split('/').pop() }] });
+    expect(instances).toHaveLength(1);
+    expect(probes).toHaveLength(1);
+  });
+
   // @ai-warning: XMLHttpRequest is the ONE admin request path that bypasses
   // Auth's shared fetch wrapper, so it needs its own 401 handling.
   it('routes a 401 from the XHR upload path through onUnauthed', async () => {
@@ -461,6 +525,78 @@ describe('MediaApi upload queue', () => {
     expect(q.snapshot().items.filter((i) => i.state === 'refused')).toEqual([]);
   });
 
+  it.each([0, 1])('requires a fresh Resume after an intervening account change or pause (%i waiting)', async (waiting) => {
+    const owner = randomUUID(), other = randomUUID();
+    const reads = Array.from({ length: 3 }, () => Promise.withResolvers<{ userId: string }>());
+    const sent: string[] = [], activated: string[] = [];
+    let index = 0;
+    const q = load().createUploadQueue({
+      me: () => reads[index++]!.promise,
+      uploadOne: async (photo: { name: string }, fields: { expectedOwnerId: string; uploadId: string }) => {
+        sent.push(fields.expectedOwnerId);
+        return { ownerUserId: fields.expectedOwnerId, uploadId: fields.uploadId, state: 'accepted',
+          key: photo.name, src: 'https://images.test/a', width: 8, height: 6 };
+      },
+    }, { onResume: (me: { userId: string }) => activated.push(me.userId) });
+    q.initialize(owner);
+    q.pause();
+    if (waiting) q.add([file('waiting.jpg')]);
+
+    const first = q.resume();
+    q.observeOwner(other);
+    reads[0]!.resolve({ userId: owner });
+    expect(await first).toBe(false);
+    expect(q.snapshot()).toMatchObject({ paused: true, currentOwnerId: other, waiting });
+    q.observeOwner(owner);
+    const second = q.resume();
+    q.pause(); // Another request saw a 401 while /auth/me was pending.
+    reads[1]!.resolve({ userId: owner });
+    expect(await second).toBe(false);
+    expect(q.snapshot()).toMatchObject({ paused: true, waiting });
+    expect(activated).toEqual([]);
+    expect(sent).toEqual([]);
+
+    const fresh = q.resume();
+    reads[2]!.resolve({ userId: owner });
+    await fresh;
+    expect(activated).toEqual([owner]);
+    expect(sent).toEqual(waiting ? [owner] : []);
+    expect(q.snapshot().paused).toBe(false);
+  });
+
+  it('drops superseded Resume results, including a late refusal after success', async () => {
+    const owner = randomUUID();
+    const reads = Array.from({ length: 3 }, () => Promise.withResolvers<{ userId: string }>());
+    let index = 0, activated = 0;
+    const q = load().createUploadQueue({ me: () => reads[index++]!.promise }, { onResume: () => activated++ });
+    q.initialize(owner);
+    q.pause();
+    const first = q.resume(), second = q.resume(), latest = q.resume();
+    reads[0]!.resolve({ userId: owner });
+    expect(await first).toBe(false);
+    expect(q.snapshot().paused).toBe(true);
+    reads[2]!.resolve({ userId: owner });
+    await latest;
+    reads[1]!.reject(Object.assign(new Error('unauthorized'), { status: 401 }));
+    expect(await second).toBe(false);
+    expect(q.snapshot().paused).toBe(false);
+    expect(activated).toBe(1);
+  });
+
+  it('does not activate if a fresh pause intervenes at the pump handoff', async () => {
+    const owner = randomUUID();
+    let activated = false;
+    const q = load().createUploadQueue({ me: async () => ({ userId: owner }) }, {
+      onChange: (snap: QueueSnapshot) => { if (!snap.paused) q.pause(); },
+      onResume: () => { activated = true; },
+    });
+    q.initialize(owner);
+    q.pause();
+    expect(await q.resume()).toBe(false);
+    expect(q.snapshot().paused).toBe(true);
+    expect(activated).toBe(false);
+  });
+
   it('pauses a mid-batch 401 in place and resumes only explicitly as its captured owner', async () => {
     const owner = randomUUID(); let signedIn = owner; let refused = false;
     const calls: { name: string; fields: Record<string, unknown> }[] = [];
@@ -487,9 +623,48 @@ describe('MediaApi upload queue', () => {
     expect(calls[1]!.fields).toEqual(calls[2]!.fields);
     expect(calls.every(call => call.fields.expectedOwnerId === owner)).toBe(true);
   });
+
+  it('retains a batch transfer in flight across explicit same-owner resume without sending it again', async () => {
+    const owner = randomUUID(), transfer = Promise.withResolvers<void>();
+    let sends = 0, probes = 0;
+    const q = load().createUploadQueue({
+      me: async () => ({ userId: owner }),
+      uploadOne: async (_file: unknown, fields: { uploadId: string }) => {
+        sends++;
+        await transfer.promise;
+        return { state: 'accepted', ownerUserId: owner, uploadId: fields.uploadId,
+          key: 'a', src: 'https://images.test/a', width: 20, height: 30 };
+      },
+      receipt: async () => { probes++; },
+    });
+    q.initialize(owner); q.add([file('a.jpg')]);
+    q.observeOwner(null);
+    await q.resume();
+    transfer.resolve(); await flush();
+    expect(q.snapshot().done).toBe(1);
+    expect(sends).toBe(1);
+    expect(probes).toBe(0);
+  });
 });
 
 describe('MediaApi fetch client', () => {
+  it('distinguishes a blocked local save from both a server 401 and a lost write', async () => {
+    const api = load();
+    const requests: string[] = [];
+    let expired = 0;
+    const client = api.makeClient({
+      canWrite: () => false,
+      onUnauthed: () => { expired++; },
+      fetch: async (url: string) => { requests.push(url); return { status: 401 }; },
+    });
+    const save = api.savePatch(client, 'a', { title: 'Mine' }, { title: '' });
+    await expect(save).rejects.toMatchObject({ notSent: true });
+    await expect(save).rejects.not.toHaveProperty('status');
+    await expect(save).rejects.not.toHaveProperty('unknown');
+    expect(requests).toEqual([]); // Neither a PATCH nor a recovery GET.
+    expect(expired).toBe(0);
+  });
+
   it('routes a 401 through onUnauthed and surfaces a server error message', async () => {
     const api = load();
     let unauthed = 0;
@@ -508,6 +683,45 @@ describe('MediaApi fetch client', () => {
     // The status rides along so a caller can tell "no such row" from a failure
     // without parsing the server's message (gallery-library.js relies on 404).
     await expect(client.deleteFolder!('x' as never)).rejects.toMatchObject({ message: 'folder is not empty', status: 409 });
+  });
+
+  // The write-admission exemption is one method on exact route patterns: no
+  // other method, no prefix or suffix match, no inherited object member.
+  it('exempts only POST on the exact read-only routes from write admission', () => {
+    for (const url of ['/media/lookup', '/media/status']) {
+      expect(isReadOnlyPost('POST', url)).toBe(true);
+      for (const method of ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE', 'post']) expect(isReadOnlyPost(method, url)).toBe(false);
+    }
+    for (const url of ['/media/status/', '/media/status?x=1', '/media/statusx', '/MEDIA/STATUS', '/media', '/media/move', 'constructor', '__proto__', 'toString', '', undefined]) {
+      expect(isReadOnlyPost('POST', url)).toBe(false);
+    }
+  });
+
+  // #723: the status poll and the lookup are reads sent as POST. Like a GET,
+  // they are still sent while the queue is paused, so their 401 still arrives;
+  // a real write is refused locally. The server admits the same two routes
+  // while storage is read-only (server.ts), so the lists must not drift.
+  it('sends the read-only POSTs the server admits while writes are paused, and refuses a write unsent', async () => {
+    const api = load();
+    expect([...api.READ_ONLY_POST_ROUTES].sort()).toEqual(Object.keys(READ_ONLY_POST_ROUTES).sort());
+    const sent: { url: string; method?: string; body?: string }[] = [];
+    let unauthed = 0;
+    const client = api.makeClient({
+      canWrite: () => false,
+      onUnauthed: () => { unauthed++; },
+      fetch: async (url: string, init: { method?: string; body?: string }) => {
+        sent.push({ url, method: init.method, body: init.body });
+        return { status: 401, ok: false, json: async () => ({}) };
+      },
+    });
+    await expect(client.status!(['a', 'b'] as never)).rejects.toMatchObject({ status: 401 });
+    await expect(client.lookup!(['a'] as never)).rejects.toMatchObject({ status: 401 });
+    await expect(client.move!(['a'] as never, 'Elsewhere' as never)).rejects.toMatchObject({ notSent: true });
+    expect(sent).toEqual([
+      { url: '/media/status', method: 'POST', body: JSON.stringify({ keys: ['a', 'b'] }) },
+      { url: '/media/lookup', method: 'POST', body: JSON.stringify({ keys: ['a'] }) },
+    ]);
+    expect(unauthed).toBe(2);
   });
 
 });

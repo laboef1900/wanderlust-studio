@@ -14,6 +14,10 @@ window.MediaApi = (function () {
   /** The server's multipart `fileSize` cap (src/server.ts). The server stays
    *  authoritative; this only spares a phone a 25 MB transfer it would refuse. */
   var MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+  /** POSTs that only read, sent even while the queue is paused so a 401 still
+   *  arrives. The server keeps the same list (READ_ONLY_POST_ROUTES in
+   *  src/server-context.ts; pinned equal in media-api.test.ts). */
+  var READ_ONLY_POST_ROUTES = Object.freeze(['/media/lookup', '/media/status']);
 
   /**
    * Why a picked file is not sent at all, or null to send it. Only what the
@@ -99,12 +103,21 @@ window.MediaApi = (function () {
 
   /** Folder tree nodes from the flat path list the server returns. */
   function folderTree(paths) {
-    var nodes = [];
-    (paths || []).slice().sort(function (a, b) { return a.localeCompare(b); }).forEach(function (p) {
-      var segs = p.split('/');
-      nodes.push({ path: p, name: segs[segs.length - 1], depth: segs.length - 1 });
+    return (paths || []).map(function (path) {
+      return { path: path, segments: path.split('/') };
+    }).sort(function (a, b) {
+      var left = a.segments;
+      var right = b.segments;
+      for (var i = 0; i < left.length && i < right.length; i++) {
+        if (left[i] === right[i]) continue;
+        // Collating-equal names still identify separate subtrees.
+        return left[i].localeCompare(right[i]) || (left[i] < right[i] ? -1 : 1);
+      }
+      return left.length - right.length;
+    }).map(function (folder) {
+      var depth = folder.segments.length - 1;
+      return { path: folder.path, name: folder.segments[depth], depth: depth };
     });
-    return nodes;
   }
 
   /**
@@ -380,27 +393,38 @@ window.MediaApi = (function () {
     var fetchImpl = (opts && opts.fetch) || window.fetch.bind(window);
     var XHR = (opts && opts.XMLHttpRequest) || window.XMLHttpRequest;
 
-    async function request(method, url, body, bounded) {
-      if (method !== 'GET' && url !== '/media/lookup' && opts && opts.canWrite && !opts.canWrite()) {
-        throw Object.assign(new Error('session_ended'), { status: 401 });
+    async function request(method, url, body, bounded, scope) {
+      var readOnlyPost = method === 'POST' && READ_ONLY_POST_ROUTES.indexOf(url) !== -1;
+      if (method !== 'GET' && !readOnlyPost && opts && opts.canWrite && !opts.canWrite()) {
+        throw Object.assign(new Error('session_ended'), { notSent: true });
       }
       var controller = bounded ? new AbortController() : null;
       var timer;
       var init = { method: method, cache: 'no-store' };
       if (controller) init.signal = controller.signal;
+      if (scope) {
+        if (!scope.isCurrent()) throw new Error('read_cancelled');
+        init.signal = scope.signal;
+      }
       if (body !== undefined) {
         init.headers = { 'content-type': 'application/json' };
         init.body = JSON.stringify(body);
       }
       var work = async function () {
         var res = await fetchImpl(url, init);
-        if (res.status === 401) { onUnauthed(); throw Object.assign(new Error('unauthorized'), { status: 401 }); }
+        if (res.status === 401) {
+          // The native dialog can already be closed while its close event
+          // (and hence the abort) is still queued.
+          if (!scope || scope.isCurrent()) onUnauthed();
+          throw Object.assign(new Error('unauthorized'), { status: 401 });
+        }
         var parsed;
         try { parsed = await res.json(); } catch (e) {
           throw Object.assign(new Error('invalid_response'), { status: res.status, unknown: res.ok || res.status >= 500 });
         }
         if (!res.ok) throw Object.assign(new Error(parsed.error || ('HTTP ' + res.status)), {
           status: res.status, code: parsed.code, current: parsed.current, unknown: res.status >= 500,
+          usedIn: parsed.usedIn, usageUnavailable: parsed.usageUnavailable,
         });
         return parsed;
       };
@@ -470,7 +494,7 @@ window.MediaApi = (function () {
     }
 
     return {
-      list: function (state) { return request('GET', '/media' + listQuery(state)); },
+      list: function (state, scope) { return request('GET', '/media' + listQuery(state), undefined, false, scope); },
       get: function (key) { return request('GET', '/media/items/' + key, undefined, true); },
       patch: function (key, patch, expect) {
         var conditional = window.MediaConditional.canonicalizeConditional({ conditional: { version: 1, patch: patch, expect: expect } });
@@ -479,6 +503,7 @@ window.MediaApi = (function () {
       remove: function (key) { return request('DELETE', '/media/items/' + key); },
       move: function (keys, folder) { return request('POST', '/media/move', { keys: keys, folder: folder }); },
       lookup: function (keys) { return request('POST', '/media/lookup', { keys: keys }, true); },
+      status: function (keys) { return request('POST', '/media/status', { keys: keys }, true); },
       me: function () { return request('GET', '/auth/me', undefined, true); },
       receipt: function (id) { return request('GET', '/upload/receipts/' + encodeURIComponent(id), undefined, true); },
       retry: function (keys) { return request('POST', '/media/retry', { keys: keys }); },
@@ -495,7 +520,7 @@ window.MediaApi = (function () {
   // ---- upload queue -------------------------------------------------------
 
   function isUnknown(error) {
-    return !!error.unknown || !error.status || error.status >= 500 || error.status === 429;
+    return !error.notSent && (!!error.unknown || !error.status || error.status >= 500 || error.status === 429);
   }
 
   /**
@@ -526,6 +551,9 @@ window.MediaApi = (function () {
     function changed() { if (o.onChange) o.onChange(view()); }
     function view() { return Object.assign({}, item); }
     function ownerMatches() { return !!ownerId && (!o.canAdopt || o.canAdopt(ownerId)); }
+    // Inline operations belong to the owner epoch that started the send
+    // or manual check. A library batch has its own pause/resume policy.
+    function current(epoch) { return !o.ownerEpoch || epoch === o.ownerEpoch(); }
     function accept(body, probe) {
       if (!body || body.ownerUserId !== ownerId || body.uploadId !== uploadId || !ownerMatches()) return false;
       if (body.state === 'accepted') {
@@ -548,14 +576,16 @@ window.MediaApi = (function () {
       }
       return false;
     }
-    async function probe() {
+    async function probe(epoch) {
+      if (!current(epoch)) { item.state = 'unknown'; return; }
       item.state = 'checking'; changed();
       try {
-        if (!accept(await client.receipt(uploadId), true)) item.state = 'unknown';
+        var receipt = await client.receipt(uploadId);
+        if (!current(epoch) || !accept(receipt, true)) item.state = 'unknown';
       } catch (error) {
         item.state = 'unknown';
         if (error.status === 401 || error.code === 'owner_changed') {
-          if (o.onPause) o.onPause();
+          if (o.onPause) o.onPause(error.code === 'owner_changed');
         }
       }
       changed();
@@ -564,23 +594,24 @@ window.MediaApi = (function () {
       snapshot: view,
       send: async function () {
         if (busy || !ownerMatches() || ['queued', 'failed', 'needs-auth', 'retryable'].indexOf(item.state) === -1 || unresolved) return;
+        var epoch = o.ownerEpoch?.();
         busy = true; item.state = 'uploading'; item.error = null; item.progress = 0; changed();
         try {
           var body = await client.uploadOne(file, Object.assign({}, frozen, {
             uploadId: uploadId, expectedOwnerId: ownerId, retryGeneration: retryGeneration,
           }), { onProgress: function (p) { item.progress = p; changed(); } });
-          if (!accept(body, false)) {
+          if (!current(epoch) || !accept(body, false)) {
             unresolved = true;
-            await probe();
+            await probe(epoch);
           }
         } catch (error) {
           item.error = error.message;
           var rejection = unresolved ? null : uploadRejection(error);
           if (error.status === 401 || error.code === 'owner_changed') {
             item.state = unresolved ? 'unknown' : 'needs-auth';
-            if (o.onPause) o.onPause();
+            if (o.onPause) o.onPause(error.code === 'owner_changed');
           } else if (isUnknown(error) || error.code === 'upload_generation_changed') {
-            unresolved = true; await probe();
+            unresolved = true; await probe(epoch);
           } else if (rejection) {
             item.state = 'rejected'; item.error = rejection;
           } else {
@@ -591,7 +622,7 @@ window.MediaApi = (function () {
       check: async function () {
         if (busy || !ownerMatches() || item.state !== 'unknown') return;
         busy = true;
-        try { await probe(); } finally { busy = false; changed(); }
+        try { await probe(o.ownerEpoch?.()); } finally { busy = false; changed(); }
       },
     };
   }
@@ -609,7 +640,15 @@ window.MediaApi = (function () {
     var currentOwner = null;
     var owner = null;
     function notify() { onChange(snapshot()); }
-    function pause() { paused = true; notify(); }
+    // A pause is new evidence even if the queue was already paused. It and
+    // every explicit Resume supersede any earlier /auth/me still in flight.
+    var resumes = makeSequence();
+    function pause(ownerChanged) {
+      resumes.next();
+      paused = true;
+      notify();
+      if (o.onPause) o.onPause(ownerChanged);
+    }
     function pump() {
       while (!paused && running < concurrency) {
         var next = items.find(function (i) { return i.waiting; });
@@ -639,19 +678,29 @@ window.MediaApi = (function () {
     return {
       initialize: function (id) { if (!owner) { owner = id; currentOwner = id; } },
       pause: pause,
-      observeOwner: function (id) { currentOwner = id; if (id !== owner) pause(); },
+      observeOwner: function (id) { currentOwner = id; if (id !== owner) pause(true); },
       resume: async function () {
+        var ticket = resumes.next();
         var me;
-        try { me = await client.me(); } catch (_) { pause(); return false; }
+        try { me = await client.me(); }
+        catch (_) {
+          if (resumes.isCurrent(ticket)) pause();
+          return false;
+        }
+        if (!resumes.isCurrent(ticket)) return false;
         currentOwner = me.userId;
         if (!owner && items.length === 0) owner = currentOwner;
-        if (!owner || currentOwner !== owner) { pause(); return false; }
+        if (!owner || currentOwner !== owner) { pause(true); return false; }
         paused = false;
         items.forEach(function (i) {
           var s = i.attempt.snapshot().state;
           if (s === 'queued' || s === 'needs-auth') i.waiting = true;
         });
         pump();
+        // Hand off synchronously, after pump's notifications, so another
+        // pause cannot slip between accepting the account and activation.
+        if (paused || !resumes.isCurrent(ticket)) return false;
+        if (o.onResume) await o.onResume(me);
         return me;
       },
       add: function (files, fields) {
@@ -693,9 +742,36 @@ window.MediaApi = (function () {
     };
   }
 
+  // Page flags do not establish publication. Only a release ref means live.
+  function usageLabel(use, copy) {
+    if (use.kind === 'release') return copy.mediaLiveSite;
+    if (use.kind === 'portrait') return copy.mediaPortrait.replace('{locale}', use.key.toUpperCase());
+    if (use.kind === 'page') return copy.mediaSavedPage + ': ' + use.title;
+    var versions = [];
+    if (use.working) versions.push(copy.mediaWorking);
+    if (use.published) versions.push(copy.mediaPublished);
+    if (use.kind === 'journey' && !use.working && !use.published) versions.push(copy.mediaRetained);
+    return (use.kind === 'journey' ? copy.mediaJourney : copy.mediaStory) + ': ' + use.title
+      + (versions.length ? ' (' + versions.join(', ') + ')' : '');
+  }
+
+  function usageLine(item, copy) {
+    var parts = [];
+    if (item.usageStale) parts.push(copy.mediaStale);
+    else if (item.usageUnavailable) parts.push(copy.mediaIncomplete);
+    if (item.usedIn?.length) parts.push(copy.mediaUsedIn + ': '
+      + item.usedIn.map(function (use) { return usageLabel(use, copy); }).join('; '));
+    if (!item.usageStale && item.usedIn?.some(use => use.kind === 'journey' && !use.working))
+      parts.push(copy.mediaJourneySnapshotHelp);
+    return parts.join(' · ');
+  }
+
   return {
+    usageLabel: usageLabel,
+    usageLine: usageLine,
     UPLOAD_CONCURRENCY: UPLOAD_CONCURRENCY,
     MAX_UPLOAD_BYTES: MAX_UPLOAD_BYTES,
+    READ_ONLY_POST_ROUTES: READ_ONLY_POST_ROUTES,
     uploadRefusal: uploadRefusal,
     uploadRejection: uploadRejection,
     formatBytes: formatBytes,

@@ -163,6 +163,7 @@ window.EditorRichBridge = (function () {
     function replaceDocument(markdown) {
       // Loading/restoring a whole form establishes a new undo baseline; gallery
       // and ordinary source edits instead use the silent, history-preserving sync.
+      const ownedFocus = mode === 'visual' && element.contains(document.activeElement);
       writingSource = true;
       try { mde.value(markdown); cm.clearHistory(); }
       finally { writingSource = false; }
@@ -173,6 +174,7 @@ window.EditorRichBridge = (function () {
         error.hidden = true;
         renderMode();
       } catch (_) { unavailable(); }
+      if (ownedFocus && document.activeElement === document.body) focus();
     }
 
     // A full-field commit must not enter ProseMirror until every field succeeds.

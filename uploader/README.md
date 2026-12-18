@@ -412,6 +412,9 @@ never-published secondary can be explicitly omitted. Save never updates the live
 Only admins publish, unpublish or delete. Publication validates every requested locale,
 including a nonblank plain-text introduction and a canonical unsuffixed hero backed by a
 ready media row. Per-locale slugs remain locked after first publication, even after unpublish.
+The review lists missing fields and lets you return to them. Canceling a slug change
+stops publication. If the draft saves but publication fails, keep editing that same
+draft. A successful build can omit a journey whose only members are drafts.
 The story editor shows its claiming journey read-only. Deleting a journey leaves stories
 and their URLs untouched; deleting a story removes every journey reference transactionally.
 
@@ -517,12 +520,14 @@ Three consequences worth knowing:
 
 - **Publishing is gated on encode state.** A post referencing a photo that is not yet `ready` is
   refused rather than published with a broken image.
-- **Deleting is gated on usage in both copies, and on the encoder.** `DELETE /media/items/*`
-  refuses (409) while any post's working copy **or published snapshot** — what the blog is
-  actually built from — still references the photo, or any page does. A draft that swapped a
-  photo out does not make the old one deletable until the post is republished (or unpublished);
-  the response's `usedIn` entries carry `published`/`working` flags so the library can say
-  "(published version)". It also refuses while the photo is `processing` or its key is queued /
+- **Deleting requires a photo to be unused in saved content and on the live site.**
+  `DELETE /media/items/*` refuses (409) while a working copy, published snapshot, saved page,
+  journey, About portrait (including retained languages), or the active release needs the photo.
+  Registered photos keep their identity when the image host changes. Removing a photo from a
+  draft is not enough: publish the change and wait for a successful rebuild. A failed build
+  leaves the old release protected. If live usage is unknown after an upgrade, rebuild once
+  and refresh Media. A persistent warning calls for checking storage and database health,
+  not deleting files manually. Deletion also refuses while the photo is `processing` or queued /
   in flight: the running job would write variants under the deleted key and the next rescan would
   resurrect it as a `ready` row with no original. Should a row still vanish mid-encode, the queue
   discards the result and unlinks what it wrote instead of writing `ready` into thin air.

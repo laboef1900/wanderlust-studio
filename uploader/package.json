@@ -1,6 +1,6 @@
 {
   "name": "simonswanderlust-images",
-  "version": "0.29.0",
+  "version": "0.29.1",
   "type": "module",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -68,7 +68,8 @@
     "happy-dom": "^21.0.4",
     "form-data": "^4.0.6",
     "typescript": "^7.0.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,

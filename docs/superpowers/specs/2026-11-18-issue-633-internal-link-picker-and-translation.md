@@ -189,7 +189,7 @@ build remain authoritative — and translation only exchanges to paths the catal
 ends with exactly one `/` and has no `//`). Home therefore maps `'/' ↔ '/<secondary>/'`
 in both directions, including EN-primary (`'/de/' ↔ '/'`). The map is not truncated:
 the route returns the whole live catalog, the library's cap is 5 000 entries, and an
-over-cap map fails the request (`translation_invalid_input`) rather than dropping
+over-cap map fails the request (`translation_links_invalid`) rather than dropping
 targets. **The GET response includes this array as `links`** (built by this one server
 function); the browser never rebuilds or filters it — `linkDialog.map(locale)` returns
 the fetched catalog's `links` unchanged. The route test therefore exercises the same
@@ -468,8 +468,11 @@ warning) — so existing callers/tests are unchanged.
 Validation: array ≤ 5 000, each entry an exact `{from,to}`, each string ≤ 2 048 chars,
 `from`/`to` matching `^/(?:[a-z0-9][a-z0-9/-]*)?$` (the empty group is the root `/`),
 each non-root value ending with exactly one `/`, no `//`, no `..` segment, unique
-canonical `from`. Anything else is `translation_invalid_input`. A map over the cap fails
-(no truncation). A client-supplied `links` cannot inject markup: the character class
+canonical `from`. Anything else is `translation_links_invalid` (HTTP 400, raised only by the
+map validator; #725). The map is judged after the source, so a rejected title, excerpt, body,
+image entry or `details` reports its own code (`translation_invalid_input`,
+`translation_input_limit`, `translation_details_invalid`) even when the map is also invalid.
+A map over the cap fails (no truncation). A client-supplied `links` cannot inject markup: the character class
 excludes spaces, brackets, quotes, `?`, `#`, `\`, `.` and schemes; the fingerprint
 comparison additionally rejects any structural effect. The catalog's own map is tested
 against this validator in DE-primary and EN-primary, including `/ ↔ /en/` and
@@ -552,11 +555,23 @@ it is recorded in `SECURITY.md` with the route. `editor.translation` shows
 `copy.translationLinksRetained` when the prepare response includes that warning (same
 line as the existing `headings` warning).
 
-`errorMessage` gains two branches: stage `'links'` (the catalog fetch) →
-`copy.translationLinksFailed`, and `translation_invalid_input` → `copy.translationLinksInvalid`
-**only when this request carried a `links` array** (a rejected map); without `links`,
-that code is the normal source rejection and keeps the generic failure copy. A retry
-after a transient catalog rejection issues a new `/internal-links` request (§3 cache
+The editor tracks six stages — `flush` (pending gallery edits), `links` (the catalog fetch),
+`prepare`, `config`, `inference`, `validate` — and whether a provider request was actually
+issued (none is for a story with no translatable slots). `errorMessage` maps by stage and
+compiler code, never by whether the request carried `links` (#725):
+
+* `flush` → `copy.translationSourceFailed`; `links` → `copy.translationLinksFailed`.
+* `prepare` + `translation_links_invalid` → `copy.translationLinksInvalid` (reload advice);
+  `translation_invalid_input` → `copy.translationSourceInvalid` (a source character cannot be
+  processed; the author corrects the story, not the link targets).
+* `validate` + any input-class code (`translation_invalid_input`, `translation_links_invalid`,
+  `translation_input_limit`, `translation_details_invalid`, `translation_unsupported_source`) →
+  `copy.translationResultUnchecked`, which is neutral about sending. Output-class codes keep
+  `copy.translationIncomplete`.
+* A message that says nothing was sent to a model appears only while no provider request has
+  been issued and the stage is before `inference`.
+
+A retry after a transient catalog rejection issues a new `/internal-links` request (§3 cache
 eviction).
 
 ### 6. Docs
@@ -698,7 +713,7 @@ describe the removed client parser are historical.
 | B2 | `inlineCode` absent from the wire enum | §2/§3: enum includes `inlineCode`; the client refuses it like `code` |
 | B3 | `\|` in a table cell breaks the row on insert/retarget | §3: `escapeDestination` and label escaping escape `\|`; `isEscapedDestination` rejects unescaped `\|`; tableCell insert/retarget tests |
 | B4 | Analyzer module/shared helpers/parser dependency unspecified | §2: `site/src/lib/markdown-link-selection.ts` owns the only satteri import and the shared `labelEnd`/`markdownTitle`/`destinationRange`; compiler imports them back; exceptions → `other` |
-| N1 | `translation_invalid_input` also means source rejection | §5: map to `translationLinksInvalid` only when the request carried `links` |
+| N1 | `translation_invalid_input` also means source rejection | §5: map to `translationLinksInvalid` only when the request carried `links` — **superseded by #725:** the compiler raises `translation_links_invalid` for the map and the editor maps by stage and code |
 | N2 | Body limits disagree | §2: 1 MiB like `/gallery/analyze`, 100k chars; 413 → `linkEditInSource` |
 | N3 | Snippet errors (`markdownToMdast` arg, `applyEdits`) | §3/§4: correct signatures and `applyGalleryEdits` |
 | N4 | Label range convention undefined | §3: `labelStart` after `[`, `labelEnd` at `]`; removal slices it |

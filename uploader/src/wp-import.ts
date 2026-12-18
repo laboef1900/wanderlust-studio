@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseWxr, type ParsedPost } from './wxr-parse.js';
 import { htmlToMarkdown, markdownImages } from './wp-content.js';
 import { rehostImage, type RehostResult, type RehostResume } from './wp-images.js';
-import { checkSlug, PostError, type ImageDims, type PostLocale, type PostPair, type PostStore, type PostSummary, type StoredPostPair } from './posts.js';
+import { checkSlug, PostError, type DraftPostPair, type ImageDims, type PostLocale, type PostStore, type PostSummary, type StoredPostPair } from './posts.js';
 import { rewriteFences, rewriteOutsideGalleries } from './body-content.js';
 import { FetchError } from './safe-fetch.js';
 import { insufficientSpaceForImport, type DiskSpace } from './disk.js';
@@ -939,15 +939,31 @@ export async function prepareImport(xml: string, deps: ImportDeps): Promise<Prep
         assertWritable();
         const freshEn = en ? await buildLocale(en, attachments, pairRehost, includeHero(stored)) : emptyLocale('en', language);
         assertWritable();
-        const pair: PostPair = stored
-          ? { translationKey: stored.translationKey, status: 'draft', shared: stored.shared, de: await mergeLocale(stored.de, freshDe), en: await mergeLocale(stored.en, freshEn) }
-          : {
+        // #705: a merge reuses the stored shared fields, so an unchanged
+        // outstanding detail stays outstanding (the store's equal-value rule).
+        // The point goes back as its numbers only: its other keys belong to
+        // each physical row, which the store keeps for an unchanged point, and
+        // sending the primary's would override the other row's own; the
+        // server-owned `generated` key is recomputed from what the store holds.
+        // A rebuilt pair omits the geography (outstanding until the author
+        // completes it) and confirms only a date the export actually carries.
+        const date = (language.primary === 'de' ? de! : en!).date;
+        let pair: DraftPostPair;
+        if (stored) {
+          const { lat, lng } = stored.shared.coordinates;
+          pair = {
+            translationKey: stored.translationKey, status: 'draft', shared: { ...stored.shared, coordinates: { lat, lng } },
+            de: await mergeLocale(stored.de, freshDe), en: await mergeLocale(stored.en, freshEn),
+          };
+        } else {
+          pair = {
             translationKey: prior?.translationKey ?? '',
             status: 'draft',
-            shared: { date: (language.primary === 'de' ? de! : en!).date, countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } },
+            shared: { date, ...(date.trim() ? { confirmedDetails: ['date'] as const } : {}) },
             de: freshDe.locale,
             en: freshEn.locale,
           };
+        }
         assertWritable();
         await deps.postStore.upsertDraft(pair, prior?.updatedAt);
         if (prior) summary.updated++; else summary.imported++;

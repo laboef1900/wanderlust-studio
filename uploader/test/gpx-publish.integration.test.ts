@@ -225,7 +225,8 @@ maybe('explicit GPX publication snapshots (real PostgreSQL and admin worker)', (
   it('returns pair, language and route token without private geometry from coherent publish-state reads', async () => {
     const f = await fixture(); const route = await f.attach(geometry());
     const state = await f.posts.getPublishState(f.tk);
-    expect(Object.keys(state!).sort()).toEqual(['language', 'pair', 'routeVersion']);
+    // #705 adds each physical row's expedition details for the publish gate; still no private geometry.
+    expect(Object.keys(state!).sort()).toEqual(['detailRows', 'language', 'pair', 'routeVersion']);
     expect(state!.routeVersion).toBe(route.version);
     expect(state!.pair.updatedAt).toEqual(route.updatedAt);
     expect(JSON.stringify(state)).not.toMatch(/segments|elevation|sourceId|23.456789/);

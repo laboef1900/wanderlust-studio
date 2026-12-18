@@ -4,6 +4,45 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Story data consistency (#732: #705, #706, #725, #726, #707, #710):** generated expedition
+  details (date, country code, region, map position) stay outstanding after a draft is reopened
+  and block direct and bulk publishing until the author affirms them; impossible calendar dates
+  are refused before any write and persisted dates are read as text; translation preparation
+  names a rejected source separately from a rejected link map and never claims that nothing was
+  sent after a provider request; absent photo text is stored as an absent key; exported MDX front
+  matter is YAML-safe for multiline metadata; RSS dates are midnight UTC of the authored day in
+  every build zone. No column, dump-format, slug or route change; the site content schema gains
+  the optional `dateText`. [Design, invariants and recovery](../superpowers/specs/2026-12-17-issue-732-story-data-consistency.md).
+  **Rollback:** a revert is data-compatible but not enforcement-compatible for #705 — hold all
+  publishing for the rollback window and review the inventory in the spec before lifting it.
+  Design approved by an independent AI reviewer under a scoped, recorded exception; the owner
+  approved the merge, including high-risk #705 and #726, on 2026-12-18.
+
+- **Less repeated work (#734; #711, #712, #713, #723, #714, #715, #728):** a bulk Posts
+  response redraws the table once. The Journeys list reads all journeys in three statements
+  and their published locales in one batch. A single story's publication status reads only
+  that story's rows. Media polls encoding state through one status-only request per round
+  (`POST /media/status`). A site build computes its route and navigation inventory once per
+  content snapshot. Overview pins are numbered in one ordering pass. Backup listing and
+  cleanup reuse validated manifests of unchanged dumps. Results, ordering, language modes,
+  access rules and fail-closed cleanup are unchanged. No public route or slug changes; the
+  one new route is authenticated and read-only.
+  [Design, review record and rollback](../superpowers/specs/2026-12-17-issue-734-reduce-repeated-work.md).
+  **Rollback:** revert the affected child's merge; no schema, dump-format or persisted-state
+  change. Owner approval is required before merge: #712, #713, #714, #723 and #728 are high
+  risk.
+
+- **Media deletion (#730, #700, #702, #703):** saved content, About portraits and the active
+  release protect hosted photos across rebuild failures and image-host changes. Legacy releases
+  need a successful rebuild to establish live usage. [Design and recovery](../superpowers/specs/2026-12-16-issue-730-media-protection.md).
+  **Rollback:** suspend photo deletion if reverting to an image without these checks; no migration.
+
+- **Reliable publishing (#729):** Journey review identifies incomplete languages and stops
+  on canceled saves. Bulk actions enforce the 100-story limit before confirmation.
+  Studio separates CMS changes, build results and public visibility. See the
+  [design and rollback](../superpowers/specs/2026-12-16-issue-729-reliable-publishing.md)
+  for snapshot lifetime and concurrent deletion. No schema change.
+
 - **Story translation (#684):** Hero and title images, framing, local alt text, country and key
   facts travel with the reviewed draft. Shared route and waypoint data stay unchanged. The
   [design](../superpowers/specs/2026-12-06-issue-684-translation-details.md) records the privacy

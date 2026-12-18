@@ -16,6 +16,7 @@ import { SHIKI_CSS } from '../../site/src/lib/shiki-classes.js';
 import { focusPosition, sourceFormats, srcset, fallbackSrc } from '../../site/src/lib/images.js';
 import { coordsLabel, dateLabel } from '../../site/src/lib/format.js';
 import type { HeroImage, Locale, PostPair } from './posts.js';
+import { outstandingDetails } from '../public/expedition-details.js';
 import type { StoredPagePair } from './pages.js';
 import { ui } from '../../site/src/i18n/ui.js';
 
@@ -209,9 +210,9 @@ export async function renderPreviewHtml(
     parsedDate && !Number.isNaN(parsedDate.getTime()) ? dateLabel(parsedDate, locale) : '',
     post.country,
   ].filter((part) => part.trim() !== '');
-  // {lat:0,lng:0} is the incomplete-draft placeholder (see draftWithDefaults
-  // in posts.ts) — don't render a bogus "0.0000° N" line for it.
-  const hasCoords = shared.coordinates && (shared.coordinates.lat !== 0 || shared.coordinates.lng !== 0);
+  // An outstanding point (#705: generated, not yet affirmed) is no location;
+  // an authored 0/0 is one and renders like any other.
+  const hasCoords = shared.coordinates && !outstandingDetails(shared).includes('coordinates');
   const banner = ui[locale]['editor.chrome.publicationPreview'];
   const title = post.title.trim() === '' ? '(untitled)' : post.title;
 

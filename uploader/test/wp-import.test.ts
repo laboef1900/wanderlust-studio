@@ -633,8 +633,10 @@ ${['de', 'en']
     // publish it, then re-import → skippedPublished, content untouched
     const tk = (await store.list())[0]!.translationKey;
     const draft = (await store.get(tk))!;
+    // The author completes the geography the import left outstanding (#705).
     await store.upsertDraft({
       ...draft, de: { ...draft.de, country: 'Griechenland' }, en: { ...draft.en, country: 'Greece' },
+      shared: { ...draft.shared, countryCode: 'GR', region: 'europe', coordinates: { lat: 37.97, lng: 23.73 }, confirmedDetails: ['countryCode', 'region', 'coordinates'] },
     }, draft.updatedAt);
     await store.publish(tk, await publishTokens(store, tk));
     const third = await importWxr(xml, { postStore: store, storageDir: '/tmp', baseUrl: 'https://img', rehost: stubRehost });
@@ -679,6 +681,7 @@ describe('importWxr pair identity', () => {
     await store.upsertDraft({
       ...draft, de: { ...draft.de, country: 'Griechenland', excerpt: 'Kurzfassung', heroImage },
       en: { ...draft.en, country: 'Greece', excerpt: 'Summary', heroImage },
+      shared: { ...draft.shared, countryCode: 'GR', region: 'europe', coordinates: { lat: 36.43, lng: 28.22 }, confirmedDetails: ['countryCode', 'region', 'coordinates'] },
     }, draft.updatedAt);
     await store.publish(draft.translationKey, await publishTokens(store, draft.translationKey));
     const s = await importWxr(pairOf('g2', 'rhodos-2', 'rhodos', '<p>new de</p>'),
@@ -1919,5 +1922,64 @@ describe('importWxr resumability', () => {
       expect(pair.de.images[`${baseUrl}/${rehostKey('de-1', `https://wp/${name}.jpg`)}`], name).toMatchObject({ width: 900, height: 600 });
     }
     expect(pair.de.bodyMarkdown).not.toContain('https://wp/');
+  });
+});
+
+// #705: the importer confirms only the date the export carries; its geography
+// stays outstanding until the author completes and confirms it.
+describe('importWxr expedition details (#705)', () => {
+  const deps = (store: PostStore, overwriteDrafts = false) => ({ postStore: store, storageDir: '/tmp', baseUrl: 'https://img', rehost: stubRehost, overwriteDrafts });
+  const dated = (date: string) => xml.replaceAll('2021-07-25 09:00:00', date);
+  const imported = async (store: PostStore) => (await store.get((await store.list())[0]!.translationKey))!;
+  const markerOf = (pair: { shared: { coordinates: unknown } }) => (pair.shared.coordinates as { generated?: unknown }).generated;
+  const GEOGRAPHY = ['countryCode', 'region', 'coordinates'] as const;
+
+  it('authors the export date, leaves the geography outstanding and refuses publication until it is completed and confirmed', async () => {
+    const store = memoryPostStore();
+    await importWxr(xml, deps(store));
+    const draft = await imported(store);
+    expect(draft.shared).toMatchObject({ date: '2021-07-25', countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0, generated: { v: 1, details: GEOGRAPHY } } });
+    const texts = await store.upsertDraft({ ...draft, de: { ...draft.de, country: 'Griechenland' }, en: { ...draft.en, country: 'Greece' } }, draft.updatedAt);
+    await expect(store.publish(texts.translationKey, await publishTokens(store, texts.translationKey))).rejects.toThrow('country code required: replace the placeholder XX');
+    const unconfirmed = await store.upsertDraft({ ...texts, shared: { ...texts.shared, countryCode: 'GR' } }, texts.updatedAt);
+    expect(markerOf(unconfirmed)).toEqual({ v: 1, details: ['region', 'coordinates'] });
+    await expect(store.publish(texts.translationKey, await publishTokens(store, texts.translationKey))).rejects.toThrow('region required: choose the story\'s region');
+    await store.upsertDraft({ ...unconfirmed, shared: { ...unconfirmed.shared, region: 'europe', coordinates: { lat: 36.43, lng: 28.22 }, confirmedDetails: ['region', 'coordinates'] } }, unconfirmed.updatedAt);
+    await store.publish(texts.translationKey, await publishTokens(store, texts.translationKey));
+    expect((await store.get(texts.translationKey))!.status).toBe('published');
+  });
+
+  it('does not confirm a blank export date', async () => {
+    const store = memoryPostStore();
+    await importWxr(dated(''), deps(store));
+    const draft = await imported(store);
+    expect(draft.shared.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(markerOf(draft)).toEqual({ v: 1, details: ['date', ...GEOGRAPHY] });
+  });
+
+  it('keeps provenance through a default re-run and authors an overwritten date equal to the generated one', async () => {
+    const store = memoryPostStore();
+    await importWxr(dated(''), deps(store));
+    const generatedDate = (await imported(store)).shared.date;
+    await importWxr(dated('2020-02-02 10:00:00'), deps(store));
+    const merged = await imported(store);
+    expect(merged.shared.date).toBe(generatedDate);
+    expect(markerOf(merged)).toEqual({ v: 1, details: ['date', ...GEOGRAPHY] });
+    await importWxr(dated(`${generatedDate} 10:00:00`), deps(store, true));
+    const rebuilt = await imported(store);
+    expect(rebuilt.shared.date).toBe(generatedDate);
+    expect(markerOf(rebuilt)).toEqual({ v: 1, details: GEOGRAPHY });
+  });
+
+  it('keeps authored geography through a default re-run and rebuilds it outstanding on overwrite', async () => {
+    const store = memoryPostStore();
+    await importWxr(xml, deps(store));
+    const draft = await imported(store);
+    await store.upsertDraft({ ...draft, shared: { ...draft.shared, countryCode: 'GR', region: 'europe', coordinates: { lat: 36.43, lng: 28.22 }, confirmedDetails: GEOGRAPHY } }, draft.updatedAt);
+    await importWxr(xml, deps(store));
+    expect((await imported(store)).shared).toMatchObject({ countryCode: 'GR', region: 'europe', coordinates: { lat: 36.43, lng: 28.22 } });
+    expect(markerOf(await imported(store))).toBeUndefined();
+    await importWxr(xml, deps(store, true));
+    expect(markerOf(await imported(store))).toEqual({ v: 1, details: GEOGRAPHY });
   });
 });

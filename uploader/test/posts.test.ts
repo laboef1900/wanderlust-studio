@@ -1,6 +1,7 @@
 import { publishTokens } from './publish-tokens.js';
 import { describe, expect, it, vi } from 'vitest';
 import { memoryPostStore, normalizeBodyImages, PostError, REVISION_CAP, MAX_SLUG_BYTES, isSafeSlug, snapshotDraftDiffers, validateDraft, validateForPublish, type PostPair } from '../src/posts.js';
+import { isCalendarDate } from '../src/calendar-date.js';
 import { renderPostToMdx } from '../src/export.js';
 import * as bodyContent from '../src/body-content.js';
 import { imageUsage } from '../src/media-files.js';
@@ -35,6 +36,8 @@ describe('routingCountries', () => {
     await save('d', 'DK', stops.slice(0, 1));
     await save('e', 'NL');
     await save('f', 'XX', stops);
+    // #705: the placeholder in any letter case, as the pg store compares it.
+    await save('g', 'xx', stops);
     expect(await store.routingCountries()).toEqual(['CR', 'MX']);
   });
 });
@@ -379,13 +382,22 @@ describe('memoryPostStore', () => {
   it('remove deletes the pair and frees its slugs for reuse', async () => {
     const s = memoryPostStore();
     const c = await s.upsertDraft(pair());
-    await s.remove(c.translationKey);
+    await s.publish(c.translationKey, await publishTokens(s, c.translationKey));
+    await expect(s.remove(c.translationKey)).resolves.toEqual({ wasPublished: true });
     expect(await s.get(c.translationKey)).toBeNull();
     expect(await s.list()).toHaveLength(0);
     // the slug-squatting fix: a fresh draft may take the freed slugs
     const reused = await s.upsertDraft(pair());
     expect(reused.de.slug).toBe('bukarest');
     expect(reused.translationKey).not.toBe(c.translationKey);
+  });
+
+  it('does not count a retained snapshot after unpublishing as a public deletion', async () => {
+    const s = memoryPostStore();
+    const { translationKey } = await s.upsertDraft(pair());
+    await s.publish(translationKey, await publishTokens(s, translationKey));
+    await s.unpublish(translationKey);
+    await expect(s.remove(translationKey)).resolves.toEqual({ wasPublished: false });
   });
 
   it('remove and unpublish reject an unknown key with PostError', async () => {
@@ -425,6 +437,7 @@ describe('memoryPostStore', () => {
     expect(rows.map((r) => r.translationKey)).toEqual([created.translationKey, created.translationKey]);
     expect(rows[0]).toMatchObject({
       source: 'working',
+      slug: 'bukarest',
       title: 'Bukarest',
       heroImage: { src: 'https://img/h' },
       bodyMarkdown: '## Hi',
@@ -445,8 +458,8 @@ describe('memoryPostStore', () => {
     });
     const rows = await s.usageRows();
     expect(rows).toHaveLength(4);
-    const de = rows.filter((r) => r.locale === 'de').map((r) => [r.source, r.heroImage.src]);
-    expect(de).toEqual([['working', 'https://img/new'], ['published', 'https://img/h']]);
+    const de = rows.filter((r) => r.locale === 'de').map((r) => [r.source, r.slug, r.heroImage.src]);
+    expect(de).toEqual([['working', 'bukarest', 'https://img/new'], ['published', 'bukarest', 'https://img/h']]);
     // Unpublishing drops the snapshot rows: nothing serves the post any more.
     await s.unpublish(created.translationKey);
     expect((await s.usageRows()).filter((r) => r.source === 'published')).toHaveLength(0);
@@ -670,6 +683,30 @@ describe('post validation', () => {
     expect(() => validateDraft({ shared: {}, de: { title: 'T' }, en: {} })).not.toThrow();
     // blank shared fields (the editor omits or sends '') and a null scheduledAt are fine
     expect(() => validateDraft({ shared: { date: '', countryCode: '', region: '', scheduledAt: null }, de: { title: 'T' }, en: {} })).not.toThrow();
+  });
+  it('isCalendarDate is the proleptic Gregorian calendar over years 0001-9999, with no normalization', () => {
+    for (const d of ['2024-02-29', '2000-02-29', '0004-02-29', '0001-01-01', '9999-12-31', '2026-04-30']) expect(isCalendarDate(d), d).toBe(true);
+    for (const d of ['2025-02-29', '1900-02-29', '0100-02-29', '2026-02-30', '2026-04-31', '0000-01-01', '2026-00-10', '2026-13-01', '2026-01-00', '2026-1-01', ' 2026-01-01', '2026-01-01T00:00']) expect(isCalendarDate(d), d).toBe(false);
+  });
+  it('validateDraft names the impossible date and the malformed shape differently', () => {
+    const draft = (shared: Record<string, unknown>) => ({ shared, de: { title: 'T' }, en: {} });
+    expect(() => validateDraft(draft({ date: '2025-02-29' }))).toThrow('shared.date must be a real calendar date (YYYY-MM-DD)');
+    expect(() => validateDraft(draft({ date: '3.10.2024' }))).toThrow('shared.date must be YYYY-MM-DD');
+    expect(() => validateDraft(draft({ date: '2024-02-29' }))).not.toThrow();
+  });
+  it('validateDraft checks the YYYY-MM-DD prefix of scheduledAt only, leaving other accepted forms', () => {
+    const draft = (scheduledAt: string) => ({ shared: { scheduledAt }, de: { title: 'T' }, en: {} });
+    expect(() => validateDraft(draft('2026-02-30T10:00:00Z'))).toThrow(/shared\.scheduledAt/);
+    expect(() => validateDraft(draft('2026-02-28T10:00:00Z'))).not.toThrow();
+    expect(() => validateDraft(draft('Mar 3, 2027 10:00 UTC'))).not.toThrow();
+  });
+  it.each(['0001-01-01', '0004-02-29', '0099-12-31', '0100-01-01', '0999-06-15', '9999-12-31'])('memory store round-trips %s create to read to unchanged update', async (date) => {
+    const store = memoryPostStore();
+    const created = await store.upsertDraft(pair({ shared: { ...pair().shared, date } }));
+    const loaded = await store.get(created.translationKey);
+    expect(loaded?.shared.date).toBe(date);
+    const resaved = await store.upsertDraft({ ...loaded!, translationKey: created.translationKey });
+    expect(resaved.shared.date).toBe(date);
   });
   it('publish requires both locales complete and schema-valid', () => {
     expect(() => validateForPublish(pair())).not.toThrow();
@@ -1080,7 +1117,8 @@ describe('upsertDraft fills NOT-NULL defaults on a partial draft', () => {
       en: { locale: 'en', slug: 'partial-en', title: 'Y', excerpt: '', bodyMarkdown: '', images: {} },
     } as unknown as PostPair;
     const saved = await store.upsertDraft(partial);
-    expect(saved.shared.coordinates).toEqual({ lat: 0, lng: 0 });
+    // #705: the placeholder code and the omitted point are recorded as outstanding.
+    expect(saved.shared.coordinates).toEqual({ lat: 0, lng: 0, generated: { v: 1, details: ['countryCode', 'coordinates'] } });
     expect(saved.de.heroImage).toEqual({ src: '', width: 0, height: 0, alt: '' });
     expect(saved.en.heroImage).toEqual({ src: '', width: 0, height: 0, alt: '' });
     // country is a required PostLocale column (NOT NULL) — a partial payload

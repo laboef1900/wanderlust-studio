@@ -1,5 +1,9 @@
 import { publishTokens } from './publish-tokens.js';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { scheduler } from 'node:timers/promises';
 import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
 import { createPool, ensureSchema, type DbPool } from '../src/db.js';
@@ -8,6 +12,8 @@ import { pgSessionStore } from '../src/sessions.js';
 import { pgPostStore, PostError, REVISION_CAP } from '../src/posts.js';
 import { lockPostPair } from '../src/post-pair-lock.js';
 import * as bodyContent from '../src/body-content.js';
+import { renderPostToMdx } from '../src/export.js';
+import { prepareTranslation, validateTranslation } from '../../site/src/lib/article-translation.js';
 
 const url = process.env.TEST_DATABASE_URL;
 const maybe = url ? describe : describe.skip;
@@ -421,6 +427,7 @@ maybe('pgPostStore (integration)', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       translationKey: created.translationKey,
+      slug: 'de-slug',
       title: 'T',
       heroImage: { src: 'https://i/h' },
       bodyMarkdown: '## b',
@@ -455,9 +462,9 @@ maybe('pgPostStore (integration)', () => {
       de: loc('de', 'https://i/new'), en: loc('en', 'https://i/new'),
     });
     const rows = await store.usageRows();
-    expect(rows.map((r) => [r.locale, r.source, r.heroImage.src])).toEqual([
-      ['de', 'working', 'https://i/new'], ['de', 'published', 'https://i/old'],
-      ['en', 'working', 'https://i/new'], ['en', 'published', 'https://i/old'],
+    expect(rows.map((r) => [r.locale, r.source, r.slug, r.heroImage.src])).toEqual([
+      ['de', 'working', 'de-snap', 'https://i/new'], ['de', 'published', 'de-snap', 'https://i/old'],
+      ['en', 'working', 'en-snap', 'https://i/new'], ['en', 'published', 'en-snap', 'https://i/old'],
     ]);
     // The snapshot's jsonb columns round-trip as the same shapes as the working columns.
     expect(rows[1]).toMatchObject({ title: 'T', bodyMarkdown: '![b](https://i/old)', images: { 'https://i/old': { width: 10, height: 10 } } });
@@ -766,6 +773,85 @@ maybe('pgPostStore revisions + optimistic concurrency (integration)', () => {
     expect(rows[0].snapshot.de.title).toBe('T');
   });
 
+  it('tolerates a legacy null photo text row through reload, prepare and export, converging only on its author\'s save (#726)', async () => {
+    const store = pgPostStore(pool);
+    const first = 'https://i/trips/legacy/first';
+    const inline = 'https://i/trips/legacy/inline';
+    const input = base('legacy-text');
+    input.de.bodyMarkdown = `![Weg](${inline})\n\n~~~gallery\n${first}\n~~~\n`;
+    input.en.bodyMarkdown = input.de.bodyMarkdown;
+    const created = await store.upsertDraft(input);
+    const tk = created.translationKey;
+    // A row written before #726 holds `null` for absent text; rows are not migrated.
+    const legacy = { [first]: { width: 30, height: 20, format: 'jpeg', alt: null, caption: '' }, [inline]: { width: 40, height: 30, alt: 'Weg', caption: null } };
+    await pool.query('UPDATE posts SET images=$2::jsonb WHERE translation_key=$1', [tk, JSON.stringify(legacy)]);
+    const reloaded = (await store.get(tk))!;
+    expect(reloaded.de.images).toStrictEqual(legacy);
+
+    const source = { sourceLocale: 'de', targetLocale: 'en',
+      source: { title: reloaded.de.title, excerpt: reloaded.de.excerpt, bodyMarkdown: reloaded.de.bodyMarkdown, images: reloaded.de.images } };
+    const prepared = await prepareTranslation(source);
+    expect(prepared.slots.map((slot) => slot.text).sort()).toEqual(['T', 'Weg', 'Weg', 'e'].sort());
+    const output = { translations: prepared.slots.map(({ id, text }) => ({ id, text: `EN ${text}` })) };
+    expect((await validateTranslation(source, output)).images).toStrictEqual({
+      [first]: { width: 30, height: 20, format: 'jpeg', caption: '' }, [inline]: { width: 40, height: 30, alt: 'EN Weg' } });
+    const mdx = await renderPostToMdx(reloaded, 'de');
+    expect(mdx).toContain(`${first} | 30x20 | format="jpeg" | caption=""\n`);
+    expect(mdx).not.toContain('null');
+
+    // The author's DE-only save converges its own row; the disabled EN row and the pre-save revision keep `null`.
+    const images = async () => Object.fromEntries((await pool.query<{ locale: string; images: unknown }>(
+      'SELECT locale, images FROM posts WHERE translation_key=$1', [tk])).rows.map((row) => [row.locale, row.images]));
+    await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de'], updated_at=clock_timestamp() WHERE id=true`);
+    try {
+      await store.upsertDraft({ ...reloaded, de: { ...reloaded.de, title: 'T2' } }, reloaded.updatedAt);
+    } finally {
+      await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de','en'], updated_at=clock_timestamp() WHERE id=true`);
+    }
+    expect(await images()).toStrictEqual({
+      de: { [first]: { width: 30, height: 20, format: 'jpeg', caption: '' }, [inline]: { width: 40, height: 30, alt: 'Weg' } },
+      en: legacy,
+    });
+    const [revision] = await store.listRevisions(tk);
+    const snapshot = (await store.getRevision(tk, revision!.id))!.snapshot;
+    expect(snapshot.de.images).toStrictEqual(legacy);
+    expect(snapshot.en.images).toStrictEqual(legacy);
+  });
+
+  it('keeps a disabled locale\'s stored map and occurrence-override gallery line through another locale\'s save (#726 review)', async () => {
+    const store = pgPostStore(pool);
+    const photo = 'https://i/trips/override/x';
+    // The retained occurrence override sends this already canonical line down the field-merge path.
+    const body = `~~~gallery\n${photo} | caption-override=""\n~~~\n`;
+    const input = base('override-text');
+    input.de.bodyMarkdown = body;
+    input.en.bodyMarkdown = body;
+    const tk = (await store.upsertDraft(input)).translationKey;
+    const legacy = { [photo]: { width: 30, height: 20, alt: null, caption: null } };
+    await pool.query('UPDATE posts SET images=$2::jsonb WHERE translation_key=$1', [tk, JSON.stringify(legacy)]);
+    const rows = async () => Object.fromEntries((await pool.query<{ locale: string; images: unknown; body_markdown: string }>(
+      'SELECT locale, images, body_markdown FROM posts WHERE translation_key=$1', [tk])).rows
+      .map((row) => [row.locale, { images: row.images, body: row.body_markdown }]));
+    const reloaded = (await store.get(tk))!;
+    await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de'], updated_at=clock_timestamp() WHERE id=true`);
+    try {
+      await store.upsertDraft({ ...reloaded, de: { ...reloaded.de, title: 'T2' } }, reloaded.updatedAt);
+    } finally {
+      await pool.query(`UPDATE site_language SET primary_locale='de', enabled_locales=ARRAY['de','en'], updated_at=clock_timestamp() WHERE id=true`);
+    }
+    expect(await rows()).toStrictEqual({
+      de: { images: { [photo]: { width: 30, height: 20 } }, body },
+      en: { images: legacy, body },
+    });
+    // The same fixture converges when its own locale is written.
+    const current = (await store.get(tk))!;
+    await store.upsertDraft({ ...current, en: { ...current.en, title: 'T3' } }, current.updatedAt);
+    expect(await rows()).toStrictEqual({
+      de: { images: { [photo]: { width: 30, height: 20 } }, body },
+      en: { images: { [photo]: { width: 30, height: 20 } }, body },
+    });
+  });
+
   it('rejects a stale baseUpdatedAt with code "conflict" and leaves the row untouched', async () => {
     const store = pgPostStore(pool);
     const created = await store.upsertDraft(base('conf'));
@@ -809,6 +895,84 @@ maybe('pgPostStore revisions + optimistic concurrency (integration)', () => {
     const resaved = await store.upsertDraft({ ...loaded!, translationKey: created.translationKey });
     expect(resaved.shared.date).toBe('2024-10-03');
     await pool.end();
+  });
+
+  // #706: working reads take PostgreSQL's own to_char text, never a driver-built local Date.
+  const CALENDAR_ROUND_TRIP = ['0001-01-01', '0004-02-29', '0099-12-31', '0100-01-01', '0999-06-15', '9999-12-31'];
+  it.each(CALENDAR_ROUND_TRIP)('keeps %s through create, read, list, unchanged update and the published snapshot', async (date) => {
+    const store = pgPostStore(pool);
+    const base = {
+      translationKey: '', status: 'draft' as const,
+      shared: { date, countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+      de: { locale: 'de' as const, slug: `cal-${date}-de`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+      en: { locale: 'en' as const, slug: `cal-${date}-en`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+    };
+    const created = await store.upsertDraft(base);
+    const tk = created.translationKey;
+    expect(created.shared.date).toBe(date);
+    const loaded = await store.get(tk);
+    expect(loaded?.shared.date).toBe(date);
+    expect((await store.list()).find((p) => p.translationKey === tk)?.date).toBe(date);
+    const resaved = await store.upsertDraft({ ...loaded!, translationKey: tk });
+    expect(resaved.shared.date).toBe(date);
+    await store.publish(tk, await publishTokens(store, tk));
+    const snap = await pool.query(`SELECT published_snapshot->>'date' AS d FROM posts WHERE translation_key=$1 AND locale='de'`, [tk]);
+    expect(snap.rows[0].d).toBe(date);
+    expect((await store.get(tk))?.publication).toMatchObject({ draftDiffers: false });
+  });
+
+  it('refuses an impossible date at the store boundary before writing anything', async () => {
+    const store = pgPostStore(pool);
+    const loc = (locale: 'de' | 'en', slug: string) => ({ locale, slug, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} });
+    const created = await store.upsertDraft({ translationKey: '', status: 'draft' as const, shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } }, de: loc('de', 'cal-ref-de'), en: loc('en', 'cal-ref-en') });
+    const before = await store.get(created.translationKey);
+    const revisions = await store.listRevisions(created.translationKey);
+    for (const date of ['2025-02-29', '1900-02-29', '2026-02-30', '2026-04-31', '0000-01-01']) {
+      await expect(store.upsertDraft({ ...before!, shared: { ...before!.shared, date } }), date).rejects.toThrow('shared.date must be a real calendar date (YYYY-MM-DD)');
+      await expect(store.upsertDraft({ translationKey: randomUUID(), status: 'draft' as const, shared: { date, countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } }, de: loc('de', 'cal-new-de'), en: loc('en', 'cal-new-en') }), date)
+        .rejects.toBeInstanceOf(PostError);
+    }
+    expect(await store.get(created.translationKey)).toEqual(before);
+    expect(await store.listRevisions(created.translationKey)).toEqual(revisions);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM posts WHERE slug LIKE 'cal-new-%'`)).rows[0].n).toBe(0);
+  });
+
+  it('keeps 2011-12-30 (a civil day Pacific/Apia skipped) through create, read, unchanged update and snapshot with the process in that zone', async () => {
+    const schema = `apia_${randomUUID().replaceAll('-', '')}`;
+    const connection = new URL(url!);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    const script = `
+      import { createPool, ensureSchema } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/db.ts')).href)};
+      import { pgPostStore } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/posts.ts')).href)};
+      import { publishTokens } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'test/publish-tokens.ts')).href)};
+      const pool = createPool(process.env.CHILD_DATABASE_URL);
+      try {
+        await ensureSchema(pool);
+        const store = pgPostStore(pool);
+        const loc = (locale, slug) => ({ locale, slug, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} });
+        const created = await store.upsertDraft({ translationKey: '', status: 'draft', shared: { date: '2011-12-30', countryCode: 'WS', region: 'europe', coordinates: { lat: 1, lng: 2 } }, de: loc('de', 'apia-de'), en: loc('en', 'apia-en') });
+        const tk = created.translationKey;
+        const loaded = await store.get(tk);
+        const listed = (await store.list()).find((p) => p.translationKey === tk).date;
+        const resaved = await store.upsertDraft({ ...loaded, translationKey: tk });
+        await store.publish(tk, await publishTokens(store, tk));
+        const snap = (await pool.query("SELECT published_snapshot->>'date' AS d FROM posts WHERE translation_key=$1 AND locale='de'", [tk])).rows[0].d;
+        console.log(JSON.stringify({
+          zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          skippedDayRollsForward: new Date(2011, 11, 30, 12).getDate() === 31,
+          created: created.shared.date, loaded: loaded.shared.date, listed, resaved: resaved.shared.date, snap,
+        }));
+      } finally { await pool.end(); }
+    `;
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script],
+        { env: { ...process.env, TZ: 'Pacific/Apia', CHILD_DATABASE_URL: connection.href }, cwd: process.cwd() });
+      expect(JSON.parse(stdout.trim().split('\n').at(-1)!)).toEqual({
+        zone: 'Pacific/Apia', skippedDayRollsForward: true,
+        created: '2011-12-30', loaded: '2011-12-30', listed: '2011-12-30', resaved: '2011-12-30', snap: '2011-12-30',
+      });
+    } finally { await pool.query(`DROP SCHEMA ${schema} CASCADE`); }
   });
 
   // @ai-warning: pgPostStore.list() is covered ONLY here. posts.test.ts

@@ -80,9 +80,9 @@ into Postgres without manually re-authoring each one:
 4. **What happens** — The importer parses the export, downloads hero + body images from the live
    WordPress site (so the old site must be reachable during import), stores optimized variants
    through the app's image pipeline, and creates **draft posts** in Postgres. Slugs are preserved
-   exactly — the primary language at the root, the secondary under its prefix (on the live site DE at the root, EN under `/en/`). Structured travel fields (country, region,
-   coordinates, keyFacts) are filled with placeholder values — open each draft in the editor to
-   enrich them. Images are already re-hosted, so no manual re-upload is needed.
+   exactly — the primary language at the root, the secondary under its prefix (on the live site DE at the root, EN under `/en/`). The post date is taken from the export. Country code, region
+   and coordinates are not: they open blank in the editor and block **Publish** until you enter
+   them. Images are already re-hosted, so no manual re-upload is needed.
 5. **Refine and publish** — Open each draft in the editor, review the imported content, fill in
    missing details, and hit **Publish** when ready.
 
@@ -132,6 +132,11 @@ photo's dimensions automatically. Write each language's alt text by hand; when y
 library and leave the alt field empty, that photo's Media alt text for the language is used.
 Pasted `<BodyImage …/>` tags (for example from an MDX backup) are converted to a markdown image
 on save.
+
+If you change the manuscript or move the selection while a photo uploads in a story
+or page, Studio keeps the uploaded photo in Media without replacing your text.
+Place the cursor without selecting text and choose **Insert uploaded photo**, or
+choose **Dismiss** to keep writing without it. Neither action uploads the file again.
 
 > Inline uploads need that language's permalink filled in first, because it names the storage key
 > (`trips/<slug>/<name>`, lowercase `a–z 0–9 / _ -`). Upload before publishing, or the URLs 404.
@@ -196,6 +201,8 @@ preserve it, replacement is refused with a browser-storage warning. The latest i
 in the open tab but have not gained a new recovery copy; free storage or copy the text before
 leaving. A restored copy keeps its original base, not the token of the newly loaded page.
 A missing or corrupt base requires explicit comparison/rebase.
+When you load the stored story, you can start editing as soon as the text appears.
+Finishing the route check does not save those edits or discard the earlier conflict copy.
 Missing or unavailable receipt evidence stays Unknown; it does not prove the request failed.
 If an earlier save is confirmed while a later one is being checked, that confirms only
 the earlier version. Preview, Publish and Save before leaving do not continue on its receipt.
@@ -438,6 +445,10 @@ Restoring a revision does not reset conflict protection: a local recovery draft 
 on an older saved version still cannot overwrite a newer writer, and a recovery draft
 without a known base version remains blocked from saving.
 
+In Markdown, if the manuscript changes while Studio checks a link or waits for your
+answer, it leaves the text and undo history alone. Select the text again and reopen
+the link dialog to add, edit or remove the link.
+
 **More actions → Unpublish** returns the story (every published language) to draft and rebuilds the site.
 The previous release remains visible until that rebuild succeeds; if it fails, the
 old live pages remain until a successful rebuild. After your own successful unpublish,
@@ -512,6 +523,17 @@ Both language pages show the same public geometry, with localized per-run length
 start/end coordinates available without JavaScript or a map. Overview maps remain pin-only.
 
 
+### Publishing a journey
+
+Open **Publish** to review each selected language. Fill in the title, URL slug,
+introduction, hero image and image description. Add at least one story. A draft
+story counts, but a language page only appears in a build that includes a published
+member in that language. Publishing the first such story can make the journey appear.
+
+Canceling a URL change stops Publish and keeps your edits in the form. If the draft
+was saved but publication was refused, correct the problem in the same journey and
+try **Publish** again. If the outcome is unknown, check the saved version before retrying.
+
 ### Finding posts, and acting on several at once
 
 The Posts list shows a hero thumbnail per post plus its country and trip date, and has a
@@ -534,8 +556,12 @@ the bar reports how many selected posts are outside the current view. **Review s
 lists every selected title; **Clear selection** deselects the entire set. Bulk confirmations
 name the affected stories. Important details:
 
-- **The whole batch triggers one rebuild**, at the end — not one per post. Bulk publish also
-  writes each post's MDX backup, exactly like publishing one at a time.
+- **Select up to 100 stories per action**, including those outside the current view.
+  If you select more, uncheck some stories or clear the selection and start again.
+  Studio never drops selected stories or splits a request into smaller batches.
+- **One rebuild follows the batch** if any action changed published content. Deleting
+  only drafts or failing every action needs no rebuild. Bulk publish also writes each
+  post's MDX backup, exactly like publishing one at a time.
 - **Failures are reported per post, and the rest of the batch still runs.** A post that fails
   validation (or a half-created pair with only one locale row) is listed by name in the status
   box with its reason; everything else goes through. Failed stories remain selected for retry;
@@ -599,12 +625,17 @@ failure or a new server retry generation can send bytes again. A retained origin
 for queue capacity recovers on the server; **Rescan** is the explicit admin recovery action
 after a disk/database error. An accepted transfer may still be encoding or later fail encoding.
 
-If a Media batch loses its session, it pauses in place: sign in in a second tab and use
-the explicit same-account resume action. Completed records remain visible, and unresolved
-files cannot move to another account. The tab warns before leaving with pending work.
+If your session ends during an upload or while Media loads AI settings, keep Media open.
+Sign in to the **same account** in a second tab, then choose **Resume** in Media. Your
+selection, unsaved photo details and upload records stay in the original tab. Resume does
+not repeat an AI request or save your edits. The tab warns before you leave with unsaved
+details or unsettled uploads.
 Files and their queue are never saved to browser storage; closing or reloading loses them.
 Reselecting a file is a **new upload**, with no cross-year or changed-profile deduplication
 promise. Do not reselect merely because an earlier response is Unknown.
+
+**Move** reports how many photos the server confirmed, even if that is zero or fewer
+than you selected. A grid refresh error does not undo a confirmed move or save.
 
 Folder creation and bulk moves also keep ambiguous outcomes visible. A folder check reads
 the authoritative tree; a move check reports each selected photo's stored folder or deletion,
@@ -625,11 +656,22 @@ never break a published post. Renaming a folder moves its whole subtree (`Icelan
 Folder rename and delete, and deleting a photo, are admin-only.
 The folder list identifies exactly one current folder to assistive technology as well as
 visually, including **All photos**. Rename and Delete apply to that current folder.
+In both Media and the editor picker, each folder's subfolders appear together before
+the next sibling, so `Iceland/South` appears under `Iceland`, before `Iceland 2024`.
 
 Select photos by clicking, shift-clicking or ctrl/cmd-clicking; the grid is fully keyboard
 operable (arrows move, `Space` toggles, `Shift`+arrow extends, `Ctrl/Cmd`+`A` selects all).
 The detail panel on the right edits title, both alt texts, both captions, tags and folder;
 camera, lens and capture date are read-only, read from the photo's EXIF.
+If you keep typing while **Save details** runs, only the submitted changes are saved.
+Review the newer text and save again; refreshing the grid does not save it for you.
+
+**Before deleting a photo**, check where it is used. Removing it from a draft does not change
+the published version. For an About portrait, replace or clear it in each language that uses it
+and save each change. A language you previously turned off can still have a saved portrait.
+If only the live site still uses the photo, check the last build, fix any failure and rebuild.
+The old site keeps its photos until the new site goes live. If Media cannot verify live usage
+after an upgrade, run **Rebuild site now** and refresh Media before trying again.
 
 **Generate details with AI.** Uses **Settings → AI models → Photo descriptions** (the same vision
 model as the editor's alt-text suggestions); the browser sends each photo's display image
@@ -936,8 +978,13 @@ Ordinary editing shows only enabled languages. To prepare a new secondary langua
 use **Settings → Languages → Prepare {language} pages — About**, then select a page. Save title,
 slug and body in stages in that inactive-locale editor; these fields do not become
 public merely by saving. Return to Language settings and activate only after all
-published page blockers are complete. A revision loads into the editor for review;
-saving it still checks slug locks, completeness, image safety and the loaded token.
+published page blockers are complete. **Restore into editor** loads only editable
+languages (just the candidate translation during preparation). If you edited the
+page, even while the revision loaded, review the revision and languages first.
+Cancel or press Escape to keep your edits. Restoring leaves the page unsaved;
+saving still checks slug locks, completeness, image safety and the loaded version.
+Taking time to decide whether to restore a local draft does not create a newer
+copy of the unchanged page. Declining keeps the draft available in a new tab.
 If someone saved elsewhere, reload only after explicitly choosing to discard your
 unsaved fields.
 
@@ -955,6 +1002,8 @@ equipment** replaces it after confirmation. Translation preparation does not sho
 Delete names both locale paths/titles, the revisions being removed, navigation
 references and a best-effort count of links in bodies. Those body links are not
 rewritten, photos are retained, and the deleted slug may be reused. Cancel is safe.
+If the page or navigation changed since you opened the confirmation, nothing is
+deleted. Choose **Delete** again to review the updated list before confirming.
 Unpublish removes public eligibility while keeping the page, revisions and slug lock.
 If a rebuild fails after any committed action, the error explicitly says the data
 was saved and the previous release is still serving: repair the failure and use
@@ -978,6 +1027,11 @@ exports, preserve pages and navigation.
 The **Publish** button in the editor triggers a rebuild automatically and waits for it to finish
 before confirming — you don't need to run anything manually under normal authoring conditions.
 This section explains what happens under the hood and how to trigger a rebuild manually if needed.
+
+A successful build confirms that a version of the **site** was published. It may
+include other changes made while the rebuild was queued. Check the story's publication
+status or visit the public URL to verify what readers can see. The Journeys list
+describes which languages qualify for a page, not which pages are currently served.
 
 If the response says a change was saved/published/deleted in the CMS but the rebuild failed,
 that mutation is already committed. Editor and About retain its acknowledged save token;

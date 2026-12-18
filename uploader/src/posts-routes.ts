@@ -254,10 +254,10 @@ export function registerPostsRoutes(ctx: ServerContext): void {
 
   app.get<{ Params: { tk: string } }>('/posts/:tk', { preHandler: requireAuth }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const observation = await publication.read();
+    const projected = await publication.one(req.params.tk);
     const read = await posts.getForSave(req.params.tk, req.authUser!.id);
     if (!read) return reply.code(404).send({ error: 'post not found' });
-    return reply.send({ ...read.content, publication: publication.from(observation, read.content.translationKey),
+    return reply.send({ ...read.content, publication: projected,
       ownerUserId: req.authUser!.id, lastSaveId: read.lastSaveId });
   });
 
@@ -392,7 +392,7 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     let analysis: { foreign: string[]; keys: string[] };
     try {
       assertPublishTokens(state, tokens);
-      validateForPublish(pair, state.language);
+      validateForPublish(pair, state.language, state.detailRows);
       analysis = await publicationBody(pair, state.language);
     } catch (e) {
       if (e instanceof PostError) return reply.code(e.code === 'conflict' ? 409 : 400).send({ error: e.message, code: e.code });
@@ -451,27 +451,29 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     let cleanupPending = false;
     for (const tk of keys) {
       try {
-        const state = action === 'publish' ? await posts.getPublishState(tk) : null;
-        const pair = action === 'publish' ? state?.pair : await posts.get(tk);
-        if (!pair) throw new PostError('post not found');
         let committed: { updatedAt: Date; previousUpdatedAt?: Date; stopRoute?: StopRoutePublishOutcome } | undefined;
         if (action === 'publish') {
-          validateForPublish(pair, state!.language);
-          const analysis = await publicationBody(pair, state!.language);
+          const state = await posts.getPublishState(tk);
+          if (!state) throw new PostError('post not found');
+          const { pair, language, routeVersion, detailRows } = state;
+          validateForPublish(pair, language, detailRows);
+          const analysis = await publicationBody(pair, language);
           if (analysis.foreign.length > 0) throw new PostError(foreignImagesMessage(analysis.foreign.length));
-          committed = await posts.publish(tk, { baseUpdatedAt: pair.updatedAt, baseRouteVersion: state!.routeVersion,
+          committed = await posts.publish(tk, { baseUpdatedAt: pair.updatedAt, baseRouteVersion: routeVersion,
             baseLanguageUpdatedAt: new Date(String(b.baseLanguageUpdatedAt)) }, publicationReadiness(analysis.keys));
           liveChanged = true;
           await posts.getPublishedTrack(tk)
             .then((track) => exportPost(pair, cfg.backupDir, track))
             .catch((e) => console.error('MDX backup for %s failed:', tk, e));
         } else if (action === 'unpublish') {
+          const pair = await posts.get(tk);
+          if (!pair) throw new PostError('post not found');
           if (pair.status !== 'published') throw new PostError('post is not published');
           committed = await posts.unpublish(tk);
           liveChanged = true;
         } else {
-          if (pair.status === 'published') liveChanged = true;
-          await posts.remove(tk);
+          const { wasPublished } = await posts.remove(tk);
+          if (wasPublished) liveChanged = true;
           cleanupPending = await cleanupDeletedRoutes() || cleanupPending;
         }
         results.push({ key: tk, ok: true, ...committed });
@@ -520,11 +522,9 @@ export function registerPostsRoutes(ctx: ServerContext): void {
   app.delete<{ Params: { tk: string } }>('/posts/:tk', { preHandler: requireAdmin }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const tk = req.params.tk;
-    const pair = await posts.get(tk);
-    if (!pair) return reply.code(404).send({ error: 'post not found' });
-    const wasPublished = pair.status === 'published';
+    let wasPublished: boolean;
     try {
-      await posts.remove(tk);
+      wasPublished = (await posts.remove(tk)).wasPublished;
     } catch (e) {
       if (e instanceof PostError) return reply.code(e.code === 'storage_read_only' ? 503 : 404).send({ error: e.message });
       throw e;

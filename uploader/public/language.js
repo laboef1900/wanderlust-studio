@@ -16,7 +16,7 @@
     if (!current) throw new Error(text('NotLoaded'));
     return current;
   }
-  function accept(value) {
+  function validate(value) {
     if (!value || !['de', 'en'].includes(value.primary) || !Array.isArray(value.locales)
       || value.locales.length < 1 || value.locales.length > 2
       || new Set(value.locales).size !== value.locales.length
@@ -24,17 +24,23 @@
       || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
       throw new Error(text('Invalid'));
     }
+  }
+  function accept(value) {
+    validate(value);
     current = Object.freeze({ ...value, locales: Object.freeze([value.primary, ...value.locales.filter((l) => l !== value.primary)]) });
     return current;
+  }
+  // A paused editor must not share a pre-pause read or install its reply in
+  // the cache. Its caller checks the owner epoch and scope before accept().
+  async function read(signal) {
+    const response = await fetch('/language', { cache: 'no-store', signal });
+    if (!response.ok) throw Object.assign(new Error(text('LoadFailed')), { status: response.status });
+    return response.json();
   }
   async function get(refresh = false) {
     if (!refresh && current) return current;
     if (pending) return pending;
-    pending = (async () => {
-      const response = await fetch('/language', { cache: 'no-store' });
-      if (!response.ok) throw new Error(text('LoadFailed'));
-      return accept(await response.json());
-    })();
+    pending = read().then(accept);
     try { return await pending; } finally { pending = null; }
   }
   function publicPath(lang, locale, kind, slug) {
@@ -99,7 +105,7 @@
     note.textContent = shown ? ' — ' + name : '';
     tab.title = shown ? name : '';
   }
-  const api = { get, config, accept, publicPath, tabs, error, text, localize, chip, tabState,
+  const api = { get, read, config, validate, accept, publicPath, tabs, error, text, localize, chip, tabState,
     get names() { return { de: text('German'), en: text('English') }; } };
   root.SiteLanguage = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

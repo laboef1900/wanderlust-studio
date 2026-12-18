@@ -116,6 +116,18 @@ describe('rowToEntryInput', () => {
     expect(snap.data.date).toEqual(new Date(2024, 9, 3));
   });
 
+  it('projects the authored day as dateText and keeps exact years below 100 in data.date', () => {
+    expect(rowToEntryInput(row as never, 'https://img').data.dateText).toBe('2024-10-03');
+    for (const text of ['0001-01-01', '0004-02-29', '0099-12-31', '0100-01-01', '0999-06-15', '9999-12-31']) {
+      const data = rowToEntryInput({ ...row, date: text } as never, 'https://img').data;
+      expect(data.dateText).toBe(text);
+      expect(`${String(data.date.getFullYear()).padStart(4, '0')}-${String(data.date.getMonth() + 1).padStart(2, '0')}-${String(data.date.getDate()).padStart(2, '0')}`).toBe(text);
+    }
+    const driver = new Date(2000, 0, 1);
+    driver.setFullYear(99, 11, 31);
+    expect(rowToEntryInput({ ...row, date: driver } as never, 'https://img').data.dateText).toBe('0099-12-31');
+  });
+
   // `featured` is `z.boolean().optional()` in content.config.ts with NO
   // default, so a false/absent flag must produce no key at all — that is what
   // keeps every pre-flag snapshot valid and every unflagged entry unchanged.

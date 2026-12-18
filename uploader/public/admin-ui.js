@@ -101,10 +101,10 @@
    * returned function after it: focus returns to the control, or to the first
    * usable fallback, only if it was on the control and has since been lost.
    */
-  function hold(control) {
+  function hold(control, released) {
     const held = document.activeElement === control;
     return function restore() {
-      if (!held || !lost()) return;
+      if (!held || !lost() && !released?.(document.activeElement)) return;
       for (const target of [control].concat(Array.prototype.slice.call(arguments))) {
         if (target && target.isConnected !== false && !target.disabled && !target.hidden) {
           target.focus({ preventScroll: true });
@@ -112,6 +112,36 @@
         }
       }
     };
+  }
+  // Direct editor actions can start without a focus change (keyboard Save)
+  // and can disable their own controls. Only the latest may restore focus.
+  let focusEpoch = 0, ownsFocus;
+  function holdAction(control, ownDialog) {
+    if (!focusEpoch) {
+      document.addEventListener('focusin', event => {
+        if (ownsFocus?.(event.target)) return;
+        ownsFocus = undefined;
+        focusEpoch++;
+      }, true);
+    }
+    const epoch = ++focusEpoch;
+    // Chromium can deliver close before it blurs the hidden Cancel button.
+    // Only the dialog this action actually entered counts as released.
+    let dialog;
+    const restore = hold(control, target => dialog && !dialog.open && dialog.contains(target));
+    ownsFocus = ownDialog && (target => {
+      const current = ownDialog();
+      if (!current?.contains(target)) return false;
+      dialog = current;
+      return true;
+    });
+    function finish(...fallbacks) {
+      if (!finish.current()) return;
+      ownsFocus = undefined;
+      restore(...fallbacks);
+    }
+    finish.current = () => focusEpoch === epoch;
+    return finish;
   }
   /**
    * The first usable candidate whose box lies fully inside `container`'s
@@ -181,7 +211,7 @@
 
   root.AdminFormat = { date, dateTime, time, count, region };
   root.AdminField = { invalid, valid };
-  root.AdminFocus = { hold, firstInView };
+  root.AdminFocus = { hold, holdAction, firstInView };
   root.AdminFlash = { set: setFlash, take: takeFlash };
   root.AdminIcons = { ai, close };
   if (typeof module !== 'undefined' && module.exports) {

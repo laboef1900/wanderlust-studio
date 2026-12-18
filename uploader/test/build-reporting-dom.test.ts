@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { writeReleaseManifest } from '../../site/src/lib/publication-manifest.js';
+import { buildRoutesFixture } from './build-routes-fixture.js';
 import { editorDocument, type EditorElement } from './editor-dom-harness.js';
+import { loadPublicationState, publication } from './publication-client-fixture.js';
 import { ui } from '../../site/src/i18n/ui.js';
 
 const deskWindows: EventTarget[] = [];
@@ -38,9 +43,9 @@ function harness(locale: 'de' | 'en' = 'en') {
 // The same renderer is used by every action consumer. Exercise independent facts,
 // not incidental sentence punctuation, and never trust error/message strings.
 describe.each(['de', 'en'] as const)('shared %s build evidence renderer', (locale) => {
-  it.each(['publish', 'unpublish', 'delete', 'bulk', 'page', 'language', 'rebuild'])('%s names the acknowledgement, what the live site does now and the build moment — never a release id', (action) => {
+  it.each(['publish', 'unpublish', 'delete', 'bulk', 'page', 'language', 'navigation', 'rebuild'])('%s separates the receipt, rebuild and release observation', (action) => {
     const { root, api, format, copy } = harness(locale);
-    const values = { title: '<img src=x>', action: 'Publish', n: 2, m: 1 };
+    const values = { title: '<img src=x>', action: copy['admin.build.action.publish'], n: 2, m: 1 };
     const builtAt = format.dateTime(1793000000000);
     expect(builtAt).toMatch(/^\d{1,2} \w{3} 2026, \d{2}:\d{2}$/);
     for (const ok of [true, false]) {
@@ -52,21 +57,49 @@ describe.each(['de', 'en'] as const)('shared %s build evidence renderer', (local
         expect(text).not.toContain(release);
         expect(root.querySelector('img')).toBeNull();
         if (action !== 'rebuild') expect(text.startsWith(fill(copy[`admin.build.${action}` as keyof typeof copy], values))).toBe(true);
-        if (ok && observed === release) {
-          const key = action === 'unpublish' || action === 'delete' ? 'admin.build.liveWithout' : 'admin.build.liveThis';
-          expect(text).toContain(fill(copy[key], { builtAt }));
-          expect(text).not.toContain(copy['admin.build.built']);
-        } else if (ok) {
+        if (observed === release) expect(text).toContain(fill(copy['admin.build.live'], { stampedAt: builtAt }));
+        if (ok) {
           expect(text).toContain(copy['admin.build.built']);
         } else {
           expect(text).toContain(fill(copy[action === 'rebuild' ? 'admin.build.failedRebuild' : 'admin.build.failedChange'], { error: copy['admin.build.failure.build_failed'] }));
           expect(root.querySelector('a')?.href).toBe('/admin/settings.html#site');
-          if (observed === release) expect(text).toContain(fill(copy['admin.build.live'], { stampedAt: builtAt }));
         }
         if (observed === null) expect(text).toContain(copy['admin.build.noLive']);
         if (observed === undefined) expect(text).toContain(copy['admin.build.liveUnavailable']);
       }
     }
+  });
+
+  it('reports a different observed release even if its timestamp formats to the same minute', () => {
+    const { root, api, format, copy } = harness(locale);
+    const other = '1793000000000-1-0002';
+    api.renderOutcome(root, 'publish', { build: { ok: true, release, liveRelease: other } });
+    expect(root.textContent).toBe([copy['admin.build.publish'], copy['admin.build.built'],
+      fill(copy['admin.build.differentRelease'], { stampedAt: format.dateTime(1793000000000) })].join(' '));
+    expect(root.textContent).not.toContain(other);
+  });
+
+  it('gives a dormant journey and coalesced story mutations only site-level evidence', () => {
+    const { root, api, format, copy } = harness(locale);
+    const build = { ok: true, attemptId: release, release, liveRelease: release };
+    const observed = fill(copy['admin.build.live'], { stampedAt: format.dateTime(1793000000000) });
+    const site = `${copy['admin.build.built']} ${observed}`;
+    const story = loadPublicationState({ document: { documentElement: { lang: locale } } });
+    const title = 'Bukarest';
+    api.renderOutcome(root, 'publish', { published: true, build }, { title });
+    expect(root.textContent).toBe(`${copy['admin.build.publish']} ${site}`);
+    for (const projection of [publication('draft'), { availability: 'missing' }, { availability: 'unavailable' }]) {
+      expect(story.label(projection)).toBe(projection.availability === 'available' ? copy['editor.chrome.publicationDraft']
+        : projection.availability === 'missing' ? copy['editor.chrome.publicationMissing'] : copy['editor.chrome.publicationUnavailable']);
+      api.renderOutcome(root, 'publish', { published: true, build, publication: projection });
+      expect(root.textContent).toBe(`${copy['admin.build.publish']} ${site}`);
+      api.renderOutcome(root, 'unpublish', { unpublished: true, build, publication: projection }, { title });
+      expect(root.textContent).toBe(`${fill(copy['admin.build.unpublish'], { title })} ${site}`);
+      api.renderOutcome(root, 'bulk', { build, results: [{ ok: true, publication: projection }, { ok: false }] },
+        { action: copy['admin.build.action.delete'], n: 1, m: 1 });
+      expect(root.textContent).toBe((locale === 'de' ? 'Löschen im CMS: 1 erfolgreich, 1 fehlgeschlagen.' : 'Delete in the CMS: 1 succeeded, 1 failed.') + ' ' + site);
+    }
+    expect(site).not.toMatch(/this version|no longer shows|diese Version|nicht mehr/i);
   });
 
   it.each(['delete', 'bulk', 'page', 'language'])('%s without a build does not invent a live outcome', (action) => {
@@ -128,21 +161,74 @@ describe.each(['de', 'en'] as const)('shared %s build evidence renderer', (local
   });
 });
 
+it('reports both HTTP receipts for a publish and unpublish sharing one queued release, beside its draft badge', async () => {
+  const cleanup: Array<() => Promise<void>> = [];
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  const joined = Promise.withResolvers<void>();
+  const snapshots: string[] = [];
+  try {
+    const f = await buildRoutesFixture(cleanup, {
+      runBuild: async (out, manifest): Promise<void> => {
+        snapshots.push((await f.posts.get(f.tk))!.status);
+        if (snapshots.length === 1) { started.resolve(); await finish.promise; }
+        await mkdir(out, { recursive: true });
+        await writeFile(join(out, 'index.html'), '<h1>Journal</h1>');
+        await writeReleaseManifest([], manifest);
+      },
+    });
+    // Observe admission, not just the CMS writes: both routes must actually
+    // be waiting on the same follow-up run before we release the first.
+    const build = f.builder.build.bind(f.builder);
+    f.builder.build = (trigger) => {
+      const result = build(trigger);
+      if (trigger === 'publish') queued.resolve();
+      if (trigger === 'unpublish') joined.resolve();
+      return result;
+    };
+    const first = build('rebuild');
+    await Promise.race([started.promise, first.then(() => { throw new Error('Initial build did not start'); })]);
+    const publish = f.publish();
+    await Promise.race([queued.promise, publish.then(() => { throw new Error('Publish did not queue'); })]);
+    const unpublish = Promise.resolve(f.app.inject({ method: 'POST', url: `/posts/${f.tk}/unpublish`, cookies: f.cookies }));
+    await Promise.race([joined.promise, unpublish.then(() => { throw new Error('Unpublish did not join'); })]);
+    finish.resolve();
+    const [initial, published, unpublished] = await Promise.all([first, publish, unpublish]);
+    const p = published.json(), u = unpublished.json();
+    expect(snapshots).toEqual(['draft', 'draft']);
+    expect(p).toMatchObject({ published: true, build: { ok: true, release: expect.any(String) },
+      publication: { status: 'draft', live: { de: 'not-live', en: 'not-live' } } });
+    expect(p.build.release).not.toBe(initial.release);
+    expect(p.build.liveRelease).toBe(p.build.release);
+    expect(u).toMatchObject({ unpublished: true, build: p.build, publication: p.publication });
+    const { api, root } = harness();
+    expect(loadPublicationState().label(p.publication)).toBe('Draft');
+    api.renderOutcome(root, 'publish', p);
+    expect(root.textContent).toMatch(/^Published in the CMS\. The site was rebuilt and released\. The live site is serving the version built \d/);
+    api.renderOutcome(root, 'unpublish', u, { title: 'A story' });
+    expect(root.textContent).toMatch(/^Unpublished “A story” in the CMS\. The site was rebuilt and released\. The live site is serving the version built \d/);
+  } finally {
+    finish.resolve();
+    for (const close of cleanup.reverse()) await close();
+  }
+});
+
 it('reads as plain outcomes in English: what was done, what the live site does now, when it was built', () => {
   const { root, api, format } = harness('en');
   const builtAt = format.dateTime(1793000000000);
   api.renderOutcome(root, 'publish', { build: { ok: true, attemptId: release, release, liveRelease: release } });
-  expect(root.textContent).toBe(`Published. The live site is serving this version (built ${builtAt}).`);
+  expect(root.textContent).toBe(`Published in the CMS. The site was rebuilt and released. The live site is serving the version built ${builtAt}.`);
   api.renderOutcome(root, 'unpublish', { build: { ok: true, attemptId: release, release, liveRelease: release } }, { title: 'Bukarest' });
-  expect(root.textContent).toBe(`Unpublished “Bukarest”. The live site no longer shows it (built ${builtAt}).`);
+  expect(root.textContent).toBe(`Unpublished “Bukarest” in the CMS. The site was rebuilt and released. The live site is serving the version built ${builtAt}.`);
   api.renderOutcome(root, 'delete', {}, { title: 'Bukarest' });
-  expect(root.textContent).toBe('Deleted draft “Bukarest”. The site was not rebuilt.');
+  expect(root.textContent).toBe('Deleted draft “Bukarest” from the CMS. This action did not trigger a rebuild.');
   api.renderOutcome(root, 'publish', { build: { ok: false, code: 'no_space', liveRelease: release } });
   // The sentence first; the recovery link follows it as its own element.
-  expect(root.textContent).toBe(`Published. The live site was not updated because the rebuild failed: ${ui.en['admin.build.failure.no_space']} The live site is serving the version built ${builtAt}. ${ui.en['admin.build.retry']}`);
+  expect(root.textContent).toBe(`Published in the CMS. The live site may not reflect the change. The rebuild failed: ${ui.en['admin.build.failure.no_space']} The live site is serving the version built ${builtAt}. ${ui.en['admin.build.retry']}`);
   expect(root.querySelector('a')?.textContent).toBe(ui.en['admin.build.retry']);
   api.renderOutcome(root, 'publish', { build: { ok: 'pending' } });
-  expect(root.textContent).toBe(`Published. ${ui.en['admin.build.unknown']}`);
+  expect(root.textContent).toBe('Published in the CMS. The rebuild outcome is unknown.');
   api.renderStatus(root, { record: 'ok', running: { attemptId: release, startedAt, queued: false, owner: 'this_process' }, last: null, live: null });
   expect(root.textContent).toBe(`Rebuild in progress since ${builtAt}. Nothing is live yet.`);
 });

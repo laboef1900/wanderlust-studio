@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
+import { Window, type HTMLElement, type HTMLInputElement, type HTMLOptionElement } from 'happy-dom';
 import { ui } from '../../site/src/i18n/ui.js';
 import * as MediaConditional from '../public/media-conditional.js';
 import type { MediaImpact, StoryUse } from '../src/media-impact.js';
@@ -14,10 +15,14 @@ import type { ChangedDescriptions } from '../src/media-store.js';
 // paints, an AI suggestion lands only in its own photo's panel and saves
 // nothing, and the bulk dialog saves only what it says — are exercised here
 // against a tree-shaped DOM stub whose ids come from the REAL markup, the same
-// precedent as editor-dom.test.ts. The model itself is stubbed at the
-// AltSuggest/LLM seam; media-ai.js and media-ai-dialog.js run for real.
+// precedent as editor-dom.test.ts. The configuration loader runs for real;
+// image preparation and inference are stubbed at the AltSuggest/LLM seam.
+const altSuggestSrc = readFileSync('public/alt-suggest.js', 'utf8');
+const captionUrl = '/ai-config?purpose=caption';
+const ownerId = '11111111-1111-4111-8111-111111111111';
 const apiSrc = readFileSync('public/media-api.js', 'utf8');
 const adminUiSrc = readFileSync('public/admin-ui.js', 'utf8');
+const adminSelectSrc = readFileSync('public/admin-select.js', 'utf8');
 const aiSrc = readFileSync('public/media-ai.js', 'utf8');
 const dialogSrc = readFileSync('public/media-ai-dialog.js', 'utf8');
 const browserSrc = readFileSync('public/media-browser.js', 'utf8');
@@ -50,6 +55,9 @@ class FakeNode {
   set value(value: string) {
     this.inputValue = this.tagName === 'select' && !this.children.some(option => option.value === value) ? '' : value;
   }
+  selectionStart: number | null = null;
+  selectionEnd: number | null = null;
+  setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
   hidden = false;
   disabled = false;
   checked = false;
@@ -65,6 +73,7 @@ class FakeNode {
   /** Page roots stand in for the document; everything else is connected through a parent. */
   root = false;
   listeners: Record<string, Listener[]> = {};
+  private captureListeners: Record<string, Listener[]> = {};
   constructor(public tagName: string, private focusState?: { activeElement: FakeNode | null }) {}
   get isConnected(): boolean { return this.root || (this.parent?.isConnected ?? false); }
   get innerHTML(): string { return ''; }
@@ -94,22 +103,35 @@ class FakeNode {
   }
   focused = false;
   focus(): void {
-    // Like the real DOM: a disabled or detached control cannot take focus.
+    // A hidden ancestor (not just the button itself) also prevents focus.
     if (this.disabled || !this.isConnected) return;
+    for (let n: FakeNode | null = this; n; n = n.parent) if (n.hidden) return;
     this.focused = true;
-    if (this.focusState) this.focusState.activeElement = this;
+    if (this.focusState && this.focusState.activeElement !== this) {
+      this.focusState.activeElement = this;
+      this.dispatchBubbling('focusin');
+    }
+  }
+  blur(): void {
+    if (this.focusState?.activeElement === this) this.focusState.activeElement = null;
   }
   scrollIntoView(): void {}
-  click(): void { this.dispatch('click'); }
+  click(): void { this.dispatchBubbling('click'); }
   showModal(): void { this.open = true; }
   close(): void { this.open = false; this.dispatch('close'); }
   setAttribute(k: string, v: string): void { this.attrs[k] = v; }
   getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
   removeAttribute(k: string): void { delete this.attrs[k]; }
   classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
-  addEventListener(type: string, fn: Listener): void { (this.listeners[type] ??= []).push(fn); }
+  addEventListener(type: string, fn: Listener, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : options?.capture;
+    const listeners = capture ? this.captureListeners : this.listeners;
+    (listeners[type] ??= []).push(fn);
+  }
   dispatch(type: string, ev: Record<string, unknown> = {}): void {
-    for (const fn of this.listeners[type] ?? []) fn({ type, preventDefault() {}, ...ev });
+    const event = { type, preventDefault() {}, ...ev };
+    for (const fn of this.captureListeners[type] ?? []) fn(event);
+    for (const fn of this.listeners[type] ?? []) fn(event);
   }
   /** Page roots bubble on to these (the document, then the window). */
   bubbleTo: FakeNode[] = [];
@@ -121,6 +143,10 @@ class FakeNode {
     for (let n: FakeNode | null = this; n; n = n.parent) {
       path.push(n);
       if (!n.parent) path.push(...n.bubbleTo);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      for (const fn of path[i]!.captureListeners[type] ?? []) fn(event);
+      if (stopped) return;
     }
     for (const n of path) {
       for (const fn of n.listeners[type] ?? []) fn(event);
@@ -170,11 +196,12 @@ interface Item {
   impact?: MediaImpact;
   livePending?: ChangedDescriptions | null;
   changedDescriptions?: ChangedDescriptions;
-  usedIn?: { kind: string; key: string; title: string }[];
+  usedIn?: { kind: string; key?: string; title?: string; working?: boolean; published?: boolean }[];
+  usageUnavailable?: boolean;
 }
 function item(key: string, altDe = ''): Item {
   return {
-    key, title: key, folder: '', status: 'ready', thumbSrc: 'https://img.example/' + key + '-640.webp',
+    key, title: key, folder: '', status: 'ready', usedIn: [], thumbSrc: 'https://img.example/' + key + '-640.webp',
     // The largest variant, as the server derives it beside thumbSrc: `${src}-${width}.webp`.
     fullSrc: 'https://img.example/' + key + '-10.webp',
     alt: { de: altDe, en: '' }, caption: { de: '', en: '' },
@@ -183,6 +210,12 @@ function item(key: string, altDe = ''): Item {
 }
 /** An item URL without the panel observation's `?versions=1`, for stubs that answer both kinds of read alike. */
 const itemPath = (url: string): string => url.replace(/\?versions=1$/, '');
+/** What POST /media/status answers for a stored row: its encoding facts only. */
+const encodingOf = (row: Item) => ({
+  key: row.key, status: row.status, error: row.error ?? null,
+  thumbSrc: row.status === 'ready' ? row.thumbSrc : null, fullSrc: row.status === 'ready' ? row.fullSrc : null,
+  variantBytes: row.variantBytes,
+});
 
 interface Details { title: string; altEn: string; altDe: string; captionEn: string; captionDe: string; tags: string[] }
 const DETAILS: Details = {
@@ -198,6 +231,7 @@ interface Deferred { url: string; resolve(body: unknown): void; fail(status: num
 interface PendingUpload {
   fields: Map<string, unknown>;
   resolve(body: unknown): void;
+  fail(status: number, body: unknown): void;
   progress(loaded: number, total: number): void;
 }
 /** The model seam: receives the thumbnail URL the page chose and the request's signal. */
@@ -225,6 +259,8 @@ interface Page {
   versions: Map<string, Versions>;
   /** Every item GET the page sent, with its query string. */
   itemReads: string[];
+  /** The keys of every POST /media/status the page sent, one entry per request. */
+  statusReads: string[][];
   described: string[];
   selectMenus: { enhanced: string[]; syncs: string[]; closes: string[] };
   confirms: string[];
@@ -235,13 +271,14 @@ interface Page {
   urlState(): string;
   flush(): Promise<void>;
   focus(): void;
+  beforeUnload(): boolean;
   visibility(hidden: boolean): void;
   lifecycle(type: 'pagehide' | 'pageshow', persisted: boolean): void;
 }
 
 function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' | 'en'; folders?: string[]; prompt?: string | null; xhr?: new () => object; mobile?: boolean;
-  search?: string;
-  request?: (url: string, init?: { method?: string; body?: string }) => Promise<unknown> | undefined } = {}): Page {
+  search?: string; dom?: Window;
+  request?: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => Promise<unknown> | undefined } = {}): Page {
   const focusState = { activeElement: null as FakeNode | null };
   const roots = new Map<string, FakeNode>();
   for (const id of pageIds) {
@@ -261,6 +298,12 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
     if (!n) throw new Error('no element #' + id);
     return n;
   };
+  // Static ancestry for actions whose containing line or bar can disappear.
+  el('altMissingLine').appendChild(el('altMissingAction'));
+  el('mediaEmpty').append(el('emptyChoosePhotos'), el('emptyShowAll'));
+  el('bulkTools').appendChild(el('aiSelected'));
+  el('aiDialog').appendChild(el('aiCancel'));
+  el('mediaViewer').append(el('viewerPrev'), el('viewerNext'), el('viewerClose'));
   const timers: Timer[] = [];
   let timerSeq = 0;
   const windowEvents = new FakeNode('window');
@@ -273,6 +316,7 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   const rows = new Map<string, Item>();
   const versions = new Map<string, Versions>();
   const itemReads: string[] = [];
+  const statusReads: string[][] = [];
   const described: string[] = [];
   const prompts: Prompt[] = [];
   const promptAnswer = { value: opts.prompt === undefined ? null : opts.prompt };
@@ -282,9 +326,16 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   const ok = (body: unknown) => Promise.resolve({ status: 200, ok: true, json: async () => body });
   const fetch = (url: string, init?: { method?: string; body?: string }): Promise<unknown> => {
     if (url.startsWith('/media/items/') && (init?.method ?? 'GET') === 'GET') itemReads.push(url);
+    const statusKeys = url === '/media/status' && init?.method === 'POST' ? (JSON.parse(init.body ?? '{}') as { keys: string[] }).keys : null;
+    if (statusKeys) statusReads.push(statusKeys);
     const override = opts.request?.(url, init);
     if (override) return override;
-    if (url === '/auth/me') return ok({ authenticated: true, userId: '11111111-1111-4111-8111-111111111111', username: 'simon', isAdmin: opts.isAdmin ?? true });
+    if (url === '/auth/me') return ok({ authenticated: true, userId: ownerId, username: 'simon', isAdmin: opts.isAdmin ?? true });
+    if (url === captionUrl) return ok({
+      captionProvider: 'lm-studio', captionBaseUrl: 'http://localhost:1234/v1', captionApiKey: null,
+      lmModel: 'vision', captionPrompt: 'Describe', captionMaxEdge: 768, captionTimeoutMs: 60000,
+      captionMaxTokens: 8000,
+    });
     if (url.startsWith('/media/folders')) return ok(opts.folders ?? []);
     if (init?.method === 'DELETE' && url.startsWith('/media/items/')) {
       const key = url.slice('/media/items/'.length);
@@ -304,6 +355,10 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
         de: { alt: base.alt.de !== saved.alt.de, caption: base.caption.de !== saved.caption.de },
         en: { alt: base.alt.en !== saved.alt.en, caption: base.caption.en !== saved.caption.en },
       } });
+    }
+    if (statusKeys) {
+      // Like the route: each key's encoding facts from `rows`, or the absence marker.
+      return ok({ items: statusKeys.map((key) => { const row = rows.get(key); return row ? encodingOf(row) : { key, missing: true }; }) });
     }
     if (url.startsWith('/media/items/')) {
       // Like the route: only `?versions=1` adds the variant listing.
@@ -338,7 +393,7 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
     location: { href: '', origin: 'https://app.example', protocol: 'https:', pathname: '/admin/media.html', search: opts.search ?? '' },
     history: { replaceState: (_state: unknown, _title: string, url: string) => { urlWrites.push(url); } },
     fetch,
-    URL, URLSearchParams, AbortController, AbortSignal,
+    URL, URLSearchParams, AbortController, AbortSignal, queueMicrotask,
     crypto: webcrypto,
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     removeEventListener() {},
@@ -378,6 +433,11 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
               uploadId: data.fields.get('uploadId'), src: 'https://img.example/' + String(result.key), width: 8, height: 6, ...result });
             this.onload();
           },
+          fail: (status, body) => {
+            this.status = status;
+            this.responseText = JSON.stringify(body);
+            this.onload();
+          },
           progress: (loaded, total) => this.upload.onprogress({ lengthComputable: true, loaded, total }),
         });
       }
@@ -398,15 +458,6 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
       },
     },
     EditorGalleryImageOrigin: 'https://img.example',
-    AltSuggest: {
-      loadConfig: async () => ({
-        captionProvider: 'lm-studio', captionBaseUrl: 'http://localhost:1234/v1', captionApiKey: null,
-        lmModel: 'vision', captionPrompt: 'Describe', captionMaxEdge: 768, captionTimeoutMs: 60000,
-        captionMaxTokens: 8000,
-      }),
-      // The prepared "image" is the URL itself, so the model stub sees which photo it got.
-      prepHosted: async (url: string) => ({ dataUrl: url }),
-    },
     LLM: {
       mixedContentWarning: () => '',
       describePhoto: (_base: string, _model: string, _guidance: string, dataUrl: string, _timeout: number, _maxTokens: number, signal: AbortSignal) => {
@@ -420,15 +471,37 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   // The page's own load order: shared presentation helpers before every module that formats.
   vm.runInContext(apiSrc, ctx);
   vm.runInContext(adminUiSrc, ctx);
+  // Exercise the actual combobox and native select together when a test
+  // needs active vs selected options, bubbling events and mutation delivery.
+  if (opts.dom) {
+    const dom = opts.dom;
+    dom.document.body.innerHTML = markup.match(/<header\b[\s\S]*<\/main>/)![0];
+    // As in admin-select.test.ts, supply the option label missing in happy-dom.
+    Object.defineProperty(dom.HTMLOptionElement.prototype, 'label', {
+      configurable: true,
+      get(this: HTMLOptionElement) { return this.getAttribute('label') ?? this.textContent.trim(); },
+    });
+    Object.assign(ctx, { document: dom.document, Event: dom.Event, MutationObserver: dom.MutationObserver,
+      getComputedStyle: dom.getComputedStyle.bind(dom), innerHeight: dom.innerHeight, innerWidth: dom.innerWidth });
+    vm.runInContext(adminSelectSrc, ctx);
+  }
+  vm.runInContext(altSuggestSrc, ctx);
+  // The prepared "image" is the URL itself, so the model stub sees which photo it got.
+  Object.assign(ctx.AltSuggest as object, { prepHosted: async (url: string) => ({ dataUrl: url }) });
   vm.runInContext(aiSrc, ctx);
   vm.runInContext(dialogSrc, ctx);
   vm.runInContext(refreshSrc, ctx);
   vm.runInContext(impactSrc, ctx);
   vm.runInContext(browserSrc, ctx);
   const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await setImmediate(); };
-  return { el, activeElement: () => focusState.activeElement, win: ctx, timers, listRequests, uploadRequests, patches, deletions, rows, versions, itemReads, described, selectMenus, confirms, confirmAnswer, prompts, promptAnswer, flush,
+  return { el, activeElement: () => focusState.activeElement, win: ctx, timers, listRequests, uploadRequests, patches, deletions, rows, versions, itemReads, statusReads, described, selectMenus, confirms, confirmAnswer, prompts, promptAnswer, flush,
     urlState: () => { const last = urlWrites.at(-1) ?? ''; return last.includes('?') ? last.slice(last.indexOf('?')) : ''; },
     focus: () => windowEvents.dispatch('focus'),
+    beforeUnload: () => {
+      let warned = false;
+      windowEvents.dispatch('beforeunload', { preventDefault() { warned = true; } });
+      return warned;
+    },
     lifecycle: (type, persisted) => windowEvents.dispatch(type, { persisted }),
     visibility: (hidden) => {
       const document = ctx.document;
@@ -445,6 +518,17 @@ function runTimers(timers: Timer[]): void {
   timers.length = 0;
   timers.push(...pending);
   for (const t of due) t.fn();
+}
+
+/** Complete one upload and start only its debounced listing, not the encoding/impact polls. */
+async function uploadRefresh(page: Page, key: string): Promise<Deferred> {
+  page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: key + '.jpg' }] } });
+  page.uploadRequests.at(-1)!.resolve({ key, status: 'processing' });
+  await page.flush();
+  const debounce = page.timers.find(timer => timer.ms === 200 && !timer.cleared)!;
+  debounce.cleared = true;
+  debounce.fn();
+  return page.listRequests.shift()!;
 }
 
 describe('media-browser empty states', () => {
@@ -548,6 +632,35 @@ describe('media detail navigation', () => {
 });
 
 describe('media-browser current folder', () => {
+  it('keeps prefix siblings and repeated leaves in visual order, navigating and focusing by full path', async () => {
+    const page = loadPage({ folders: [
+      'Iceland 2024/Reykjavik', 'Iceland/Reykjavik/Port', 'Iceland 2024',
+      'Iceland/Reykjavik', 'Iceland', 'Iceland/Reykjavik-East',
+    ] });
+    await showLibrary(page, []);
+    const buttons = () => page.el('folderTree').querySelectorAll('.folder-btn');
+    expect(buttons().map(button => button.textContent)).toEqual([
+      'All photos', 'Iceland', 'Reykjavik', 'Port', 'Reykjavik-East', 'Iceland 2024', 'Reykjavik',
+    ]);
+    for (const [index, path] of [[6, 'Iceland 2024/Reykjavik'], [2, 'Iceland/Reykjavik'], [3, 'Iceland/Reykjavik/Port'], [0, '']] as const) {
+      const button = buttons()[index]!;
+      button.focus();
+      button.click();
+      const request = page.listRequests.shift()!;
+      expect(new URL(request.url, 'https://app.example').searchParams.get('folder')).toBe(path);
+      request.resolve({ items: [], total: 0 });
+      await page.flush();
+      expect(page.activeElement()).toBe(buttons()[index]);
+      expect(buttons().filter(b => b.getAttribute('aria-current') === 'true')).toEqual([buttons()[index]]);
+      expect(page.el('mediaFolderLabel').textContent).toContain(path || 'All photos');
+    }
+    buttons()[2]!.click();
+    page.el('fSearch').focus();
+    page.listRequests.shift()!.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+  });
+
   it('exposes only the selected folder across nested, sibling and All photos navigation', async () => {
     const page = loadPage({ folders: ['Trips', 'Trips/North', 'Trips/South'] });
     await page.flush();
@@ -719,6 +832,8 @@ describe('media-browser upload completion', () => {
     await page.flush();
     expect(page.el('dTitle').value).toBe('Continued typing');
     expect(page.el('dUnsaved').hidden).toBe(true);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.activeElement()).toBe(page.el('dSave'));
   });
 
   it('finishes an explicit save when upload completion supersedes its reload', async () => {
@@ -744,6 +859,8 @@ describe('media-browser upload completion', () => {
     explicit.resolve({ items: [{ ...item('existing'), title: 'Saved title' }], total: 1 });
     await page.flush();
     expect(page.el('grid').querySelectorAll('.media-cell').map((node) => node.dataset.key)).toEqual(['existing', 'new']);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.activeElement()).toBe(page.el('dSave'));
     // The saved row must become the diff baseline, even though its reload lost.
     page.el('dTitle').value = 'existing';
     page.el('detail').dispatch('input');
@@ -1072,6 +1189,29 @@ describe('media-browser AI suggestion in the detail panel', () => {
     expect(page.el('dSuggestStatus').textContent).toMatch(/finished encoding/);
   });
 
+  it.each([false, true])('keeps a focused offer actionable until its suggestion is already stored (matched: %s)', async matched => {
+    const page = loadPage();
+    const original = { ...item('a'), alt: { de: 'Alt', en: 'Alt' }, caption: { de: 'Cap', en: 'Cap' }, tags: ['kept'] };
+    await showLibrary(page, [original]);
+    tiles(page)[0]!.click();
+    page.el('dSuggest').click();
+    await page.flush();
+    page.el('dTitleUse').focus();
+    const fresh = { ...original, title: matched ? DETAILS.title : 'Stored title' };
+    page.rows.set('a', fresh);
+    await relist(page, [fresh]);
+    expect(page.el('dTitle').value).toBe(fresh.title);
+    expect(page.el('dTitleHint').hidden).toBe(matched);
+    expect(page.el('dUnsaved').hidden).toBe(true);
+    expect(page.activeElement()).toBe(page.el(matched ? 'dTitle' : 'dTitleUse'));
+    if (!matched) page.el('dTitleUse').click();
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual(matched ? [] : [{ conditional: {
+      version: 1, patch: { title: DETAILS.title }, expect: { title: 'Stored title' },
+    } }]);
+  });
+
   it('keeps offered suggestions when the panel is rebuilt for the same photo', async () => {
     const page = loadPage();
     const filled: Item = {
@@ -1308,8 +1448,7 @@ describe('media-browser pagination', () => {
     await page.flush();
   }
 
-  async function lastPage(total: number): Promise<Page> {
-    const page = loadPage();
+  async function lastPage(total: number, page = loadPage()): Promise<Page> {
     const items = Array.from({ length: total }, (_, index) => item('photo-' + index));
     for (const row of items) page.rows.set(row.key, row);
     await page.flush();
@@ -1331,7 +1470,60 @@ describe('media-browser pagination', () => {
     await page.flush();
   }
 
-  it('deletes the only photo on the last page and loads the remaining photos before rendering', async () => {
+  it.each([
+    { total: 61, remaining: 60, move: false },
+    { total: 61, remaining: 60, move: true },
+    { total: 62, remaining: 61, move: false },
+    { total: 62, remaining: 60, move: false },
+  ])('hands off a focused Next only once it becomes unusable ($total to $remaining, move: $move)', async ({ total, remaining, move }) => {
+    const removing = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined });
+    const photos = Array.from({ length: total }, (_, i) => item('photo-' + i));
+    for (const photo of photos) page.rows.set(photo.key, photo);
+    await page.flush();
+    await answer(page, 1, photos.slice(0, 60), total);
+    tiles(page)[1]!.dispatch('keydown', { key: 'Enter' });
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    const next = page.el('nextPage');
+    next.focus();
+    expect(page.activeElement()).toBe(next);
+    removing.resolve(await reply({ ok: true }));
+    await page.flush();
+    expect(next.disabled).toBe(total === 61);
+    expect(page.activeElement()).toBe(total === 61 ? tiles(page)[1] : next);
+    if (move) tiles(page)[1]!.dispatch('keydown', { key: 'ArrowRight' });
+    const stale = page.listRequests.shift()!;
+    const winner = await uploadRefresh(page, 'later');
+    winner.resolve({ items: photos.slice(2, 62).concat(photos[0]!).slice(0, 60), total: remaining });
+    await page.flush();
+    stale.resolve({ items: photos.slice(0, 60), total });
+    await page.flush();
+    expect(next.disabled).toBe(remaining <= 60);
+    if (remaining > 60) expect(page.activeElement()).toBe(next);
+    else {
+      expect(page.activeElement()?.dataset.key).toBe(move ? 'photo-3' : 'photo-2');
+      expect(page.activeElement()?.tabIndex).toBe(0);
+    }
+    expect(keys(page)).not.toContain('photo-1');
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each([61, 121])('keeps a focused Previous on the corrected page only if usable (%i photos)', async total => {
+    const page = await lastPage(total);
+    const previous = page.el('prevPage');
+    previous.focus();
+    await deleteFirst(page);
+    expect(page.activeElement()).toBe(previous);
+    const last = Math.ceil(total / 60);
+    await answer(page, last, [], total - 1);
+    await answer(page, last - 1, [...page.rows.values()].slice(-60), total - 1);
+    expect(page.activeElement()).toBe(total === 61 ? tiles(page)[0] : previous);
+  });
+
+  it('retires the last tile immediately and focuses the corrected page when it arrives', async () => {
     const page = await lastPage(61);
     expect(keys(page)).toEqual(['photo-60']);
     await deleteFirst(page);
@@ -1340,11 +1532,14 @@ describe('media-browser pagination', () => {
     expect(page.rows.has('photo-60')).toBe(false);
 
     await answer(page, 2, [], 60);
-    // The intermediate empty response must not paint a phantom page.
-    expect(keys(page)).toEqual(['photo-60']);
+    expect(keys(page)).toEqual([]);
+    expect(page.el('mediaEmpty').hidden).toBe(true);
+    expect(page.el('pageInfo').textContent).toBe('');
+    expect(page.activeElement()).toBe(page.el('prevPage'));
     const remaining = [...page.rows.values()];
     await answer(page, 1, remaining, remaining.length);
     expect(keys(page)).toEqual(remaining.map((row) => row.key));
+    expect(page.activeElement()).toBe(tiles(page)[0]);
     expect(page.el('pageInfo').textContent).toBe('Page 1 of 1');
     expect(page.el('prevPage').disabled).toBe(true);
     expect(page.el('nextPage').disabled).toBe(true);
@@ -1352,6 +1547,37 @@ describe('media-browser pagination', () => {
     expect(page.el('detail').dataset.key).toBeUndefined();
     expect(page.el('out').textContent).toBe('Photo deleted.');
     expect(page.listRequests).toHaveLength(0);
+  });
+
+  it('does not reclaim focus from a search during the delayed last-page correction', async () => {
+    const page = await lastPage(61);
+    await deleteFirst(page);
+    await answer(page, 2, [], 60);
+    expect(page.activeElement()).toBe(page.el('prevPage'));
+    page.el('fSearch').focus();
+    await answer(page, 1, [...page.rows.values()], 60);
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each(['button', 'tile', 'moved'])('closes the deleted last-page photo onto a usable pager before reconciliation (%s)', async opener => {
+    const removing = Promise.withResolvers<unknown>();
+    const page = await lastPage(61, loadPage({ request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined }));
+    await deleteFirst(page);
+    if (opener === 'tile') tiles(page)[0]!.dispatch('keydown', { key: 'f' });
+    else page.el('dViewer').click();
+    expect(page.activeElement()).toBe(page.el('viewerClose'));
+    removing.resolve(await reply({ ok: true, deleted: 1 }));
+    await page.flush();
+    expect(page.el('mediaViewer').open).toBe(false);
+    expect(page.el('mediaEmpty').hidden).toBe(true);
+    expect(page.el('prevPage').disabled).toBe(false);
+    expect(page.activeElement()).toBe(page.el('prevPage'));
+    if (opener === 'moved') page.el('fSearch').focus();
+    await answer(page, 2, [], 60);
+    await answer(page, 1, [...page.rows.values()].slice(0, 60), 60);
+    expect(page.activeElement()).toBe(opener === 'moved' ? page.el('fSearch') : tiles(page)[0]);
+    expect(page.el('out').textContent).toBe('Photo deleted.');
   });
 
   it.each([1, 61])('returns an empty result to page one from a library of %i photos', async (total) => {
@@ -1535,6 +1761,33 @@ describe('folder and move ambiguous outcomes', () => {
     again!.click(); await page.flush();
     expect(creates).toBe(2);
   });
+  it('keeps a refused folder retry distinct from the absent folder and a locally blocked attempt', async () => {
+    let creates = 0;
+    const page = loadPage({ prompt: 'Iceland', request: (url, init) => {
+      if (url === '/media/folders' && init?.method === 'POST') return reply({}, ++creates === 1 ? 503 : 401);
+    } });
+    await showLibrary(page, []);
+    page.el('newFolder').click();
+    await page.flush();
+    const panel = page.el('out').adjacent[0]!;
+    const [check, again] = panel.querySelectorAll('button');
+    again!.click();
+    await page.flush();
+    const refusal = ui.en['editor.chrome.folderRetryRejected'];
+    expect(panel.textContent).toContain(refusal);
+    expect(panel.textContent).toContain(ui.en['editor.chrome.folderAbsent'] + ' Iceland');
+    expect(panel.textContent).not.toContain(ui.en['editor.chrome.moveRetryRejected']);
+    check!.click();
+    await page.flush();
+    expect(panel.textContent).not.toContain(refusal);
+    expect(again!.hidden).toBe(false);
+    again!.click();
+    await page.flush();
+    expect(panel.textContent).not.toContain(refusal);
+    expect(panel.textContent).toContain(ui.en['editor.chrome.folderAbsent'] + ' Iceland');
+    expect(creates).toBe(2);
+  });
+
   it('installs a recovered folder in the tree and move targets from the one authoritative read', async () => {
     let creates = 0; let reads = 0;
     const page = loadPage({ prompt: 'Iceland', request: (url, init) => {
@@ -1554,6 +1807,493 @@ describe('folder and move ambiguous outcomes', () => {
     expect(new URL(page.listRequests[0]!.url, 'https://app.example').searchParams.get('folder')).toBe('Iceland');
     expect(creates).toBe(1);
   });
+  it.each(['en', 'de'] as const)('reports only the acknowledged count after full, partial and zero moves (%s)', async locale => {
+    const counts = [3, 1, 0];
+    const writes: unknown[] = [];
+    const page = loadPage({ locale, folders: ['Trips'], request: (url, init) => {
+      if (url === '/media/move') {
+        writes.push(JSON.parse(init!.body!));
+        return reply({ ok: true, moved: counts[writes.length - 1] });
+      }
+    } });
+    const rows = [item('a'), item('b'), item('c')];
+    await showLibrary(page, rows);
+    tiles(page)[0]!.dispatch('keydown', { key: 'a', ctrlKey: true });
+    for (const count of counts) {
+      page.el('moveTarget').value = 'Trips';
+      page.el('moveSelected').focus();
+      page.el('moveSelected').click();
+      await page.flush();
+      const expected = (count === 1 ? ui[locale]['editor.chrome.moveOne'] : ui[locale]['editor.chrome.moveCount'])
+        .replace('{count}', String(count));
+      expect(expected).toContain(String(count));
+      expect(page.el('out').textContent).toBe(expected);
+      expect(page.el('out').adjacent).toEqual([]);
+      await showLibrary(page, rows);
+      expect(page.el('out').textContent).toBe(expected);
+      expect(page.el('out').adjacent).toEqual([]);
+      expect(page.activeElement()).toBe(page.el('moveSelected'));
+      expect(page.el('selCount').textContent).toBe('3 selected');
+    }
+    expect(writes).toEqual(counts.map(() => ({ keys: ['a', 'b', 'c'], folder: 'Trips' })));
+  });
+
+  it.each(['folder', 'search', 'status', 'recursive', 'alt', 'page'])(
+    'restores the total after %s navigation, even when an upload wins and move reconciliation finishes last', async action => {
+      const page = loadPage({ folders: ['Trips'], request: url => {
+        if (url === '/media/move') return reply({ ok: true, moved: 1 });
+      } });
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [item('a')], total: 61 });
+      await page.flush();
+      tiles(page)[0]!.click();
+      page.el('moveSelected').click();
+      await page.flush();
+      const reconciliation = page.listRequests.shift()!;
+      expect(page.el('out').textContent).toBe('1 photo moved.');
+      if (action === 'folder') page.el('folderTree').querySelectorAll('button')[1]!.click();
+      if (action === 'search') {
+        page.el('fSearch').value = 'dawn';
+        page.el('fSearch').dispatch('input');
+        runTimers(page.timers);
+      }
+      if (action === 'status') { page.el('fStatus').value = 'ready'; page.el('fStatus').dispatch('change'); }
+      if (action === 'recursive') { page.el('fRecursive').checked = false; page.el('fRecursive').dispatch('change'); }
+      if (action === 'alt') { page.el('fAlt').value = 'missing'; page.el('fAlt').dispatch('change'); }
+      if (action === 'page') page.el('nextPage').click();
+      const navigation = page.listRequests.shift()!;
+      expect(navigation.url).not.toBe(reconciliation.url);
+      expect(page.el('out').textContent).not.toContain('moved');
+      const winner = await uploadRefresh(page, 'new');
+      expect(winner.url).toBe(navigation.url);
+      const total = action === 'page' ? 62 : 2;
+      winner.resolve({ items: [item('b'), item('new')], total });
+      await page.flush();
+      expect(page.el('out').textContent).toBe(`${total} photos`);
+      navigation.fail(503, 'superseded');
+      reconciliation.resolve({ items: [item('a')], total: 61 });
+      await page.flush();
+      expect(page.el('out').textContent).toBe(`${total} photos`);
+      expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b', 'new']);
+    });
+
+  it.each(['Move', 'Move again'])('retires the prior count before %s and its lookup fail during slow navigation', async action => {
+    const retry = action === 'Move again';
+    let moves = 0, lookups = 0;
+    const page = loadPage({ folders: ['Trips'], request: url => {
+      if (url === '/media/move') return ++moves === (retry ? 2 : 1) ? reply({ ok: true, moved: 1 }) : reply({}, 503);
+      if (url === '/media/lookup') return ++lookups === 1 && retry
+        ? reply({ items: [{ key: 'a', folder: 'Observed' }] }) : reply({}, 503);
+    } });
+    const rows = [item('a'), item('b')];
+    await showLibrary(page, rows);
+    tiles(page)[0]!.click();
+    const out = page.el('out');
+    let submit = page.el('moveSelected');
+    if (retry) {
+      submit.click();
+      await showLibrary(page, rows);
+      submit = out.adjacent[0]!.querySelectorAll('button').find(b => b.textContent === ui.en['editor.chrome.moveAgain'])!;
+    }
+    page.el('moveSelected').click();
+    await showLibrary(page, rows);
+    expect(out.textContent).toBe('1 photo moved.');
+    page.el('folderTree').querySelectorAll('button')[1]!.click();
+    const folder = page.listRequests.shift()!;
+    expect(out.textContent).not.toContain('moved');
+    expect(page.el('selCount').textContent).toBe('1 selected');
+    submit.click();
+    await page.flush();
+    expect(out.textContent).not.toContain('moved');
+    const unknown = out.adjacent[0]!;
+    expect(unknown.textContent).toContain(ui.en['editor.chrome.writeUnknown']);
+    expect(unknown.querySelectorAll('button').map(button => button.hidden)).toEqual([false, true]);
+    expect(page.listRequests).toEqual([]);
+    folder.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(out.textContent).toBe('0 photos');
+    expect(out.adjacent).toEqual([unknown]);
+    expect(unknown.textContent).toContain(ui.en['editor.chrome.writeUnknown']);
+    expect([moves, lookups]).toEqual(retry ? [3, 2] : [2, 1]);
+  });
+
+  it.each(['pending', 'settled'])('keeps a late move count alongside the total of the %s destination query', async order => {
+    const held = Promise.withResolvers<unknown>();
+    const page = loadPage({ folders: ['Trips'], request: url => url === '/media/move' ? held.promise : undefined });
+    await showLibrary(page, [item('a'), item('b'), item('c')]);
+    tiles(page)[0]!.click();
+    page.el('moveSelected').click();
+    await page.flush();
+    page.el('folderTree').querySelectorAll('button')[1]!.click();
+    const folder = page.listRequests.shift()!;
+    if (order === 'settled') {
+      folder.resolve({ items: [item('d'), item('e')], total: 2 });
+      await page.flush();
+      expect(page.el('out').textContent).toBe('2 photos');
+    }
+    held.resolve(await reply({ ok: true, moved: 1 }));
+    await page.flush();
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').textContent).not.toContain('3 photos');
+    if (order === 'settled') expect(page.el('out').textContent).toContain('2 photos');
+    const reconciliation = page.listRequests.shift()!;
+    expect(reconciliation.url).toBe(folder.url);
+    reconciliation.resolve({ items: [item('d'), item('e')], total: 2 });
+    await page.flush();
+    if (order === 'pending') { folder.fail(503, 'superseded'); await page.flush(); }
+    expect(page.el('out').textContent).toBe('1 photo moved. · 2 photos');
+    expect(page.el('out').adjacent).toEqual([]);
+    const later = await uploadRefresh(page, 'new');
+    later.resolve({ items: [item('d'), item('e'), item('new')], total: 3 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe('1 photo moved. · 3 photos');
+    page.el('folderTree').querySelectorAll('button')[0]!.click();
+    await showLibrary(page, [item('a')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+  });
+
+  for (const action of ['Move', 'Move again']) {
+    it.each(['write first', 'list first', 'list failed'])(
+      action + ' uses the displayed selection while a new folder is pending (%s)', async order => {
+        const held = Promise.withResolvers<unknown>();
+        const retry = action === 'Move again';
+        let moves = 0;
+        const page = loadPage({ folders: ['Trips'], request: url => {
+          if (url === '/media/move') return ++moves === 1 && retry ? reply({}, 503) : held.promise;
+          if (url === '/media/lookup') return reply({ items: [{ key: 'a', folder: 'Observed' }] });
+        } });
+        const rows = [item('a'), item('b'), item('c')];
+        await showLibrary(page, rows);
+        tiles(page)[0]!.click();
+        let submit = page.el('moveSelected');
+        if (retry) {
+          submit.click();
+          await showLibrary(page, rows);
+          submit = page.el('out').adjacent[0]!.querySelectorAll('button')
+            .find(button => button.textContent === ui.en['editor.chrome.moveAgain'])!;
+        }
+        page.el('folderTree').querySelectorAll('button')[1]!.click();
+        const folder = page.listRequests.shift()!;
+        submit.click();
+        if (order === 'list first') folder.resolve({ items: [item('d')], total: 1 });
+        if (order === 'list failed') folder.fail(503, 'unavailable');
+        await page.flush();
+        held.resolve(await reply({ ok: true, moved: 1 }));
+        await page.flush();
+        const receipt = '1 photo moved.';
+        expect(page.el('out').textContent).toBe(receipt + (order === 'list first' ? ' · 1 photo'
+          : order === 'list failed' ? ' ' + ui.en['editor.chrome.mediaGridStale'] : ''));
+        expect(page.el('out').adjacent).toEqual([]);
+        const reconciliation = page.listRequests.shift()!;
+        const winner = await uploadRefresh(page, 'new');
+        expect(winner.url).toBe(folder.url);
+        winner.resolve({ items: [item('d'), item('new')], total: 2 });
+        await page.flush();
+        reconciliation.fail(503, 'superseded');
+        if (order === 'write first') folder.resolve({ items: [], total: 0 });
+        await page.flush();
+        expect(page.el('out').textContent).toBe(receipt + ' · 2 photos');
+        expect(page.el('bulkTools').hidden).toBe(true);
+        expect(moves).toBe(retry ? 2 : 1);
+      });
+  }
+
+  it.each(['Move', 'Move again'])('keeps the latest %s count when the other submission finishes last', async latest => {
+    const older = Promise.withResolvers<unknown>(), newer = Promise.withResolvers<unknown>();
+    const writes: string[][] = [];
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/media/move') {
+        writes.push(JSON.parse(init!.body!).keys);
+        if (writes.length === 1) return reply({}, 503);
+        return writes.length === 2 ? older.promise : newer.promise;
+      }
+      if (url === '/media/lookup') return reply({ items: [{ key: 'a', folder: 'Observed' }] });
+    } });
+    const rows = [item('a'), item('b')];
+    await showLibrary(page, rows);
+    tiles(page)[0]!.click();
+    page.el('moveSelected').click();
+    await showLibrary(page, rows);
+    const evidence = page.el('out').adjacent[0]!;
+    const again = evidence.querySelectorAll('button').find(b => b.textContent === ui.en['editor.chrome.moveAgain'])!;
+    tiles(page)[0]!.dispatch('keydown', { key: 'a', ctrlKey: true });
+    const move = page.el('moveSelected');
+    const retryLast = latest === 'Move again';
+    (retryLast ? move : again).click();
+    (retryLast ? again : move).click();
+    expect(writes).toEqual(retryLast ? [['a'], ['a', 'b'], ['a']] : [['a'], ['a'], ['a', 'b']]);
+    newer.resolve(await reply({ ok: true, moved: retryLast ? 1 : 2 }));
+    await showLibrary(page, rows);
+    const expected = retryLast ? '1 photo moved.' : '2 photos moved.';
+    expect(page.el('out').textContent).toBe(expected);
+    expect(page.el('out').adjacent).toHaveLength(1);
+    expect(evidence.isConnected).toBe(!retryLast);
+    older.resolve(await reply({ ok: true, moved: retryLast ? 2 : 1 }));
+    await page.flush();
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('out').textContent).toBe(expected);
+    await showLibrary(page, [item('b')]);
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.el('out').textContent).toBe(expected);
+  });
+
+  it.each([401, 403, 503])('does not revive an older count or erase the newer move’s evidence after HTTP %s', async status => {
+    const held = Promise.withResolvers<unknown>();
+    let moves = 0, lookups = 0;
+    const page = loadPage({ request: url => {
+      if (url === '/media/move') return ++moves === 1 ? held.promise : reply({ error: 'refused' }, status);
+      if (url === '/media/lookup') { lookups++; return reply({ items: [{ key: 'b', folder: 'Observed' }] }); }
+    } });
+    const rows = [item('a'), item('b')];
+    await showLibrary(page, rows);
+    for (const tile of [0, 1]) {
+      tiles(page)[tile]!.click();
+      page.el('moveSelected').click();
+    }
+    await page.flush();
+    if (status === 503) await showLibrary(page, rows);
+    const evidence = page.el('out').adjacent[1]!;
+    held.resolve(await reply({ ok: true, moved: 1 }));
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).not.toContain('moved');
+    expect(page.el('out').adjacent).toEqual([evidence]);
+    if (status === 401) {
+      expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+      expect(page.el('uploadQueue').querySelector('.upload-session')).not.toBeNull();
+    } else if (status === 403) expect(evidence.textContent).toContain('refused');
+    else {
+      expect(evidence.textContent).toContain('b: Observed');
+      expect(evidence.querySelectorAll('button').filter(button => !button.hidden && !button.disabled)
+        .map(button => button.textContent)).toEqual([ui.en['editor.chrome.writeCheckAgain'], ui.en['editor.chrome.moveAgain']]);
+    }
+    expect(lookups).toBe(status === 503 ? 1 : 0);
+    expect(moves).toBe(2);
+  });
+
+  it.each([[401, 'en'], [403, 'de']] as const)(
+    'keeps one HTTP %s retry refusal with the checked keys through refresh and reauthentication (%s)', async (status, locale) => {
+      const writes: unknown[] = [];
+      let lookups = 0;
+      const page = loadPage({ locale, folders: ['Trips'], request: (url, init) => {
+        if (url === '/media/move') {
+          writes.push(JSON.parse(init!.body!));
+          if (writes.length === 1) return reply({}, 503);
+          if (writes.length === 2 || (status === 403 && writes.length === 3)) return reply({ error: 'refused' }, status);
+          return reply({ ok: true, moved: 1 });
+        }
+        if (url === '/media/lookup') return reply({ items: [{ key: 'a', folder: ++lookups === 1 ? 'Observed' : 'Changed' }] });
+      } });
+      await showLibrary(page, [item('a')]);
+      tiles(page)[0]!.click();
+      page.el('moveTarget').value = 'Trips';
+      page.el('moveSelected').click();
+      await page.flush();
+      const refresh = page.listRequests.shift()!;
+      const panel = page.el('out').adjacent[0]!;
+      const [check, again] = panel.querySelectorAll('button');
+      const copy = ui[locale];
+      const refusal = copy['editor.chrome.moveRetryRejected'];
+      function expectRefusal() {
+        expect(panel.isConnected).toBe(true);
+        expect(panel.textContent.split(refusal)).toHaveLength(2);
+        expect(panel.textContent).toContain(copy['editor.chrome.moveStored']);
+        expect(panel.textContent).toContain(copy['editor.chrome.movePolicy']);
+        expect(panel.textContent).toContain('a: Observed');
+        expect(panel.querySelectorAll('button').filter(b => !b.hidden && !b.disabled).map(b => b.textContent))
+          .toEqual([copy['editor.chrome.writeCheckAgain'], copy['editor.chrome.moveAgain']]);
+        expect(page.el('out').textContent).not.toContain('refused');
+        expect(page.el('out').textContent).not.toContain(refusal);
+      }
+      again!.focus();
+      again!.click();
+      await page.flush();
+      expectRefusal();
+      refresh.resolve({ items: [], total: 0 });
+      await page.flush();
+      expectRefusal();
+      expect(page.el('bulkTools').hidden).toBe(true);
+      if (status === 401) {
+        expect(page.el('out').textContent).toContain(copy['editor.chrome.uploadNeedsAuth']);
+        page.el('uploadQueue').querySelectorAll('button').find(b => b.dataset.sessionAction === 'resume')!.click();
+        again!.click(); // still paused; no new request or lost refusal
+        expectRefusal();
+        await showLibrary(page, []);
+        expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+        expectRefusal();
+        expect(writes).toHaveLength(2);
+        expect(lookups).toBe(1);
+      } else {
+        again!.click();
+        expect(panel.textContent).not.toContain(refusal);
+        await page.flush();
+        expectRefusal();
+        expect(lookups).toBe(1);
+        check!.click();
+        expect(panel.textContent).not.toContain(refusal);
+        await showLibrary(page, []);
+        expect(panel.textContent).toContain('a: Changed');
+        expect(panel.textContent).not.toContain('a: Observed');
+        expect(panel.textContent).not.toContain(refusal);
+        expect(writes).toHaveLength(3);
+        expect(lookups).toBe(2);
+      }
+      again!.click();
+      expect(panel.textContent).not.toContain(refusal);
+      await showLibrary(page, []);
+      expect(writes).toHaveLength(status === 401 ? 3 : 4);
+      for (const write of writes) expect(write).toEqual({ keys: ['a'], folder: 'Trips' });
+      expect(page.el('out').adjacent).toEqual([]);
+      expect(page.el('out').textContent).toBe(copy['editor.chrome.moveOne']);
+    });
+
+  it.each(['focused Save', 'unfocused Save', 'focus then blur'])(
+    'does not reclaim temporary body focus for an older Move again after %s', async action => {
+      const retry = Promise.withResolvers<unknown>(), patch = Promise.withResolvers<unknown>();
+      let moves = 0;
+      const page = loadPage({ request: (url, init) => {
+        if (url === '/media/move') return ++moves === 1 ? reply({}, 503) : retry.promise;
+        if (url === '/media/lookup') return reply({ items: [{ key: 'a', folder: 'Observed' }] });
+        if (init?.method === 'PATCH') return patch.promise;
+      } });
+      const row = item('a');
+      await showLibrary(page, [row]);
+      tiles(page)[0]!.click();
+      page.el('moveSelected').click();
+      await showLibrary(page, [row]);
+      page.el('dTitle').value = 'Edited';
+      page.el('detail').dispatch('input');
+      const again = page.el('out').adjacent[0]!.querySelectorAll('button')[1]!;
+      again.focus();
+      again.click();
+      again.blur(); // hidden by the pending retry
+      const save = page.el('dSave');
+      if (action === 'focus then blur') {
+        page.el('fSearch').focus();
+        page.el('fSearch').blur();
+      } else {
+        if (action === 'focused Save') save.focus();
+        save.click();
+        expect(save.disabled).toBe(true);
+        save.blur(); // disabling a focused button drops focus to the body
+      }
+      retry.resolve(await reply({ ok: true, moved: 1 }));
+      await showLibrary(page, [row]);
+      expect(page.el('out').adjacent).toEqual([]);
+      expect(page.activeElement()).toBeNull();
+      expect(page.el('dTitle').value).toBe('Edited');
+      if (action === 'focus then blur') return;
+      const saved = { ...row, title: 'Edited', conditionalVersion: 1 };
+      patch.resolve(await reply(saved));
+      await showLibrary(page, [saved]);
+      expect(page.el('out').textContent).toContain(ui.en['editor.chrome.mediaConditionalSaved']);
+      expect(page.activeElement()).toBe(action === 'focused Save' ? page.el('dSave') : null);
+    });
+
+  it('retires only the successful move, including manual retries, and hands off only lost focus', async () => {
+    const writes: unknown[] = [], lookups: unknown[] = [];
+    const retry = Promise.withResolvers<unknown>();
+    const page = loadPage({ folders: ['Trips'], request: (url, init) => {
+      if (url === '/media/move') {
+        writes.push(JSON.parse(init!.body!));
+        if (writes.length <= 2) return reply({ error: 'lost' }, 503);
+        if (writes.length === 4) return retry.promise;
+        return reply({ ok: true, moved: 1 });
+      }
+      if (url === '/media/lookup') {
+        const body = JSON.parse(init!.body!);
+        lookups.push(body);
+        return reply({ items: [{ key: body.keys[0], folder: 'Observed' }] });
+      }
+    } });
+    const rows = [item('a'), item('b'), item('c')];
+    await showLibrary(page, rows);
+    for (const index of [0, 1, 2]) {
+      tiles(page)[index]!.click();
+      page.el('moveTarget').value = 'Trips';
+      page.el('moveSelected').click();
+      await showLibrary(page, rows);
+    }
+    const [first, second] = page.el('out').adjacent;
+    expect(page.el('out').adjacent).toHaveLength(2);
+    expect(first!.textContent).toContain('a: Observed');
+    expect(second!.textContent).toContain('b: Observed');
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+    const again = (panel: FakeNode) => panel.querySelectorAll('button').find(b => b.textContent === 'Move again')!;
+    again(first!).focus();
+    again(first!).click();
+    page.el('fSearch').focus();
+    retry.resolve(await reply({ ok: true, moved: 0 }));
+    await showLibrary(page, []);
+    expect(page.el('out').adjacent).toEqual([second]);
+    expect(second!.textContent).toContain('b: Observed');
+    expect(page.el('out').textContent).toBe('0 photos moved.');
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+    expect(page.el('bulkTools').hidden).toBe(true);
+    again(second!).focus();
+    again(second!).click();
+    await showLibrary(page, []);
+    expect(page.activeElement()).toBe(page.el('emptyChoosePhotos'));
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+    expect(lookups).toEqual([{ keys: ['a'] }, { keys: ['b'] }]);
+    expect(writes).toEqual(['a', 'b', 'c', 'a', 'b'].map(key => ({ keys: [key], folder: 'Trips' })));
+  });
+
+  it.each([
+    [{ ok: 1, moved: 1 }, [{ key: 'a', folder: '' }, { key: 'a', folder: '' }]],
+    [{ ok: true, moved: -1 }, [{ key: 'a', folder: '' }, { key: 'c', folder: 'Other' }]],
+    [{ ok: true, moved: 3 }, [{ key: 'a', folder: '' }, { key: 'b', missing: true, folder: 'Other' }]],
+    [{ ok: true, moved: 1.5 }, [{ key: 'a', folder: '' }, { key: 'b', missing: 'yes', folder: '' }]],
+    [{ ok: true, moved: '2' }, [{ key: 'a', folder: '' }, null]],
+  ])('probes malformed acknowledgement %j only once and refuses malformed selected-key evidence', async (ack, items) => {
+    const requests: string[] = [];
+    const page = loadPage({ request: url => {
+      if (url === '/media/move' || url === '/media/lookup') {
+        requests.push(url);
+        return reply(url === '/media/move' ? ack : { items });
+      }
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    tiles(page)[0]!.dispatch('keydown', { key: 'a', ctrlKey: true });
+    page.el('moveSelected').click();
+    await page.flush();
+    expect(requests).toEqual(['/media/move', '/media/lookup']);
+    expect(page.listRequests).toEqual([]);
+    expect(page.el('out').textContent).not.toMatch(/moved/i);
+    const panel = page.el('out').adjacent[0]!;
+    expect(panel.textContent).toContain(ui.en['editor.chrome.writeUnknown']);
+    expect(panel.querySelectorAll('li')).toEqual([]);
+    expect(panel.querySelectorAll('button').map(button => button.hidden)).toEqual([false, true]);
+  });
+
+  it('keeps a move through a failed winning upload refresh, a later upload, selection pruning and encoding', async () => {
+    const page = loadPage({ request: url => url === '/media/move' ? reply({ ok: true, moved: 1 }) : undefined });
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    page.el('moveSelected').focus();
+    page.el('moveSelected').click();
+    await page.flush();
+    const stale = page.listRequests.shift()!;
+    const winner = await uploadRefresh(page, 'one');
+    winner.fail(503, 'unavailable');
+    await page.flush();
+    stale.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe('1 photo moved. ' + ui.en['editor.chrome.mediaGridStale']);
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('selCount').textContent).toBe('1 selected');
+    const later = await uploadRefresh(page, 'two');
+    later.resolve({ items: [processing('one'), item('two')], total: 2 });
+    await page.flush();
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+    expect(page.el('bulkTools').hidden).toBe(true);
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+    page.rows.set('one', item('one'));
+    await runPoll(page);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').textContent).toContain('1 photo ready.');
+  });
+
   it('uses a single selected-key lookup, not a filtered page, and retains Unknown for incomplete evidence', async () => {
     let moves = 0; const lookups: unknown[] = []; let complete = false;
     const page = loadPage({ request: (url, init) => {
@@ -1640,6 +2380,147 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('bulkTools').hidden).toBe(true);
     expect(page.el('detail').dataset.key).toBeUndefined();
     expect(page.el('aiAll').disabled).toBe(true);
+    expect(page.el('out').textContent).toBe(useStored ? '0 photos' : ui.en['editor.chrome.mediaConditionalSaved']);
+  });
+
+  it.each(['Save', 'Use mine', 'Use stored', 'no-op'])(
+    'keeps only confirmed success when the row has already left the grid before %s', async action => {
+      const conflict = action === 'Use mine' || action === 'Use stored';
+      const current = { ...item('a'), title: 'Elsewhere' };
+      let writes = 0;
+      const page = loadPage({ request: (_url, init) => {
+        if (init?.method === 'PATCH' && ++writes === 1 && conflict) return response(409, { error: 'media_changed', current });
+      } });
+      await open(page);
+      change(page, 'dTitle', 'Submitted');
+      await relist(page, []);
+      if (action === 'no-op') change(page, 'dTitle', 'a');
+      page.el('dSave').focus();
+      page.el('dSave').click();
+      await page.flush();
+      if (conflict) {
+        const choice = page.el(action === 'Use mine' ? 'dUseMine' : 'dUseStored');
+        choice.focus();
+        choice.click();
+        await page.flush();
+      }
+      const confirmed = action === 'Save' || action === 'Use mine';
+      const expected = confirmed ? ui.en['editor.chrome.mediaConditionalSaved'] : '0 photos';
+      expect(page.el('detail').hidden).toBe(true);
+      expect(page.activeElement()).toBe(page.el('emptyChoosePhotos'));
+      expect(page.el('out').textContent).toBe(expected);
+      expect(writes).toBe(Number(conflict) + Number(confirmed));
+      if (action !== 'no-op') await showLibrary(page, []);
+      expect(page.listRequests).toEqual([]);
+      expect(page.el('out').textContent).toBe(expected);
+      const refresh = await uploadRefresh(page, 'new');
+      refresh.resolve({ items: [current, item('new')], total: 2 });
+      await page.flush();
+      expect(page.el('out').textContent).toBe(confirmed ? expected : '2 photos');
+      expect(page.el('detail').hidden).toBe(true);
+      tiles(page)[0]!.click();
+      expect(page.el('out').textContent).toBe('2 photos');
+      expect(page.el('dTitle').value).toBe('Elsewhere');
+      expect(page.el('dCompare').textContent).toBe('');
+    });
+
+  for (const order of ['list first', 'write first', 'list failed']) {
+    it.each(['grid', 'empty', 'moved'])(
+      'keeps a save submitted during search when the photo disappears (' + order + ', focus: %s)', async focus => {
+        const held = Promise.withResolvers<unknown>();
+        const page = loadPage({ request: (_url, init) => init?.method === 'PATCH' ? held.promise : undefined });
+        await open(page, item('a'), [item('b'), item('c')]);
+        change(page, 'dTitle', 'Submitted');
+        page.el('fSearch').value = 'dawn';
+        page.el('fSearch').dispatch('input');
+        runTimers(page.timers);
+        const search = page.listRequests.shift()!;
+        page.el('dSave').focus();
+        page.el('dSave').click();
+        const items = focus === 'empty' ? [] : [item('dawn')];
+        const result = { items, total: items.length };
+        const saved = ui.en['editor.chrome.mediaConditionalSaved'];
+        const status = saved + (items.length ? ' · 1 photo' : ' · 0 photos');
+        const outsideGrid = focus === 'moved' ? page.el('fSearch') : focus === 'empty' ? page.el('emptyChoosePhotos') : null;
+        if (order === 'list first') search.resolve(result);
+        if (order === 'list failed') search.fail(503, 'unavailable');
+        await page.flush();
+        expect(page.el('dTitle').value).toBe('Submitted');
+        if (order === 'list first' && focus === 'moved') page.el('fSearch').focus();
+        held.resolve(await response(200, { ...item('a'), title: 'Submitted', conditionalVersion: 1 }));
+        await page.flush();
+        if (order === 'list first') {
+          expect(page.el('out').textContent).toBe(status);
+          expect(page.activeElement()).toBe(outsideGrid || tiles(page)[0]);
+        } else {
+          expect(page.el('out').textContent).toBe(saved + (order === 'list failed' ? ' ' + ui.en['editor.chrome.mediaGridStale'] : ''));
+          expect(page.activeElement()).toBe(page.el('dSave'));
+          if (focus === 'moved') page.el('fSearch').focus();
+        }
+        const reconciliation = page.listRequests.shift()!;
+        expect(reconciliation.url).toBe(search.url);
+        if (order === 'list failed') reconciliation.resolve(result);
+        else {
+          const winner = await uploadRefresh(page, 'one');
+          winner.resolve(result);
+          await page.flush();
+          reconciliation.fail(503, 'obsolete');
+          if (order === 'write first') search.resolve({ items: [item('a')], total: 99 });
+        }
+        await page.flush();
+        expect(page.el('out').textContent).toBe(status);
+        expect(page.el('detail').hidden).toBe(true);
+        expect(page.el('bulkTools').hidden).toBe(true);
+        expect(page.activeElement()).toBe(outsideGrid || tiles(page)[0]);
+        const later = await uploadRefresh(page, 'two');
+        later.resolve({ items: [item('dawn'), item('two')], total: 2 });
+        await page.flush();
+        expect(page.el('out').textContent).toBe(saved + ' · 2 photos');
+        expect(page.activeElement()).toBe(focus === 'moved' ? page.el('fSearch') : tiles(page)[0]);
+        if (focus === 'grid') tiles(page)[1]!.click();
+        else {
+          page.el('fAlt').value = 'missing';
+          page.el('fAlt').dispatch('change');
+          expect(page.el('out').textContent).not.toContain(saved);
+          await showLibrary(page, [item('a'), item('two')]);
+        }
+        expect(page.el('out').textContent).toBe('2 photos');
+      });
+  }
+
+  it('keeps newer input and its conditional base when a pending filter removes the saved row', async () => {
+    const held = Promise.withResolvers<unknown>();
+    let writes = 0;
+    const page = loadPage({ request: (_url, init) => {
+      if (init?.method === 'PATCH' && ++writes === 1) return held.promise;
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Submitted');
+    page.el('fStatus').value = 'failed';
+    page.el('fStatus').dispatch('change');
+    page.el('dSave').click();
+    const title = page.el('dTitle');
+    title.focus();
+    change(page, 'dTitle', 'Newer');
+    title.setSelectionRange(1, 4);
+    await showLibrary(page, []);
+    const stored = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    page.rows.set('a', stored);
+    held.resolve(await response(200, stored));
+    await showLibrary(page, []);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer'] + ' · 0 photos');
+    expect(page.el('dTitle')).toBe(title);
+    expect(page.activeElement()).toBe(title);
+    expect([title.value, title.selectionStart, title.selectionEnd]).toEqual(['Newer', 1, 4]);
+    expect(page.el('dUnsaved').hidden).toBe(false);
+    page.el('dSave').focus();
+    page.el('dSave').click();
+    await showLibrary(page, []);
+    expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+      version: 1, patch: { title: 'Newer' }, expect: { title: 'Submitted' },
+    } }]);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.activeElement()).toBe(page.el('emptyChoosePhotos'));
   });
 
   it('refreshes saved titles and ordering without replacing edits made during the listing read', async () => {
@@ -1657,6 +2538,7 @@ describe('media conditional save recovery in real consumers', () => {
     expect(caption.value).toBe('Newer unsaved caption');
     expect(page.activeElement()).toBe(caption);
     expect(page.el('dUnsaved').hidden).toBe(false);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalSaved']);
     page.el('dSave').click(); await page.flush();
     expect(page.patches.map(entry => entry.body)).toEqual([
       { conditional: { version: 1, patch: { title: 'Zulu' }, expect: { title: 'a' } } },
@@ -1831,6 +2713,278 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('dTitle').value).toBe('Newer');
     expect(page.el('dUnsaved').hidden).toBe(false);
     expect(page.el('dCompare').textContent).toContain('Intended value stored');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+  });
+
+  for (const newer of [false, true]) {
+    it.each(['ordinary', 'upload wins', 'list fails', 'folders fail'])(
+      'keeps the held PATCH result and next baseline after %s and a later upload (newer edits: ' + newer + ')', async order => {
+        const held = Promise.withResolvers<unknown>();
+        const writes: unknown[] = [];
+        const stored = { ...item('a'), title: 'Submitted', folder: 'Elsewhere', conditionalVersion: 1 };
+        let failFolders = order === 'folders fail';
+        const page = loadPage({ request: (url, init) => {
+          if (url === '/media/folders' && failFolders && writes.length) {
+            failFolders = false;
+            return response(503, {});
+          }
+          if (init?.method !== 'PATCH') return;
+          writes.push(JSON.parse(init.body!));
+          return writes.length === 1 ? held.promise : response(200, { ...stored, title: 'Next' });
+        } });
+        await open(page);
+        change(page, 'dTitle', 'Submitted');
+        page.el('dSave').focus();
+        page.el('dSave').click();
+        await page.flush();
+        const title = page.el('dTitle');
+        if (newer) {
+          title.focus();
+          change(page, 'dTitle', 'Next');
+          title.setSelectionRange(1, 3);
+        }
+        held.resolve(await response(200, stored));
+        await page.flush();
+        const expected = newer ? ui.en['editor.chrome.mediaConditionalNewer'] : ui.en['editor.chrome.mediaConditionalSaved'];
+        expect(page.el('out').textContent).toBe(expected);
+        const listing = page.listRequests.shift()!;
+        if (order === 'upload wins') {
+          const winner = await uploadRefresh(page, 'one');
+          winner.resolve({ items: [item('one'), stored], total: 2 });
+          await page.flush();
+          listing.fail(503, 'obsolete');
+        } else if (order === 'list fails') listing.fail(503, 'unavailable');
+        else listing.resolve({ items: [stored], total: 1 });
+        await page.flush();
+        const failed = order === 'list fails' || order === 'folders fail';
+        expect(page.el('out').textContent).toBe(expected + (failed ? ' ' + ui.en['editor.chrome.mediaGridStale'] : ''));
+        expect(page.activeElement()).toBe(newer ? title : page.el('dSave'));
+        expect(page.el('dTitle').value).toBe(newer ? 'Next' : 'Submitted');
+        expect(page.el('dUnsaved').hidden).toBe(!newer);
+        const later = await uploadRefresh(page, 'two');
+        later.resolve({ items: [stored, item('two')], total: 2 });
+        await page.flush();
+        expect(page.el('out').textContent).toBe(expected);
+        expect(page.activeElement()).toBe(newer ? title : page.el('dSave'));
+        if (newer) {
+          expect(page.el('dTitle')).toBe(title);
+          expect([title.selectionStart, title.selectionEnd]).toEqual([1, 3]);
+        } else change(page, 'dTitle', 'Next');
+        page.el('dSave').click();
+        expect(page.el('out').textContent).not.toContain(expected);
+        await page.flush();
+        expect(writes).toEqual([
+          { conditional: { version: 1, patch: { title: 'Submitted' }, expect: { title: 'a' } } },
+          { conditional: { version: 1, patch: { title: 'Next' }, expect: { title: 'Submitted' } } },
+        ]);
+        await showLibrary(page, [{ ...stored, title: 'Next' }]);
+        expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved']);
+        expect(page.el('dUnsaved').hidden).toBe(true);
+      });
+  }
+
+  it.each([
+    ['pending', false], ['settled', false], ['pending', true], ['settled', true],
+  ] as const)('shows the %s search total with a late save and a current move (newer edits: %s)', async (order, newer) => {
+    const held = Promise.withResolvers<unknown>();
+    let moves = 0, saves = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'PATCH' && ++saves === 1) return held.promise;
+      if (url === '/media/move') return ++moves === 1 ? response(503, {}) : response(200, { ok: true, moved: 1 });
+      if (url === '/media/lookup') return response(200, { items: [{ key: 'a', folder: 'Observed' }] });
+    } });
+    await open(page);
+    page.el('moveSelected').click();
+    await showLibrary(page, [item('a')]);
+    const evidence = page.el('out').adjacent[0]!;
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    const title = page.el('dTitle');
+    if (newer) change(page, 'dTitle', 'Next');
+    page.el('fSearch').value = 'dawn';
+    page.el('fSearch').dispatch('input');
+    runTimers(page.timers);
+    const search = page.listRequests.shift()!;
+    expect(search.url).toContain('q=dawn');
+    if (order === 'settled') {
+      search.resolve({ items: [item('a'), item('b')], total: 2 });
+      await page.flush();
+    }
+    const stored = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    held.resolve(await response(200, stored));
+    await page.flush();
+    const receipt = newer ? ui.en['editor.chrome.mediaConditionalNewer'] : ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(receipt + (order === 'settled' ? ' · 2 photos' : ''));
+    expect(page.listRequests[0]!.url).toBe(search.url);
+    await showLibrary(page, [stored, item('b')]);
+    if (order === 'pending') { search.resolve({ items: [], total: 0 }); await page.flush(); }
+    expect(page.el('out').textContent).toBe(receipt + ' · 2 photos');
+    page.el('moveSelected').click();
+    await showLibrary(page, [stored, item('b')]);
+    expect(page.el('out').textContent).toBe(receipt + ' 1 photo moved. · 2 photos');
+    expect(page.el('out').adjacent).toEqual([evidence]);
+    expect(evidence.textContent).toContain('a: Observed');
+    expect(page.el('dUnsaved').hidden).toBe(!newer);
+    if (newer) {
+      expect(page.el('dTitle')).toBe(title);
+      expect(title.value).toBe('Next');
+    } else change(page, 'dTitle', 'Next');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+      version: 1, patch: { title: 'Next' }, expect: { title: 'Submitted' },
+    } }]);
+  });
+
+  it('retires a move and detached save together without erasing an independent encoding notice', async () => {
+    const page = loadPage({ request: url => url === '/media/move' ? response(200, { ok: true, moved: 1 }) : undefined });
+    await open(page);
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    await page.flush();
+    await showLibrary(page, [page.rows.get('a')!]);
+    page.el('moveSelected').click();
+    await showLibrary(page, [processing('b')]);
+    expect(page.el('detail').hidden).toBe(true);
+    page.rows.set('b', item('b'));
+    await runPoll(page);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalSaved'] + ' 1 photo moved. 1 photo ready.');
+    page.el('fStatus').value = 'ready';
+    page.el('fStatus').dispatch('change');
+    expect(page.el('out').textContent).toBe('1 photo ready.');
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+  });
+
+  it('retires a reconciled receipt on search without clearing newer edits or another move’s evidence', async () => {
+    let moves = 0;
+    const held = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/media/move') return ++moves === 1 ? response(503, {}) : response(200, { ok: true, moved: 1 });
+      if (url === '/media/lookup') return response(200, { items: [{ key: 'a', folder: 'Observed' }] });
+      if (init?.method === 'PATCH') return held.promise;
+    } });
+    await open(page);
+    page.el('moveSelected').click();
+    await showLibrary(page, [item('a')]);
+    const evidence = page.el('out').adjacent[0]!;
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    await page.flush();
+    change(page, 'dTitle', 'Still editing');
+    const stored = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    held.resolve(await response(200, stored));
+    await showLibrary(page, [stored]);
+    page.el('moveSelected').click();
+    await showLibrary(page, [stored]);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    page.el('fSearch').value = 'dawn';
+    page.el('fSearch').dispatch('input');
+    runTimers(page.timers);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
+    await showLibrary(page, []);
+    const status = page.el('out').textContent;
+    expect(status).toContain('0 photos');
+    expect(status).not.toContain('moved');
+    expect(status).toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+    expect(page.el('dTitle').value).toBe('Still editing');
+    expect(page.el('out').adjacent).toEqual([evidence]);
+    expect(evidence.textContent).toContain('a: Observed');
+    expect(evidence.querySelectorAll('button').filter(button => !button.hidden && !button.disabled)
+      .map(button => button.textContent)).toEqual([ui.en['editor.chrome.writeCheckAgain'], ui.en['editor.chrome.moveAgain']]);
+    expect(moves).toBe(2);
+    page.el('fAlt').value = 'missing';
+    page.el('fAlt').dispatch('change');
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer'] + ' · 1 photo');
+  });
+
+  it('keeps newer edits and session recovery visible when a pending move succeeds, without replaying writes', async () => {
+    const patch = Promise.withResolvers<unknown>(), move = Promise.withResolvers<unknown>();
+    const writes: string[] = [];
+    let expired = false;
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/auth/me' && expired) return response(401, {});
+      if (init?.method === 'PATCH') { writes.push('PATCH'); return patch.promise; }
+      if (url === '/media/move') { writes.push('move'); return move.promise; }
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Submitted');
+    page.el('dSave').click();
+    await page.flush();
+    change(page, 'dTitle', 'Still mine');
+    const stored = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    patch.resolve(await response(200, stored));
+    await page.flush();
+    const superseded = page.listRequests.shift()!;
+    page.el('moveSelected').click();
+    await page.flush();
+    expired = true;
+    page.focus();
+    await page.flush();
+    resumeButton(page).focus();
+    move.resolve(await response(200, { ok: true, moved: 1 }));
+    await showLibrary(page, [{ ...stored, folder: 'Trips' }]);
+    superseded.resolve({ items: [], total: 0 });
+    await page.flush();
+    expect(page.el('out').textContent).toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+    expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').adjacent).toEqual([]);
+    expect(page.el('dTitle').value).toBe('Still mine');
+    expect(page.el('dUnsaved').hidden).toBe(false);
+    expect(page.activeElement()).toBe(resumeButton(page));
+    expect(page.el('selCount').textContent).toBe('1 selected');
+    page.el('moveSelected').click();
+    await page.flush();
+    expect(writes).toEqual(['PATCH', 'move']);
+    expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el('out').textContent).toContain('1 photo moved.');
+    expect(page.el('out').adjacent).toEqual([]);
+  });
+
+  it.each(['dUseMine', 'detail'])('preserves an unresolved comparison across a move with focus on %s', async focus => {
+    const current = { ...item('a'), title: 'Other' };
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'PATCH') return response(409, { current });
+      if (url === '/media/move') return response(200, { ok: true, moved: 1 });
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Local');
+    page.el('dSave').click();
+    await page.flush();
+    const target = page.el(focus);
+    page.el('moveSelected').click();
+    target.focus();
+    await showLibrary(page, [{ ...current, folder: 'Moved' }]);
+    expect(page.activeElement()).toBe(target);
+    expect(page.el('dCompare').textContent).toContain('Another value stored');
+    expect(page.el('dTitle').value).toBe('Local');
+    expect(page.el('out').textContent).toBe('1 photo moved.');
+  });
+
+  it.each(['close', 'switch', 'reopen', 'edit', 'save again'])('expires a clean save on %s before its listing settles', async action => {
+    const page = loadPage();
+    await open(page, item('a'), [item('b')]);
+    change(page, 'dTitle', 'New title');
+    page.el('dSave').click();
+    await page.flush();
+    const saved = ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(saved);
+    if (action === 'close' || action === 'reopen') page.el('detailBack').click();
+    if (action === 'switch') tiles(page)[1]!.click();
+    if (action === 'reopen') tiles(page)[0]!.click();
+    if (action === 'edit') change(page, 'dTitle', 'Still editing');
+    if (action === 'save again') page.el('dSave').click();
+    expect(page.el('out').textContent).not.toContain(saved);
+    await showLibrary(page, [page.rows.get('a')!, item('b')]);
+    expect(page.el('out').textContent).not.toContain(saved);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+    if (action === 'edit') expect(page.el('dTitle').value).toBe('Still editing');
+    if (action === 'switch') expect(page.el('detail').dataset.key).toBe('b');
+    if (action === 'close') expect(page.el('detail').hidden).toBe(true);
   });
 
   it('keeps newer edits after a valid acknowledgement and rejects unversioned success', async () => {
@@ -1853,40 +3007,231 @@ describe('media conditional save recovery in real consumers', () => {
       expect(page.el('dTitle').value).toBe('Newer');
       expect(page.el('dUnsaved').hidden).toBe(false);
       expect(reads).toBe(0);
-      if (!marker) expect(page.el('dCompare').textContent).toContain('Compatible software is required');
+      if (!marker) {
+        expect(page.el('dCompare').textContent).toContain('Compatible software is required');
+        expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
+      } else {
+        expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
+        page.confirmAnswer.value = true;
+        page.el('detailBack').click();
+        await page.flush();
+        tiles(page)[0]!.click();
+        page.listRequests.shift()!.fail(503, 'unavailable');
+        await page.flush();
+        expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaGridStale']);
+      }
     }
   });
 
-  it.each([false, true])('keeps a reopened panel aligned without reverting acknowledged title (new edit: %s)', async (edited) => {
+  it.each([
+    ['click', 'clean', ''], ['click', 'edited', ''],
+    ['Enter', 'clean', ''], ['Enter', 'edited', ''],
+    ['tap', 'clean', ''], ['tap', 'focused', ''],
+    ['Enter', 'clean', 'detailBack'], ['Enter', 'clean', 'dViewer'],
+    ['Enter', 'clean', 'dVersionsLabel'], ['Enter', 'clean', 'dSave'],
+    ['tap', 'clean', 'dSuggest'], ['tap', 'clean', 'dFolder'], ['tap', 'clean', 'dDelete'],
+  ])('reconciles a reopened form only from the winning list (%s, %s, %s)', async (via, form, control) => {
     const pending = Promise.withResolvers<unknown>();
     let writes = 0;
-    const page = loadPage({ request: (_url, init) => {
+    const page = loadPage({ mobile: via === 'tap', request: (_url, init) => {
       if (init?.method === 'PATCH' && ++writes === 1) return pending.promise;
     } });
-    await open(page, item('a'), [item('b')]);
+    await open(page, { ...item('a'), title: 'Original' }, [item('b')]);
     const choose = async (key: string) => {
-      page.el('grid').querySelectorAll('.media-cell').find(cell => cell.dataset.key === key)!.dispatch('click');
+      const tile = tiles(page).find(cell => cell.dataset.key === key)!;
+      if (via === 'Enter') tile.dispatch('keydown', { key: 'Enter' });
+      else tile.click();
       await page.flush();
     };
     change(page, 'dTitle', 'Submitted');
+    page.el('dSave').focus();
     page.el('dSave').click(); await page.flush();
     page.confirmAnswer.value = true;
     await choose('b'); await choose('a');
-    const pendingDisabled = page.el('dSave').disabled;
-    if (edited) change(page, 'dCapDe', 'Reopened caption');
-    const acknowledged = { ...item('a'), title: 'Submitted', conditionalVersion: 1 };
+    expect(page.el('dSave').disabled).toBe(true);
+    if (via !== 'click') expect(page.activeElement()).toBe(page.el('detail'));
+    const title = page.el('dTitle');
+    if (form === 'focused') { title.focus(); title.setSelectionRange(1, 4); }
+    if (form === 'edited') change(page, 'dCapDe', 'Reopened caption');
+    const acknowledged = { ...item('a'), title: 'Submitted', conditionalVersion: 1,
+      changedDescriptions: { de: { alt: false, caption: false }, en: { alt: false, caption: false } } };
     page.rows.set('a', acknowledged);
     pending.resolve(await response(200, acknowledged)); await page.flush();
-    expect(page.el('dTitle').value).toBe(edited ? 'a' : 'Submitted');
-    expect(page.el('dCapDe').value).toBe(edited ? 'Reopened caption' : '');
-    expect(page.el('dUnsaved').hidden).toBe(!edited);
-    expect(pendingDisabled).toBe(true);
+    expect(page.el('dTitle').value).toBe('Original'); // A discarded form's PATCH cannot seed the new form.
+    expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.activeElement()).not.toBe(page.el('dSave'));
+    if (control) page.el(control).focus();
+    await showLibrary(page, [acknowledged, item('b')]);
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.el('dImpact').textContent).not.toContain(ui.en['editor.chrome.mediaImpactUnchanged']);
+    expect(tiles(page)[0]!.textContent).toContain('Submitted');
+    expect(page.el('dTitle').value).toBe(form === 'clean' ? 'Submitted' : 'Original');
+    expect(page.el('dCapDe').value).toBe(form === 'edited' ? 'Reopened caption' : '');
+    expect(page.el('dUnsaved').hidden).toBe(form !== 'edited');
+    if (form === 'focused') {
+      expect(page.activeElement()).toBe(title);
+      expect([title.selectionStart, title.selectionEnd]).toEqual([1, 4]);
+    } else if (control) expect(page.activeElement()).toBe(page.el(control));
+    else if (via !== 'click') expect(page.activeElement()).toBe(page.el('detail'));
+    if (control === 'dDelete') {
+      page.confirmAnswer.value = false;
+      page.el(control).click();
+      await page.flush();
+      expect(page.confirms.at(-1)).toContain('"Submitted"');
+      expect(page.deletions).toEqual([]);
+    }
+    if (form === 'clean' && via !== 'click') {
+      change(page, 'dTitle', 'Next title');
+      page.el('dSave').click(); await page.flush();
+      expect(page.patches).toEqual([{ url: '/media/items/a', body: { conditional: { version: 1,
+        patch: { title: 'Next title' }, expect: { title: 'Submitted' } } } }]);
+      return;
+    }
     change(page, 'dCapDe', 'Next caption');
     page.el('dSave').click(); await page.flush();
     expect(page.patches).toEqual([{ url: '/media/items/a', body: { conditional: { version: 1,
       patch: { caption: { de: 'Next caption' } }, expect: { caption: { de: '' } } } } }]);
     expect(page.rows.get('a')?.title).toBe('Submitted');
     expect(page.rows.get('a')?.caption.de).toBe('Next caption');
+  });
+
+  it.each([
+    ['Tab', '', 'B'], ['Enter', '', 'B'], [' ', '', 'B'], ['click', '', 'B'],
+    ['Escape', 'End', 'B'], ['toggle', 'End', 'B'], ['outside', 'End', 'B'],
+    ['Tab', 'ArrowDown', 'B'], ['click', 'ArrowDown', 'B'],
+    ['Tab', 'End', 'C'], ['Enter', 'End', 'C'], ['click', 'End', 'C'],
+    ['Tab', 'dirty', 'A'], ['Enter', 'dirty', 'A'],
+  ])('keeps folder intent through a discarded save and relist: %s after %s → %s', async (exit, move, expected) => {
+    const dom = new Window({ url: 'https://app.example/admin/media.html' });
+    try {
+      const pending = Promise.withResolvers<unknown>();
+      const folders = ['A', 'B', 'C'];
+      let writes = 0;
+      const page = loadPage({ dom, folders, request: (_, init) => {
+        if (init?.method === 'PATCH' && ++writes === 1) return pending.promise;
+      } });
+      const el = (id: string) => dom.document.querySelector<HTMLElement>('#' + id)!;
+      const choose = async (key: string) => {
+        el('grid').querySelector<HTMLElement>(`[data-key="${key}"]`)!.click();
+        await page.flush();
+      };
+      const press = (key: string) => el('dFolder-combo').dispatchEvent(
+        new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      const title = (value: string) => {
+        const input = el('dTitle') as HTMLInputElement;
+        input.value = value;
+        input.dispatchEvent(new dom.Event('input', { bubbles: true }));
+      };
+      const original = { ...item('a'), title: 'Original', folder: 'A' };
+      await showLibrary(page, [original, item('b')]);
+      await choose('a');
+      el('dFolder-combo').focus();
+      press(' '); press('ArrowDown'); press('Enter');
+      el('dSave').click(); await page.flush();
+      page.confirmAnswer.value = true;
+      await choose('b'); await choose('a');
+      expect(page.confirms).toHaveLength(1);
+      if (move === 'dirty') title('Draft');
+      const combo = el('dFolder-combo');
+      combo.focus();
+      press(' ');
+      if (move && move !== 'dirty') press(move);
+      const moved = { ...original, folder: 'B', conditionalVersion: 1,
+        changedDescriptions: { de: { alt: false, caption: false }, en: { alt: false, caption: false } } };
+      // Option indices can shift while the author is navigating the menu.
+      if (move === 'End') folders.splice(1, 0, 'Alps');
+      pending.resolve(await response(200, moved));
+      await page.flush();
+      await showLibrary(page, [{ ...moved, title: 'Updated' }, item('b')]);
+      expect(dom.document.activeElement === combo).toBe(true);
+      expect(combo.getAttribute('aria-expanded')).toBe('true');
+      expect(combo.textContent).toBe('A');
+      expect(el(combo.getAttribute('aria-activedescendant')!).textContent)
+        .toBe(move === 'End' ? 'C' : move === 'ArrowDown' ? 'B' : 'A');
+      expect((el('dTitle') as HTMLInputElement).value).toBe(move === 'dirty' ? 'Draft' : 'Updated');
+
+      if (exit === 'click') el(combo.getAttribute('aria-activedescendant')!).click();
+      else if (exit === 'toggle') combo.click();
+      else if (exit === 'outside') el('dSave').dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true }));
+      else press(exit);
+      await page.flush();
+      expect(combo.getAttribute('aria-expanded')).toBe('false');
+      expect(combo.textContent).toBe(expected);
+      expect(el('dUnsaved').hidden).toBe(expected === 'B');
+      title('Next title');
+      el('dSave').click(); await page.flush();
+      expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+        version: 1, patch: { title: 'Next title', ...(expected === 'C' ? { folder: 'C' } : {}) },
+        expect: { title: move === 'dirty' ? 'Original' : 'Updated', ...(expected === 'C' ? { folder: 'A' } : {}) },
+      } }]);
+    } finally {
+      await dom.happyDOM.close();
+    }
+  });
+
+  it.each([false, true])('holds only the focused leaf until the first edit or blur (typed: %s)', async typed => {
+    const page = loadPage();
+    await open(page, { ...item('a'), alt: { de: 'Vorher', en: 'Original' } });
+    const input = page.el('dAltEn');
+    input.focus();
+    input.setSelectionRange(1, 4);
+    const fresh = { ...item('a'), title: 'Updated', folder: 'Moved', tags: ['sea', 'lion'],
+      alt: { de: 'Neu', en: 'Latest' }, caption: { de: 'Bild', en: 'Photo' } };
+    await relist(page, [{ ...fresh, alt: { ...fresh.alt, en: 'Earlier' } }]);
+    page.rows.set('a', fresh);
+    await relist(page, [fresh]);
+    expect(page.activeElement()).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(['Original', 1, 4]);
+    expect(['dTitle', 'dFolder', 'dTags', 'dAltDe', 'dCapDe', 'dCapEn'].map(id => page.el(id).value))
+      .toEqual(['Updated', 'Moved', 'sea, lion', 'Neu', 'Bild', 'Photo']);
+    if (typed) change(page, 'dAltEn', 'Mine');
+    input.blur();
+    input.dispatchBubbling('focusout');
+    expect(input.value).toBe(typed ? 'Mine' : 'Latest');
+    expect(page.el('dUnsaved').hidden).toBe(!typed);
+    if (!typed) change(page, 'dAltEn', 'Mine');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+      version: 1, patch: { alt: { en: 'Mine' } }, expect: { alt: { en: typed ? 'Original' : 'Latest' } },
+    } }]);
+  });
+
+  it('does not seed a reopened form from a discarded save when its reconciliation fails', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let writes = 0;
+    const page = loadPage({ request: (_, init) => {
+      if (init?.method === 'PATCH' && ++writes === 1) return pending.promise;
+    } });
+    await open(page, item('a'), [item('b')]);
+    change(page, 'dTitle', 'Discarded');
+    page.el('dSave').click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    tiles(page)[1]!.click();
+    await page.flush();
+    const current = { ...processing('a'), title: 'Current', usedIn: [{ kind: 'release' }] };
+    page.rows.set('a', current);
+    await relist(page, [current, item('b')]);
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    pending.resolve(await response(200, { ...item('a'), title: 'Discarded', conditionalVersion: 1 }));
+    await page.flush();
+    page.listRequests.shift()!.fail(503, 'unavailable');
+    await page.flush();
+    // Rebuild from the local row, not the input that survived the response.
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    expect(page.el('dTitle').value).toBe('Current');
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaGridStale']);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    expect(pollPending(page)).toBe(1);
+    change(page, 'dTitle', 'My next edit');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches[0]?.body).toEqual({ conditional: {
+      version: 1, patch: { title: 'My next edit' }, expect: { title: 'Current' },
+    } });
   });
 
   it('does not attach a discarded request conflict to a reopened dirty panel', async () => {
@@ -1937,6 +3282,8 @@ describe('media conditional save recovery in real consumers', () => {
     change(page, 'dTitle', nextTitle);
     change(page, 'dAltDe', 'Original DE');
     pending.resolve(await response(200, acknowledged)); await page.flush();
+    await showLibrary(page, [acknowledged]);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaConditionalNewer']);
     expect(page.el('dTitle').value).toBe(nextTitle);
     expect(page.el('dAltEn').value).toBe('Original EN');
     expect(page.el('dUnsaved').hidden).toBe(false);
@@ -1962,9 +3309,546 @@ describe('media conditional save recovery in real consumers', () => {
     expect(page.el('dUnsaved').hidden).toBe(false);
     expect(page.el('out').textContent).toContain('Session ended');
     expect(page.win.location).toMatchObject({ href: '' });
+    expect(page.el('uploadQueue').querySelector('.upload-session')?.textContent).toContain(ui.en['editor.chrome.uploadResume']);
+    expect(page.beforeUnload()).toBe(true);
     page.el('dSave').click();
     await page.flush();
     expect(writes).toBe(1); // paused queue fences all media writes
+  });
+
+  function resumeButton(page: Page) {
+    return page.el('uploadQueue').querySelectorAll('button').find(button => button.textContent === ui.en['editor.chrome.uploadResume'])!;
+  }
+
+  it.each([
+    ['dSuggest', false], ['aiSelected', false], ['dSuggest', true], ['aiSelected', true],
+  ] as const)('keeps edits in place on %s configuration expiry (active upload: %s)', async (entry, uploading) => {
+    const refused = Promise.withResolvers<unknown>();
+    let configs = 0, receipts = 0;
+    let signedIn = ownerId;
+    const page = loadPage({ request: (url) => {
+      if (url === captionUrl) { configs++; return refused.promise; }
+      if (url === '/auth/me') return response(200, { userId: signedIn, isAdmin: true });
+      if (url.startsWith('/upload/receipts/')) {
+        receipts++;
+        return response(200, { state: 'pending', ownerUserId: ownerId, uploadId: url.split('/').pop() });
+      }
+    } });
+    await open(page, item('a', 'Original'), [item('b')]);
+    expect(page.beforeUnload()).toBe(false);
+    if (uploading) {
+      page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'port.jpg' }, { name: 'sea.jpg' }] } });
+      expect(page.beforeUnload()).toBe(true);
+      page.uploadRequests[0]!.progress(1, 4);
+      page.uploadRequests[1]!.resolve({ state: 'pending' });
+      await page.flush();
+    }
+    const queue = page.el('uploadQueue');
+    const states = () => queue.querySelectorAll('.upload-row__state').map(node => node.textContent);
+    const originalStates = uploading ? ['25%', ui.en['editor.chrome.uploadUnknown']] : [];
+    expect(states()).toEqual(originalStates);
+    const title = page.el('dTitle');
+    change(page, 'dTitle', 'Mine');
+    change(page, 'dAltDe', 'Mein Text');
+    expect(page.beforeUnload()).toBe(true);
+    const opener = page.el(entry);
+    opener.focus();
+    opener.click();
+    if (entry === 'aiSelected') {
+      expect(page.el('aiDialog').open).toBe(true);
+      page.el('aiCancel').focus();
+    }
+    refused.resolve(await response(401, {}));
+    await page.flush();
+    expect(page.win.location).toMatchObject({ href: '', pathname: '/admin/media.html' });
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el(entry === 'dSuggest' ? 'dSuggestStatus' : 'aiSummary').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.activeElement()).toBe(opener);
+    expect(queue.hidden).toBe(false);
+    expect(queue.querySelector('a')).toMatchObject({
+      href: '/login?next=%2Fadmin%2F', target: '_blank', rel: 'noopener', textContent: ui.en['editor.chrome.uploadSignIn'],
+    });
+    expect(states()).toEqual(originalStates);
+    expect(page.beforeUnload()).toBe(true);
+    expect(page.el('dTitle')).toBe(title);
+    expect(page.el('dUnsaved').hidden).toBe(false);
+    expect(page.el('grid').querySelectorAll('.is-selected').map(node => node.dataset.key)).toEqual(['a']);
+
+    signedIn = '22222222-2222-4222-8222-222222222222';
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadOwnerChanged']);
+    expect(page.activeElement()).toBe(resumeButton(page));
+    signedIn = ownerId;
+    page.focus();
+    await page.flush();
+    page.el('dSuggest').click();
+    page.el('aiSelected').click();
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.listRequests).toEqual([]);
+    expect(page.patches).toEqual([]);
+    expect(configs).toBe(1);
+    expect(page.described).toEqual([]);
+    expect(page.win.location).toMatchObject({ href: '' });
+
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    await page.flush();
+    expect(page.listRequests).toHaveLength(1);
+    page.listRequests.shift()!.resolve({ items: [item('a', 'Changed elsewhere'), item('b')], total: 2 });
+    await page.flush();
+    expect(queue.querySelector('.upload-session')).toBeNull();
+    expect(states()).toEqual(originalStates);
+    expect(page.uploadRequests).toHaveLength(uploading ? 2 : 0);
+    expect(receipts).toBe(uploading ? 1 : 0);
+    expect(page.el('dTitle')).toBe(title);
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Mine');
+    expect(page.el('dAltDe').value).toBe('Mein Text');
+    expect(page.el('grid').querySelectorAll('.is-selected').map(node => node.dataset.key)).toEqual(['a']);
+    expect(page.el('dSuggestStatus').textContent).toBe('');
+    expect(page.patches).toEqual([]);
+    expect(page.described).toEqual([]);
+    expect(configs).toBe(1);
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches.map(p => p.body)).toEqual([{ conditional: {
+      version: 1, patch: { title: 'Mine', alt: { de: 'Mein Text' } }, expect: { title: 'a', alt: { de: 'Original' } },
+    } }]);
+    expect(page.beforeUnload()).toBe(uploading);
+  });
+
+  it.each([['focus', 403], ['Resume', 403], ['focus', 401]] as const)(
+    'reports the correct account state after a %s mismatch and late upload %i during Resume', async (source, status) => {
+      const pending = Promise.withResolvers<unknown>();
+      let account = ownerId, resuming = false;
+      const page = loadPage({ request: url => {
+        if (url === '/auth/me') return resuming ? pending.promise : response(200, { userId: account, isAdmin: true });
+        if (url === captionUrl) return response(401, {});
+      } });
+      await open(page);
+      change(page, 'dTitle', 'Unsaved coast');
+      page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'coast.jpg' }, { name: 'port.jpg' }] } });
+      const [coast, port] = page.uploadRequests;
+      port!.progress(1, 4);
+      account = '22222222-2222-4222-8222-222222222222';
+      if (source === 'focus') page.focus();
+      else {
+        page.el('dSuggest').click();
+        await page.flush();
+        resumeButton(page).click();
+      }
+      await page.flush();
+      expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadOwnerChanged']);
+      resuming = true;
+      resumeButton(page).focus();
+      resumeButton(page).click();
+      coast!.fail(status, status === 403
+        ? { code: 'owner_changed', error: 'The authenticated account changed.' }
+        : { error: 'unauthorized' });
+      await page.flush();
+      pending.resolve(await response(200, { userId: ownerId, isAdmin: true }));
+      await page.flush();
+      expect(page.el('out').textContent).toBe(status === 403
+        ? ui.en['editor.chrome.uploadOwnerChanged'] : ui.en['editor.chrome.uploadNeedsAuth']);
+      expect(page.activeElement()).toBe(resumeButton(page));
+      expect(page.el('uploadQueue').querySelectorAll('.upload-row__state')[1]!.textContent).toBe('25%');
+      expect(page.el('dTitle').value).toBe('Unsaved coast');
+      expect(page.el('dUnsaved').hidden).toBe(false);
+      expect(tiles(page)[0]!.getAttribute('aria-selected')).toBe('true');
+      expect(page.listRequests).toEqual([]);
+      expect(page.uploadRequests).toHaveLength(2);
+      expect(page.patches).toEqual([]);
+      expect(page.described).toEqual([]);
+    });
+
+  it('refuses Rescan before progress while Resume is pending and never replays it', async () => {
+    const resume = Promise.withResolvers<unknown>();
+    let resuming = false, scans = 0;
+    const page = loadPage({ request: url => {
+      if (url === captionUrl) return response(401, {});
+      if (url === '/auth/me' && resuming) return resume.promise;
+      if (url === '/media/rescan') { scans++; return response(403, {}); }
+    } });
+    await open(page);
+    page.el('dSuggest').click();
+    await page.flush();
+    resuming = true;
+    resumeButton(page).click();
+    const before = page.itemReads.slice();
+    page.el('rescan').click();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    await page.flush();
+    expect(page.itemReads).toEqual(before);
+    expect(page.listRequests).toEqual([]);
+    expect(scans).toBe(0);
+    resume.resolve(await response(200, { userId: ownerId, isAdmin: true }));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.el('out').textContent).toBe('1 photo');
+    await showLibrary(page, [item('a')]);
+    expect(scans).toBe(0);
+    expect(page.listRequests).toEqual([]);
+  });
+
+  it.each([false, true])('retains Resume across progress and restores only lost focus (author moved: %s)', async (moved) => {
+    const pending = Promise.withResolvers<unknown>();
+    let resuming = false;
+    const page = loadPage({ request: url => {
+      if (url === captionUrl) return response(401, {});
+      if (url === '/auth/me' && resuming) return pending.promise;
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Mine');
+    page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'port.jpg' }] } });
+    page.el('dSuggest').click();
+    await page.flush();
+    resuming = true;
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    page.uploadRequests[0]!.progress(1, 3);
+    expect(page.activeElement()).toBe(resumeButton(page));
+    const before = page.itemReads.slice();
+    if (moved) {
+      page.el('dSave').focus();
+      page.el('dSave').click(); // A local refusal is not evidence of a new 401.
+      await page.flush();
+      expect(page.itemReads).toEqual(before);
+      expect(page.el('dCompare').textContent).toBe('');
+      expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    }
+    page.uploadRequests[0]!.progress(2, 3);
+    expect(page.activeElement()).toBe(moved ? page.el('dSave') : resumeButton(page));
+    pending.resolve(await response(200, { userId: ownerId, isAdmin: true }));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.listRequests).toHaveLength(1);
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+    await page.flush();
+    expect(page.activeElement()).toBe(page.el(moved ? 'dSave' : 'dTitle'));
+    expect(page.el('dTitle').value).toBe('Mine');
+    expect(page.patches).toEqual([]);
+    expect(page.uploadRequests).toHaveLength(1);
+  });
+
+  it.each([false, true])('hands Resume focus to the grid or empty action without an open photo (empty: %s)', async (empty) => {
+    let expired = false;
+    const page = loadPage({ request: url => url === '/auth/me' && expired ? response(401, {}) : undefined });
+    const items = empty ? [] : [item('a')];
+    await showLibrary(page, items);
+    expired = true;
+    page.focus();
+    await page.flush();
+    expired = false;
+    resumeButton(page).focus();
+    resumeButton(page).click();
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items, total: items.length });
+    await page.flush();
+    expect(page.activeElement()).toBe(empty ? page.el('emptyChoosePhotos') : tiles(page)[0]);
+  });
+
+  it.each(['mismatch', '401'])('rejects a delayed Resume after a newer %s, and ignores an older 401 after success', async (event) => {
+    const stale = Promise.withResolvers<unknown>(), lateRefusal = Promise.withResolvers<unknown>();
+    const me = { userId: ownerId, isAdmin: true };
+    const answers = [response(200, me), stale.promise,
+      event === '401' ? response(401, {}) : response(200, { userId: 'other' }),
+      lateRefusal.promise, response(200, me)];
+    let configs = 0;
+    const page = loadPage({ request: (url) => {
+      if (url === '/auth/me') return answers.shift();
+      if (url === captionUrl) { configs++; return response(401, {}); }
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Mine');
+    page.el('dSuggest').click();
+    await page.flush();
+    page.el('dropZone').dispatch('drop', { dataTransfer: { files: [{ name: 'waiting.jpg' }] } });
+    resumeButton(page).click();
+    page.focus();
+    await page.flush();
+    stale.resolve(await response(200, me));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(event === '401'
+      ? ui.en['editor.chrome.uploadNeedsAuth'] : ui.en['editor.chrome.uploadOwnerChanged']);
+    page.el('aiSelected').click();
+    page.el('dSave').click();
+    await page.flush();
+    expect(configs).toBe(1);
+    expect(page.patches).toEqual([]);
+    expect(page.described).toEqual([]);
+    expect(page.listRequests).toEqual([]);
+    expect(page.uploadRequests).toEqual([]);
+    resumeButton(page).click();
+    resumeButton(page).click();
+    await page.flush();
+    expect(page.uploadRequests).toHaveLength(1);
+    expect(page.uploadRequests[0]!.fields.get('expectedOwnerId')).toBe(ownerId);
+    expect(page.listRequests).toHaveLength(1);
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+    await page.flush();
+    lateRefusal.resolve(await response(401, {}));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.el('out').textContent).toBe('1 photo');
+    expect(page.el('dTitle').value).toBe('Mine');
+    expect(page.patches).toEqual([]);
+    expect(configs).toBe(1);
+  });
+
+  it.each(['dSuggest', 'aiSelected'])('ignores a stale %s configuration 401 after switching photos or reopening the dialog', async (entry) => {
+    const first = Promise.withResolvers<unknown>();
+    let reads = 0;
+    let signal: AbortSignal | undefined;
+    const page = loadPage({ request: (url, init) => {
+      if (url === captionUrl && ++reads === 1) { signal = init?.signal; return first.promise; }
+    } });
+    await open(page, item('a'), [item('b')]);
+    page.el(entry).click();
+    if (entry === 'aiSelected') {
+      page.el('aiCancel').click();
+      page.el(entry).click();
+    } else tiles(page)[1]!.click();
+    expect(signal?.aborted).toBe(true);
+    first.resolve(await response(401, {}));
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.win.location).toMatchObject({ href: '' });
+    expect(page.described).toEqual([]);
+    if (entry === 'aiSelected') {
+      expect(page.el('aiDialog').open).toBe(true);
+      expect(page.el('aiStart').disabled).toBe(false);
+    } else expect(page.el('detail').dataset.key).toBe('b');
+  });
+
+  it('retires prepared bulk settings and a pending suggestion on pause, even if its config arrives after Resume', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const prepared = { captionApiKey: 'test', captionBaseUrl: 'https://example.test', lmModel: 'vision' };
+    const late = { ...prepared };
+    let expired = false, reads = 0;
+    const page = loadPage({ request: (url) => {
+      if (url === captionUrl) return ++reads === 1 ? pending.promise : response(200, prepared);
+      if (url === '/auth/me' && expired) return response(401, {});
+    } });
+    await open(page);
+    change(page, 'dTitle', 'Mine');
+    page.el('dSuggest').click();
+    page.el('aiSelected').click();
+    await page.flush();
+    expect(page.el('aiStart').disabled).toBe(false);
+    expired = true;
+    page.focus();
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(prepared.captionApiKey).toBeNull();
+    expired = false;
+    resumeButton(page).click();
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+    pending.resolve(await response(200, late));
+    page.el('aiStart').click();
+    await page.flush();
+    expect(late.captionApiKey).toBeNull();
+    expect(page.el('dTitle').value).toBe('Mine');
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+  });
+
+  it.each(['close gap', 'reopened', 'resumed'])('retires the whole-view transport and ignores its late 401 (%s)', async (stage) => {
+    let signal: AbortSignal | undefined;
+    const page = loadPage({ request: (url, init) => {
+      if (url === captionUrl && stage === 'resumed') return response(401, {});
+      if (url.startsWith('/media?') && init?.signal && !signal) signal = init.signal;
+    } });
+    const items = [item('a')];
+    await showLibrary(page, items);
+    page.el('aiAll').click();
+    const stale = page.listRequests.shift()!;
+    await page.flush();
+    const dialog = page.el('aiDialog');
+    if (stage === 'close gap') {
+      // A native close clears `open` before the queued close event runs.
+      dialog.open = false;
+      expect(signal?.aborted).toBe(false);
+    } else if (stage === 'reopened') {
+      page.el('aiCancel').click();
+      page.el('aiAll').click();
+      page.listRequests.shift()!.resolve({ items, total: 1 });
+      await page.flush();
+    } else {
+      resumeButton(page).click();
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items, total: 1 });
+      await page.flush();
+    }
+    if (stage !== 'close gap') expect(signal?.aborted).toBe(true);
+    stale.fail(401, 'unauthorized');
+    await page.flush();
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.el('out').textContent).toBe('1 photo');
+    if (stage === 'close gap') dialog.dispatch('close');
+    expect(signal?.aborted).toBe(true);
+    if (stage === 'reopened') {
+      expect(dialog.open).toBe(true);
+      expect(page.el('aiStart').disabled).toBe(false);
+      expect(page.el('aiSummary').textContent).toContain('1 of 1 photo');
+    }
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+  });
+
+  it('still pauses Media for a current whole-view listing 401', async () => {
+    const page = loadPage();
+    await showLibrary(page, [item('a')]);
+    page.el('aiAll').click();
+    page.listRequests.shift()!.fail(401, 'unauthorized');
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(resumeButton(page).disabled).toBe(false);
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+  });
+
+  it.each(['hidden selection', 'disabled All', 'focus moved'])(
+    'keeps dirty details and restores only lost focus on bulk config expiry after refresh (%s)', async scenario => {
+      const held = Promise.withResolvers<unknown>();
+      const page = loadPage({ request: url => url === captionUrl ? held.promise : undefined });
+      await open(page);
+      const title = page.el('dTitle');
+      change(page, 'dTitle', 'Still editing');
+      const all = scenario === 'disabled All';
+      if (all) page.el('clearSelection').click();
+      const refresh = await uploadRefresh(page, 'new');
+      const opener = page.el(all ? 'aiAll' : 'aiSelected');
+      opener.focus();
+      opener.click();
+      const dialog = page.el('aiDialog');
+      page.el('aiCancel').focus();
+      if (all) page.listRequests.shift()!.resolve({ items: [item('a')], total: 1 });
+      refresh.resolve(all ? { items: [], total: 0 } : { items: [item('new')], total: 1 });
+      await page.flush();
+      expect(dialog.open).toBe(true);
+      expect(page.el('bulkTools').hidden).toBe(true);
+      expect(opener.hidden).toBe(false);
+      expect(opener.disabled).toBe(all);
+      if (scenario === 'focus moved') dialog.addEventListener('close', () => page.el('fSearch').focus());
+      held.resolve(await response(401, {}));
+      await page.flush();
+      expect(dialog.open).toBe(false);
+      const queue = page.el('uploadQueue');
+      expect(queue.hidden).toBe(false);
+      const login = queue.querySelector('a')!;
+      expect(login.textContent).toBe(ui.en['editor.chrome.uploadSignIn']);
+      expect(page.activeElement()).toBe(scenario === 'focus moved' ? page.el('fSearch') : login);
+      expect(page.el('dTitle')).toBe(title);
+      expect(title.value).toBe('Still editing');
+      expect(page.el('dUnsaved').hidden).toBe(false);
+      expect(page.patches).toEqual([]);
+      expect(page.described).toEqual([]);
+    });
+
+  it('leaves focus and the session alone when the configuration 401 arrives before the queued close event', async () => {
+    const held = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url === captionUrl ? held.promise : undefined });
+    await open(page);
+    page.el('aiSelected').click();
+    const dialog = page.el('aiDialog');
+    dialog.open = false;
+    page.el('fSearch').focus();
+    held.resolve(await response(401, {}));
+    await page.flush();
+    dialog.dispatch('close');
+    expect(page.activeElement()).toBe(page.el('fSearch'));
+    expect(page.el('uploadQueue').querySelector('.upload-session')).toBeNull();
+    expect(page.el('out').textContent).toBe('1 photo');
+  });
+
+  it('abandons the whole-view listing when configuration expires, leaving the opener and recovery usable', async () => {
+    const page = loadPage({ request: url => url === captionUrl ? response(401, {}) : undefined });
+    await showLibrary(page, [item('a')]);
+    page.el('aiAll').focus();
+    page.el('aiAll').click();
+    await page.flush();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(page.activeElement()).toBe(page.el('aiAll'));
+    expect(resumeButton(page).disabled).toBe(false);
+    page.listRequests.shift()!.resolve({ items: [item('a')], total: 201 });
+    await page.flush();
+    expect(page.listRequests).toEqual([]);
+    expect(page.el('aiSummary').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.described).toEqual([]);
+    expect(page.patches).toEqual([]);
+    expect(page.win.location).toMatchObject({ href: '' });
+  });
+
+  it('cancels an active bulk run on a changed account and never saves a late model result', async () => {
+    const model = Promise.withResolvers<Details>();
+    let signal: AbortSignal | undefined;
+    let switched = false;
+    const page = loadPage({
+      request: url => switched && url === '/auth/me' ? response(200, { userId: 'other' }) : undefined,
+      describe: (_url, current) => { signal = current; return model.promise; },
+    });
+    await open(page);
+    page.el('aiSelected').click();
+    await page.flush();
+    page.el('aiStart').click();
+    await page.flush();
+    switched = true;
+    page.focus();
+    await page.flush();
+    expect(signal?.aborted).toBe(true);
+    model.resolve(DETAILS);
+    await page.flush();
+    expect(page.el('aiSummary').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+    expect(page.patches).toEqual([]);
+    page.el('aiCancel').click();
+    expect(page.el('aiDialog').open).toBe(false);
+    expect(resumeButton(page).disabled).toBe(false);
+  });
+
+  it.each(['preflight', 'patch', 'probe'])('retains attempted bulk write evidence on a %s 401 without replay', async (stage) => {
+    let reads = 0, writes = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'PATCH') {
+        writes++;
+        return stage === 'patch' ? response(401, {}) : Promise.reject(new Error('lost'));
+      }
+      if (url === '/media/items/a') {
+        reads++;
+        return stage === 'preflight' || reads === 2 ? response(401, {}) : response(200, item('a'));
+      }
+    } });
+    const items = [item('a'), item('b')];
+    await showLibrary(page, items);
+    page.el('aiAll').click();
+    page.listRequests.shift()!.resolve({ items, total: 2 });
+    await page.flush();
+    page.el('aiStart').click();
+    await page.flush();
+    const attempted = stage !== 'preflight';
+    expect(page.el('aiSummary').textContent).toBe(ui.en['editor.chrome.uploadNeedsAuth']
+      + (attempted ? ' Saved 0, skipped 0, failed 1, not processed 1.' : ' Saved 0, skipped 0, failed 0, not processed 2.'));
+    expect(page.el('aiFailures').hidden).toBe(!attempted);
+    if (attempted) expect(page.el('aiFailures').querySelector('.media-key')?.textContent).toBe('a');
+    if (stage === 'probe') expect(page.el('aiFailures').textContent).toContain(ui.en['editor.chrome.mediaConditionalUnknown']);
+    expect(page.el('aiBar').value).toBe(attempted ? 1 : 0);
+    page.el('aiCancel').click();
+    page.listRequests.shift()!.resolve({ items, total: 2 });
+    await page.flush();
+    resumeButton(page).click();
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items, total: 2 });
+    await page.flush();
+    expect(page.described).toEqual([items[0]!.thumbSrc]);
+    expect(reads).toBe(stage === 'probe' ? 2 : 1);
+    expect(writes).toBe(attempted ? 1 : 0);
+    expect(page.patches).toEqual([]);
   });
 
   it('displays bulk AI mixed results, never claims nothing changed, and does not replay', async () => {
@@ -2091,6 +3975,8 @@ describe('conditional media response validation', () => {
     expect(page.el('dTitle').value).toBe('');
     expect(page.el('dUnsaved').hidden).toBe(false);
     expect(page.el('dCompare').textContent).toContain('Save outcome unknown');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalSaved']);
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaConditionalNewer']);
     expect(page.el('detail').find('dUseStored')).toBeNull();
   });
 });
@@ -2176,6 +4062,600 @@ describe('Media publication impact and bounded refresh', () => {
     page.listRequests.shift()!.resolve({ items: [photo, item('b')], total: 2 });
     await page.flush(); page.el('grid').querySelectorAll('.media-cell')[0]!.click(); await page.flush();
   }
+
+  it.each(['inspector', 'list'])('keeps the newer usage when an older %s request settles last', async older => {
+    const pending = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url === '/media/items/a?versions=1' ? pending.promise : undefined });
+    await showLibrary(page, [item('a')]);
+    const startList = async () => { page.el('fStatus').dispatch('change'); await page.flush(); };
+    if (older === 'list') await startList();
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el('dTitle').value = 'Unsaved';
+    page.el('detail').dispatch('input');
+    page.el('dTitle').focus();
+    if (older === 'inspector') await startList();
+    const portrait = { ...item('a'), usedIn: [{ kind: 'portrait', key: 'de' }] };
+    const finishList = async () => {
+      page.listRequests.shift()!.resolve({ items: [older === 'list' ? item('a') : portrait], total: 1 });
+      await page.flush();
+    };
+    const finishInspector = async () => {
+      pending.resolve({ ok: true, status: 200, json: async () => ({
+        ...(older === 'inspector' ? item('a') : portrait), impact,
+        versions: { availability: 'available', items: [version('a', 'webp', 640, 480, 120)] },
+      }) });
+      await page.flush();
+    };
+    if (older === 'inspector') { await finishList(); await finishInspector(); }
+    else { await finishInspector(); await finishList(); }
+    expect(tiles(page)[0]!.textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dUsage').textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dVersions').textContent).toContain('640');
+    expect(page.el('dImpact').textContent).toContain('Published stories');
+    expect(page.el('dTitle').value).toBe('Unsaved');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
+  it.each(['list', 'inspector'])('retains A’s newer protection across A → B → A when the older %s settles last', async older => {
+    const firstRead = Promise.withResolvers<unknown>(), reopened = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: url => {
+      if (url === '/media/items/a?versions=1') return ++reads === 1 ? firstRead.promise : reopened.promise;
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    const portrait = { ...item('a'), usedIn: [{ kind: 'portrait', key: 'en' }] };
+    if (older === 'list') page.el('fStatus').dispatch('change');
+    tiles(page)[0]!.click();
+    await page.flush();
+    if (older === 'inspector') await relist(page, [portrait, item('b')]);
+    else {
+      firstRead.resolve({ status: 200, ok: true, json: async () => portrait });
+      await page.flush();
+    }
+    tiles(page)[1]!.click();
+    const title = page.el('dTitle');
+    title.focus();
+    if (older === 'list') page.listRequests.shift()!.resolve({ items: [item('a'), item('b')], total: 2 });
+    else firstRead.resolve({ status: 200, ok: true, json: async () => item('a') });
+    await page.flush();
+    expect(page.activeElement()).toBe(title);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(tiles(page)[0]!.textContent).toContain('Saved About portrait (EN)');
+    tiles(page)[0]!.click();
+    await page.flush();
+    expect(page.el('dUsage').textContent).toContain('Saved About portrait (EN)');
+    expect(page.el('dDelete').disabled).toBe(true);
+    page.el('dTitle').focus();
+    page.el('dTitle').value = 'New edit';
+    page.el('detail').dispatch('input');
+    reopened.resolve({ status: 200, ok: true, json: async () => item('a') });
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dTitle').value).toBe('New edit');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
+  it.each(['list', 'refusal'])('keeps a late DELETE refusal for A while editing B (%s arrives first)', async first => {
+    const deleting = Promise.withResolvers<unknown>(), refresh = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'DELETE') return deleting.promise;
+      if (url === '/media/items/a?versions=1' && ++reads > 1) return refresh.promise;
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    tiles(page)[1]!.click();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'B in progress';
+    page.el('detail').dispatch('input');
+    if (first === 'refusal') await relist(page, [item('b')]);
+    page.el('fStatus').dispatch('change');
+    await page.flush();
+    const list = () => page.listRequests.shift()!.resolve({ items: [item('b'), item('a')], total: 2 });
+    const refuse = () => deleting.resolve({ status: 409, ok: false, json: async () => ({
+      error: 'in use', usedIn: [{ kind: 'release' }],
+    }) });
+    if (first === 'list') list(); else refuse();
+    await page.flush();
+    if (first === 'list') refuse(); else list();
+    await page.flush();
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('B in progress');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaDeleteRefused']);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(tiles(page)[0]!.textContent).not.toContain('Live site');
+    expect(tiles(page)[1]!.textContent).toContain('Live site');
+    tiles(page)[1]!.click(); // Confirm discarding B.
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaDeleteRefused']);
+    await relist(page, [item('a'), item('b')]);
+    expect(page.el('dDelete').disabled).toBe(false);
+    refresh.resolve({ status: 200, ok: true, json: async () => ({ ...item('a'), usedIn: [{ kind: 'release' }] }) });
+    await page.flush();
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.patches).toEqual([]);
+  });
+
+  it.each(['first', 'second', 'recovered'])('orders overlapping refusals for A by submission while editing B (%s)', async order => {
+    const first = Promise.withResolvers<unknown>(), second = Promise.withResolvers<unknown>();
+    const requests = [first, second];
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? requests.shift()!.promise : undefined });
+    await showLibrary(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    for (let i = 0; i < 2; i++) {
+      page.el('dDelete').click();
+      await page.flush();
+    }
+    tiles(page)[1]!.click();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'Editing B';
+    title.dispatchBubbling('input');
+    const stale = await uploadRefresh(page, 'c');
+    const incomplete = await reply({ usedIn: [], usageUnavailable: true }, 409);
+    const live = await reply({ usedIn: [{ kind: 'release' }] }, 409);
+    if (order === 'first') {
+      first.resolve(incomplete);
+      await page.flush();
+      expect(tiles(page)[0]!.textContent).toContain('Usage incomplete');
+    }
+    second.resolve(live);
+    await page.flush();
+    expect(tiles(page)[0]!.textContent).toContain('Used in: Live site');
+    stale.resolve({ items: [item('b'), item('a')], total: 2 });
+    await page.flush();
+    expect(tiles(page)[1]!.textContent).toContain('Used in: Live site');
+    if (order === 'recovered') {
+      await relist(page, [item('b')]);
+      await relist(page, [item('b'), item('a')]);
+    }
+    if (order !== 'first') first.resolve(incomplete);
+    await page.flush();
+    expect(tiles(page)[1]!.querySelector('.media-cell__used')?.textContent)
+      .toBe(order === 'recovered' ? undefined : 'Used in: Live site');
+    expect(page.el('out').textContent).not.toContain(ui.en['editor.chrome.mediaDeleteRefused']);
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Editing B');
+    expect(page.el('dDelete').disabled).toBe(false);
+  });
+
+  it.each(['busy', 'encoding'])('does not let a later %s conflict or another key suppress a usage refusal', async conflict => {
+    const first = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method !== 'DELETE') return;
+      if (url.endsWith('/b')) return reply({ usageUnavailable: true, usedIn: [] }, 409);
+      if (++attempts === 1) return first.promise;
+      return reply(conflict === 'busy' ? { code: 'build_busy' } : { error: 'still encoding' }, 409);
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    page.confirmAnswer.value = true;
+    for (const index of [0, 0, 1]) {
+      tiles(page)[index]!.click();
+      page.el('dDelete').click();
+      await page.flush();
+    }
+    expect(tiles(page)[0]!.querySelector('.media-cell__used')).toBeNull();
+    page.rows.set('b', { ...item('b'), usageUnavailable: true });
+    first.resolve(await reply({ usedIn: [{ kind: 'release' }] }, 409));
+    await page.flush();
+    expect(tiles(page)[0]!.textContent).toContain('Used in: Live site');
+    expect(page.el('dUsage').textContent).toContain('Usage incomplete');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaDeleteRefused']);
+  });
+
+  async function pendingRemovals(...keys: string[]) {
+    const requests: PromiseWithResolvers<unknown>[] = [];
+    const page = loadPage({ request: (url, init) => {
+      if (url === '/media/move') return reply({ ok: true, moved: 1 });
+      if (init?.method !== 'DELETE') return;
+      const request = Promise.withResolvers<unknown>();
+      requests.push(request);
+      return request.promise;
+    } });
+    await showLibrary(page, [item('a'), item('b')]);
+    page.confirmAnswer.value = true;
+    for (const key of keys) {
+      if (page.el('detail').dataset.key !== key) tiles(page).find(tile => tile.dataset.key === key)!.click();
+      page.el('dDelete').focus();
+      page.el('dDelete').click();
+      await page.flush();
+    }
+    return { page, requests };
+  }
+
+  describe.each([
+    { reason: 'not found', status: 404, body: { error: 'not found' }, message: 'Error: not found' },
+    { reason: 'in use', status: 409, body: { usedIn: [{ kind: 'release' }] }, message: ui.en['editor.chrome.mediaDeleteRefused'] },
+    { reason: 'busy', status: 409, body: { code: 'build_busy' }, message: ui.en['editor.chrome.mediaDeleteBuildBusy'] },
+  ])('overlapping deletion and $reason', ({ status, body, message }) => {
+    it.each([
+      [0, 'before', false], [0, 'before', true], [0, 'during', false], [0, 'during', true],
+      [1, 'during', false], [1, 'after', true], [0, 'after', false],
+    ] as const)('keeps removal #%i when the duplicate settles %s reconciliation (failed: %s)', async (winner, when, failed) => {
+      const { page, requests } = await pendingRemovals('a', 'a');
+      const duplicate = requests[1 - winner]!;
+      const failure = await reply(body, status);
+      if (when === 'before') {
+        duplicate.resolve(failure);
+        await page.flush();
+        expect(page.el('out').textContent).toBe(message);
+        expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['a', 'b']);
+      }
+      requests[winner]!.resolve(await reply({ ok: true, deleted: 1 }));
+      await page.flush();
+      expect(page.el('out').textContent).toBe('Photo deleted.');
+      expect(page.el('detail').hidden).toBe(true);
+      expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+      expect(page.activeElement()).toBe(tiles(page)[0]);
+      if (when === 'during') {
+        duplicate.resolve(failure);
+        await page.flush();
+        expect(page.el('out').textContent).toBe('Photo deleted.');
+      }
+      const refresh = page.listRequests.shift()!;
+      if (failed) refresh.fail(503, 'offline');
+      else refresh.resolve({ items: [item('b')], total: 1 });
+      await page.flush();
+      if (when === 'after') { duplicate.resolve(failure); await page.flush(); }
+      expect(page.el('out').textContent).toBe('Photo deleted.' + (failed ? ' ' + ui.en['editor.chrome.mediaGridStale'] : ''));
+      expect(page.listRequests).toEqual([]);
+      expect(page.activeElement()).toBe(tiles(page)[0]);
+    });
+  });
+
+  it.each([200, 404, 409])('isolates a replacement photo and its new delete from a delayed duplicate %i', async status => {
+    const { page, requests } = await pendingRemovals('a', 'a');
+    requests[0]!.resolve(await reply({ ok: true, deleted: 1 }));
+    await showLibrary(page, [{ ...item('a'), title: 'Replacement' }, item('b')]);
+    tiles(page)[0]!.click();
+    page.el('dDelete').click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'New edit';
+    title.dispatchBubbling('input');
+    requests[1]!.resolve(await reply(status === 409 ? { usedIn: [{ kind: 'release' }] } : {}, status));
+    await page.flush();
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.listRequests).toEqual([]);
+    page.rows.set('a', { ...item('a'), usageUnavailable: true });
+    requests[2]!.resolve(await reply({ usedIn: [], usageUnavailable: true }, 409));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaDeleteRefused']);
+    expect(page.el('dUsage').textContent).toContain('Usage incomplete');
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('New edit');
+  });
+
+  it('never sends a second confirmation that outlived the removed form', async () => {
+    const { page, requests } = await pendingRemovals('a');
+    const answer = Promise.withResolvers<boolean>();
+    page.win.AdminConfirm = { ask: () => answer.promise };
+    page.el('dDelete').click();
+    requests[0]!.resolve(await reply({ ok: true, deleted: 1 }));
+    await showLibrary(page, [{ ...item('a'), title: 'New copy' }]);
+    tiles(page)[0]!.click();
+    answer.resolve(true);
+    await page.flush();
+    expect(requests).toHaveLength(1);
+    expect(page.el('dTitle').value).toBe('New copy');
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each(['before', 'after'])('never infers removal or transfers a not-found notice %s a same-key reopen', async when => {
+    const { page, requests } = await pendingRemovals('a', 'a');
+    if (when === 'before') page.el('detailBack').click();
+    requests[1]!.resolve(await reply({ error: 'not found' }, 404));
+    await page.flush();
+    if (when === 'after') {
+      expect(page.el('out').textContent).toBe('Error: not found');
+      page.el('detailBack').click();
+    }
+    tiles(page)[0]!.click();
+    requests[0]!.resolve(await reply({ error: 'older failure' }, 404));
+    await page.flush();
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['a', 'b']);
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.listRequests).toEqual([]);
+  });
+
+  it.each(['a', 'b'])('keeps the grid acknowledgement separate from another photo’s refusal (%s settles first)', async first => {
+    const { page, requests } = await pendingRemovals('a', 'b', 'a', 'b');
+    const removed = await reply({ ok: true, deleted: 1 });
+    const busy = await reply({ code: 'build_busy' }, 409);
+    const settle = async (key: string) => {
+      if (key === 'a') requests[0]!.resolve(removed);
+      else requests[3]!.resolve(busy);
+      await page.flush();
+    };
+    await settle(first);
+    await settle(first === 'a' ? 'b' : 'a');
+    requests[1]!.resolve(await reply({ error: 'older failure' }, 404));
+    requests[2]!.resolve(await reply({ error: 'not found' }, 404));
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe('a: Photo deleted. b: ' + ui.en['editor.chrome.mediaDeleteBuildBusy']);
+    expect(page.el('detail').dataset.key).toBe('b');
+    expect(page.el('dDelete').disabled).toBe(false);
+    page.el('detailBack').click();
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it('keeps a different save and move through duplicate responses, stale grid and navigation', async () => {
+    const { page, requests } = await pendingRemovals('a', 'a', 'a');
+    tiles(page)[1]!.click();
+    page.el('dTitle').value = 'Saved B';
+    page.el('dTitle').dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    const saved = page.rows.get('b')!;
+    await showLibrary(page, [item('a'), saved]);
+    page.el('moveSelected').click();
+    await showLibrary(page, [item('a'), saved]);
+    requests[1]!.resolve(await reply({ ok: true, deleted: 1 }));
+    await page.flush();
+    requests[2]!.resolve(await reply({ error: 'not found' }, 404));
+    page.listRequests.shift()!.fail(503, 'offline');
+    await page.flush();
+    const receipt = ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(receipt + ' 1 photo moved. Photo deleted. ' + ui.en['editor.chrome.mediaGridStale']);
+    await relist(page, [saved]);
+    requests[0]!.resolve(await reply({ usedIn: [{ kind: 'release' }] }, 409));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(receipt + ' · 1 photo');
+    expect(page.el('dTitle').value).toBe('Saved B');
+  });
+
+  it('does not reapply an old refusal to a newly listed copy after confirmed removal', async () => {
+    const first = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    const page = loadPage({ request: (_, init) => {
+      if (init?.method === 'DELETE' && ++attempts === 1) return first.promise;
+    } });
+    await open(page);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    page.el('dDelete').click();
+    await showLibrary(page, [item('b'), item('a')]);
+    first.resolve(await reply({ usedIn: [{ kind: 'release' }] }, 409));
+    await page.flush();
+    expect(tiles(page)[1]!.querySelector('.media-cell__used')).toBeNull();
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each(['de', 'en'] as const)('offers a localized retry for a busy build without claiming usage in %s', async locale => {
+    let attempts = 0;
+    const page = loadPage({ locale, request: (_, init) => {
+      if (init?.method !== 'DELETE' || ++attempts > 1) return;
+      return Promise.resolve({ status: 409, ok: false, json: async () => ({
+        code: 'build_busy', error: 'site build is busy — retry after the build finishes',
+      }) });
+    } });
+    await open(page);
+    const pending = await uploadRefresh(page, 'c');
+    page.confirmAnswer.value = true;
+    page.el('dDelete').focus();
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.el('out').textContent).toMatch(locale === 'de'
+      ? /^Foto nicht gelöscht.*erneut.*Website/ : /^Photo not deleted.*Try again.*site build/);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.activeElement()).toBe(page.el('dDelete'));
+    expect(attempts).toBe(1);
+    pending.resolve({ items: [item('a'), item('b'), item('c')], total: 3 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui[locale]['editor.chrome.mediaDeleteBuildBusy']);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.activeElement()).toBe(page.el('dDelete'));
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.confirms).toHaveLength(2);
+    expect(page.deletions).toEqual(['a']);
+    page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
+    await page.flush();
+    expect(page.activeElement()?.dataset.key).toBe('b');
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+  });
+
+  it.each(['busy', 'used', 'incomplete', 'encoding'])('retains a %s refusal through failed and successful refreshes until navigation', async kind => {
+    const error = 'photo is still being encoded — wait for it to finish (or fail), then delete it';
+    const usage = kind === 'used' ? { usedIn: [{ kind: 'release' }] } : kind === 'incomplete' ? { usageUnavailable: true } : null;
+    const body = usage || (kind === 'busy' ? { code: 'build_busy' } : { error });
+    const expected = usage ? ui.en['editor.chrome.mediaDeleteRefused'] : kind === 'busy'
+      ? ui.en['editor.chrome.mediaDeleteBuildBusy'] : 'Error: ' + error;
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? reply(body, 409) : undefined });
+    await open(page);
+    const row = { ...item('a'), ...usage };
+    page.rows.set('a', row);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    const failed = await uploadRefresh(page, 'one');
+    failed.fail(503, 'offline');
+    await page.flush();
+    expect(page.el('out').textContent).toBe(expected + ' ' + ui.en['editor.chrome.mediaGridStale']);
+    const later = await uploadRefresh(page, 'two');
+    later.resolve({ items: [item('b'), row], total: 2 });
+    await page.flush();
+    expect(page.el('out').textContent).toBe(expected);
+    expect(page.el('dDelete').disabled).toBe(!!usage);
+    expect(page.el('dUsage').hidden).toBe(!usage);
+    page.el('fStatus').dispatch('change');
+    expect(page.el('out').textContent).toBe('2 photos');
+    await showLibrary(page, [row]);
+    expect(page.el('out').textContent).toBe('1 photo');
+    expect(page.el('dDelete').disabled).toBe(!!usage);
+  });
+
+  it.each(['switch', 'reopen', 'navigate', 'retry'])('does not attach a delayed build refusal after %s', async change => {
+    const pending = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    const page = loadPage({ request: (_, init) => {
+      if (init?.method === 'DELETE') return ++attempts === 1 ? pending.promise : reply({ usageUnavailable: true }, 409);
+    } });
+    await open(page);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    if (change === 'switch') tiles(page)[1]!.click();
+    if (change === 'reopen') {
+      page.el('detailBack').click();
+      tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    }
+    if (change === 'navigate') await relist(page, [item('a')]);
+    if (change === 'retry') {
+      page.rows.set('a', { ...item('a'), usageUnavailable: true });
+      page.el('dDelete').click();
+      await page.flush();
+    }
+    pending.resolve(await reply({ code: 'build_busy' }, 409));
+    await page.flush();
+    expect(page.el('out').textContent).toBe(change === 'retry' ? ui.en['editor.chrome.mediaDeleteRefused']
+      : change === 'navigate' ? '1 photo' : '2 photos');
+    if (change === 'retry') expect(page.el('dDelete').disabled).toBe(true);
+  });
+
+  it('retires a displayed build refusal when its inspector closes, including a same-key reopen', async () => {
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? reply({ code: 'build_busy' }, 409) : undefined });
+    await open(page);
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.el('out').textContent).toBe(ui.en['editor.chrome.mediaDeleteBuildBusy']);
+    page.el('detailBack').click();
+    expect(page.el('out').textContent).toBe('2 photos');
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    await page.flush();
+    expect(page.el('out').textContent).toBe('2 photos');
+    expect(page.el('dDelete').disabled).toBe(false);
+  });
+
+  it.each([
+    { locale: 'de', isAdmin: false }, { locale: 'en', isAdmin: false },
+    { locale: 'de', isAdmin: true }, { locale: 'en', isAdmin: true },
+  ] as const)('names the admin who can replace a retained journey snapshot ($locale, admin: $isAdmin)', async ({ locale, isAdmin }) => {
+    const page = loadPage({ locale, isAdmin });
+    await open(page, { ...item('a'), usedIn: [{ kind: 'journey', title: 'Alps', working: false, published: false }] });
+    const advice = locale === 'de'
+      ? /Alps \(aufbewahrte Fassung\).*Ein Admin kann die Reise mit einem anderen Titelbild erneut veröffentlichen/
+      : /Alps \(retained snapshot\).*An admin can republish the journey with a different hero photo/;
+    expect(tiles(page)[0]!.textContent).toMatch(advice);
+    if (isAdmin) {
+      expect(page.el('dUsage').textContent).toMatch(advice);
+      expect(page.el('dDelete').disabled).toBe(true);
+    } else {
+      expect(page.el('dUsage').textContent).toContain('Alps');
+      expect(page.el('detail').find('dDelete')).toBeNull();
+    }
+  });
+
+  it('keeps usage on its own tile while switching and follows a relist behind a dirty inspector', async () => {
+    const page = loadPage();
+    await open(page, { ...item('a'), usedIn: [{ kind: 'release' }] });
+    page.rows.set('b', item('b'));
+    tiles(page)[1]!.click();
+    expect(tiles(page)[1]!.textContent).not.toContain('Live site');
+    await page.flush();
+    page.el('dTitle').value = 'Unsaved';
+    page.el('detail').dispatch('input');
+    await relist(page, [{ ...item('b'), usedIn: [{ kind: 'portrait', key: 'de' }] }]);
+    expect(tiles(page)[0]!.textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dUsage').textContent).toContain('Saved About portrait (DE)');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dTitle').value).toBe('Unsaved');
+  });
+
+  it('separates saved, snapshot and live references and describes the disabled action', async () => {
+    const page = loadPage();
+    await open(page, { ...item('a'), usedIn: [
+      { kind: 'portrait', key: 'de' }, { kind: 'portrait', key: 'en' },
+      { kind: 'page', title: '<About>', working: true, published: true },
+      { kind: 'post', title: 'A', working: true, published: true },
+      { kind: 'journey', title: 'B', working: false, published: true },
+      { kind: 'release' },
+    ] });
+    expect(page.el('dUsage').querySelectorAll('li').map(li => li.textContent)).toEqual([
+      'Saved About portrait (DE)', 'Saved About portrait (EN)', 'Saved page content: <About>',
+      'Story: A (Working copy, published snapshot)', 'Journey: B (published snapshot)', 'Live site',
+    ]);
+    expect(page.el('grid').textContent).toContain('Saved About portrait (EN)');
+    expect(page.el('dUsage').textContent).toMatch(/If .*language is disabled, enable it first.*About editor.*Save portrait.*admin can republish.*rebuild/);
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').attrs['aria-describedby']).toBe('dUsage');
+  });
+
+  it('directs an admin to the separate portrait save in the German About editor', async () => {
+    const page = loadPage({ locale: 'de', mobile: true });
+    await open(page, { ...item('a'), usedIn: [{ kind: 'portrait', key: 'de' }] });
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dUsage').textContent).toMatch(/Falls die Sprache .*deaktiviert ist, aktiviere sie zuerst.*Editor für „Über mich“.*Porträt speichern/);
+  });
+
+  it('keeps known references on incomplete reads without offering admin actions to authors', async () => {
+    const page = loadPage({ isAdmin: false, locale: 'de', mobile: true });
+    await open(page, { ...item('a'), usageUnavailable: true, usedIn: [{ kind: 'portrait', key: 'en' }] });
+    expect(page.el('grid').textContent).toContain('Verwendung unvollständig');
+    expect(page.el('dUsage').textContent).toContain('Über-mich-Porträt (EN)');
+    expect(page.el('dUsage').textContent).not.toContain('Porträt speichern');
+    expect(page.el('detail').find('dDelete')).toBeNull();
+  });
+
+  it('handles a fresh delete refusal, stale refresh, incomplete evidence and recovery without replacing edits', async () => {
+    let failed = false;
+    const page = loadPage({ request: (url, init) => {
+      if (itemPath(url) !== '/media/items/a') return;
+      if (init?.method === 'DELETE') {
+        failed = true;
+        return Promise.resolve({ status: 409, ok: false, json: async () => ({ error: 'in use', usedIn: [{ kind: 'release' }] }) });
+      }
+      if (failed) return Promise.resolve({ status: 503, ok: false });
+    } });
+    await open(page);
+    page.el('dTitle').value = 'Unsaved';
+    page.el('detail').dispatch('input');
+    page.confirmAnswer.value = true;
+    page.el('dDelete').focus();
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.confirms).toHaveLength(1);
+    expect(page.el('out').textContent).toContain('Photo not deleted');
+    expect(page.el('dUsage').textContent).toMatch(/Usage out of date.*Live site/);
+    expect(page.activeElement()).toBe(page.el('dUsage'));
+    expect(page.el('dDelete').disabled).toBe(true);
+    failed = false;
+    page.rows.set('a', { ...item('a'), usageUnavailable: true });
+    page.el('dTitle').focus();
+    page.el('dImpact').querySelectorAll('button')[0]!.click(); await page.flush();
+    expect(page.el('dUsage').textContent).toMatch(/Usage incomplete.*rebuild/);
+    expect(page.el('dDelete').disabled).toBe(true);
+    page.rows.set('a', item('a'));
+    page.el('dImpact').querySelectorAll('button')[0]!.click(); await page.flush();
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('grid').textContent).not.toContain('Live site');
+    expect(page.el('dTitle').value).toBe('Unsaved');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+    expect(page.patches).toEqual([]);
+  });
 
   it('retires a removed clean detail resource and starts a fresh observation when selected again', async () => {
     const pending = Promise.withResolvers<unknown>();
@@ -2394,6 +4874,30 @@ describe('Media publication impact and bounded refresh', () => {
     expect(page.patches).toEqual([]);
   });
 
+  it.each(['version', 'story', 'refresh'])('refreshes clean fields without interrupting the focused %s', async target => {
+    const page = loadPage();
+    const photo = { ...item('a'), impact, usedIn: [{ kind: 'post', key: 'one', title: 'Story' }] };
+    page.versions.set('a', { availability: 'available', items: [
+      version('a', 'avif', 320, 240, 100), version('a', 'webp', 640, 480, 200),
+    ] });
+    await open(page, photo);
+    page.el('dVersionsDetails').open = true;
+    const control = target === 'version' ? page.el('dVersions').querySelectorAll('a')[1]!
+      : page.el('dImpact').querySelector(target === 'story' ? 'a' : 'button')!;
+    control.focus();
+    const fresh = { ...photo, title: 'Fresh', folder: 'Away' };
+    const background = await uploadRefresh(page, 'b');
+    background.resolve({ items: [fresh, item('b')], total: 2 });
+    await page.flush();
+    expect(page.el('dTitle').value).toBe('Fresh');
+    expect(page.el('dFolder').value).toBe('Away');
+    expect(page.el('dVersionsDetails').open).toBe(true);
+    expect(page.activeElement()).toBe(control);
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches).toEqual([]);
+  });
+
   it('retains focused impact controls through refresh, falls back when a link disappears, and never steals external focus', async () => {
     const page = loadPage();
     const photo = { ...item('a'), impact, usedIn: [{ kind: 'post', key: 'one', title: 'Authorized title' }] };
@@ -2559,6 +5063,210 @@ describe('media-browser encoding poll', () => {
     await page.flush();
   }
 
+  it.each(['ready', 'failed', 'missing'])('follows an external retry seen on the 30 s refresh through to %s', async status => {
+    const page = loadPage();
+    const failed = { ...processing('a'), status: 'failed', error: 'decode_failed', usedIn: [{ kind: 'release' }] };
+    await showLibrary(page, [failed]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+    expect(page.el('dRetry').disabled).toBe(false);
+    const title = page.el('dTitle');
+    title.focus();
+    if (status !== 'missing') {
+      title.value = 'My draft';
+      title.dispatchBubbling('input');
+    }
+    const retry = { ...processing('a'), title: 'Someone else' };
+    page.rows.set('a', retry);
+    page.versions.set('a', { availability: 'processing' });
+    page.timers.find(timer => timer.ms === 30000 && !timer.cleared)!.fn();
+    await page.flush();
+    expect(page.el('dUsage').hidden).toBe(true);
+    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsProcessing']);
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(badges(page)).toEqual(['processing']);
+    expect(page.activeElement()).toBe(title);
+    expect(pollPending(page)).toBe(1);
+
+    const ready = status === 'ready';
+    page.rows.set('a', ready ? { ...item('a'), title: retry.title, variantBytes: 1536 } : { ...retry, status });
+    page.versions.set('a', { availability: 'available', items: ready ? [version('a', 'webp', 640, 480, 1536)] : [] });
+    await runPoll(page);
+    expect(pollPending(page)).toBe(0);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBeNull();
+    expect(!!page.el('detail').find('dRetry')).toBe(status === 'failed');
+    expect(page.el('dSuggest').disabled).toBe(!ready);
+    expect(page.el('dVersions').textContent).toContain(ready ? '640' : ui.en['editor.chrome.mediaVersionsEmpty']);
+    expect(badges(page)).toEqual([ready ? '' : status === 'missing' ? 'file missing' : 'failed: unknown']);
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe(status === 'missing' ? 'a' : 'My draft');
+    title.value = 'My title';
+    title.dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches[0]?.body).toEqual({ conditional: { version: 1, patch: { title: 'My title' }, expect: { title: 'a' } } });
+  });
+
+  it.each(['list', 'inspector'])('ignores an older %s that would undo a retry and re-enable Delete', async older => {
+    const detail = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url.endsWith('?versions=1') ? detail.promise : undefined });
+    const failed = { ...processing('a'), status: 'failed' };
+    await showLibrary(page, [{ ...failed }]);
+    if (older === 'list') page.el('fStatus').dispatch('change');
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el('dRetry').focus();
+    if (older === 'inspector') {
+      await relist(page, [processing('a')]);
+      detail.resolve(await reply({ ...failed, versions: { availability: 'available', items: [] } }));
+    } else {
+      detail.resolve(await reply({ ...processing('a'), versions: { availability: 'processing' } }));
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [failed], total: 1 });
+    }
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.activeElement()).toBe(page.el('deleteNote'));
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsProcessing']);
+    expect(badges(page)).toEqual(['processing']);
+    expect(pollPending(page)).toBe(1);
+  });
+
+  it('gets the completed files when an older processing inspector was still pending at relist', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: url => url.endsWith('?versions=1') && ++reads === 1 ? pending.promise : undefined });
+    await showLibrary(page, [processing('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    page.rows.set('a', item('a'));
+    page.versions.set('a', { availability: 'available', items: [version('a', 'webp', 640, 480, 120)] });
+    await relist(page, [item('a')]);
+    pending.resolve(await reply({ ...processing('a'), versions: { availability: 'processing' } }));
+    await page.flush();
+    expect(page.el('dVersions').querySelector('a')!.href).toContain('640.webp');
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.activeElement()).toBe(title);
+    expect(pollPending(page)).toBe(0);
+  });
+
+  it.each(['poll', 'list'])('does not roll back a newer status or usage when the older %s finishes', async older => {
+    const poll = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: url => url === '/media/status' ? poll.promise : undefined });
+    await showLibrary(page, [processing('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    const ready = { ...item('a'), usedIn: [{ kind: 'release' }] };
+    if (older === 'list') page.el('fStatus').dispatch('change');
+    await runPoll(page);
+    if (older === 'poll') {
+      await relist(page, [{ ...processing('a'), usedIn: ready.usedIn }]);
+      poll.resolve(await reply({ items: [encodingOf(item('a'))] }));
+    } else {
+      page.rows.set('a', ready);
+      poll.resolve(await reply({ items: [encodingOf(ready)] }));
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [processing('a')], total: 1 });
+    }
+    await page.flush();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe(older === 'poll' ? 'deleteNote dUsage' : 'dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    expect(badges(page)).toEqual([older === 'poll' ? 'processing' : '']);
+    expect(pollPending(page)).toBe(older === 'poll' ? 1 : 0);
+    expect(page.activeElement()).toBe(title);
+  });
+
+  it.each(['saved', 'conflict'])('adopts %s metadata without reverting a newer list’s processing status', async outcome => {
+    const patch = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'PATCH' ? patch.promise : undefined });
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el('dTitle').value = 'Mine';
+    page.el('dTitle').dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    await relist(page, [processing('a')]);
+    if (outcome === 'saved') patch.resolve(await reply({ ...item('a'), title: 'Mine', conditionalVersion: 1 }));
+    else {
+      patch.resolve(await reply({ current: { ...item('a'), title: 'Stored' } }, 409));
+      await page.flush();
+      page.el('dUseStored').click();
+    }
+    await page.flush();
+    expect(page.el('dTitle').value).toBe(outcome === 'saved' ? 'Mine' : 'Stored');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(pollPending(page)).toBe(1);
+    page.rows.set('a', item('a'));
+    await runPoll(page);
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(pollPending(page)).toBe(0);
+  });
+
+  it('keeps a usage-only DELETE refusal and the processing status from an earlier outstanding list', async () => {
+    const refusal = Promise.withResolvers<unknown>(), detail = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const page = loadPage({ request: (url, init) => {
+      if (init?.method === 'DELETE') return refusal.promise;
+      if (url.endsWith('?versions=1') && ++reads > 1) return detail.promise;
+    } });
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    page.el('fStatus').dispatch('change');
+    refusal.resolve(await reply({ usedIn: [{ kind: 'release' }] }, 409));
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [processing('a')], total: 1 });
+    await page.flush();
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    detail.resolve(await reply({ ...item('a'), status: undefined, usedIn: [] }));
+    await page.flush();
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(pollPending(page)).toBe(1);
+  });
+
+  it('tracks an author’s dirty off-page photo through a conflict and encoding recovery', async () => {
+    const retry = { ...processing('a'), title: 'Stored' };
+    const page = loadPage({ isAdmin: false, request: (_, init) => init?.method === 'PATCH' ? reply({ current: retry }, 409) : undefined });
+    await showLibrary(page, [{ ...processing('a'), status: 'failed' }]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.value = 'Mine';
+    title.dispatchBubbling('input');
+    title.focus();
+    await relist(page, [item('b')]);
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(page.el('detail').find('dDelete')).toBeNull();
+    expect(page.el('dCompare').textContent).toContain('Stored');
+    page.rows.set('a', item('a'));
+    await runPoll(page);
+    expect(page.el('dSuggest').disabled).toBe(false);
+    expect(page.el('detail').find('dDelete')).toBeNull();
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Mine');
+    expect(tiles(page)[0]!.dataset.key).toBe('b');
+    expect(pollPending(page)).toBe(0);
+  });
+
   it('updates a processing tile to ready in place, keeps selection and focus, and announces it once', async () => {
     const page = loadPage();
     await listed(page, [processing('a'), item('b')]);
@@ -2601,7 +5309,7 @@ describe('media-browser encoding poll', () => {
 
   it('pauses while the tab is hidden, resumes when it returns, and a failed read says nothing', async () => {
     let fail = true;
-    const page = loadPage({ request: (url) => url === '/media/items/a' && fail ? reply({ error: 'unavailable' }, 503) : undefined });
+    const page = loadPage({ request: (url) => url === '/media/status' && fail ? reply({ error: 'unavailable' }, 503) : undefined });
     await listed(page, [processing('a')]);
     const before = page.el('out').textContent;
     page.visibility(true);
@@ -2630,6 +5338,110 @@ describe('media-browser encoding poll', () => {
     page.listRequests.shift()!.resolve({ items: [processing('new'), item('existing')], total: 2 });
     await page.flush();
     expect(pollPending(page)).toBe(1);
+  });
+
+  it.each([
+    ['dDelete', 'used', 'dUsage'], ['dDelete', 'processing', 'deleteNote'],
+    ['dSuggest', 'processing', 'dViewer'], ['dRetry', 'processing', 'deleteNote'],
+    ['dRetry', 'ready', 'detail'], ['dUsage', 'ready', 'dDelete'],
+  ])('refreshes the clean form when %s becomes unavailable (%s → %s)', async (before, next, after) => {
+    const page = loadPage();
+    const used = { ...item('a'), usedIn: [{ kind: 'release' }] };
+    await showLibrary(page, [before === 'dRetry' ? { ...processing('a'), status: 'failed' }
+      : before === 'dUsage' ? used : item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.el(before).focus();
+    const row = { ...(next === 'used' ? used : next === 'processing' ? processing('a') : item('a')), title: 'Fresh' };
+    page.rows.set('a', row);
+    await relist(page, [row]);
+    expect(page.el('dTitle').value).toBe('Fresh');
+    expect(page.el('dDelete').disabled).toBe(next !== 'ready');
+    expect(page.activeElement()).toBe(page.el(after));
+  });
+
+  it.each([false, true])('reconciles a focused processing form on relist without advancing its edit base (dirty: %s)', async dirty => {
+    const page = loadPage();
+    await showLibrary(page, [processing('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    if (dirty) {
+      title.value = 'Local title';
+      title.dispatchBubbling('input');
+    }
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    const ready = { ...item('a'), title: 'Changed elsewhere', variantBytes: 1536 };
+    page.rows.set('a', ready);
+    page.versions.set('a', { availability: 'available', items: [version('a', 'webp', 640, 480, 1536)] });
+    await relist(page, [item('b'), ready]);
+    expect(pollPending(page)).toBe(0);
+    expect(tiles(page)[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe(dirty ? 'Local title' : 'a');
+    expect(page.el('dUnsaved').hidden).toBe(!dirty);
+    expect(page.el('detail').find('deleteNote')).toBeNull();
+    expect(page.el('dDelete').disabled).toBe(false);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBeNull();
+    expect(page.el('dSuggest').disabled).toBe(false);
+    expect(page.el('detail').querySelector('.media-detail__preview')!.querySelector('img')!.src).toBe(ready.thumbSrc);
+    expect(page.el('detail').querySelector('dl')!.textContent).toContain('1.5 kB');
+    expect(page.el('dVersions').querySelector('a')!.href).toContain('640.webp');
+    title.value = 'My title';
+    title.dispatchBubbling('input');
+    page.el('dSave').click();
+    await page.flush();
+    expect(page.patches).toEqual([{ url: '/media/items/a', body: { conditional: {
+      version: 1, patch: { title: 'My title' }, expect: { title: 'a' },
+    } } }]);
+  });
+
+  it('reconciles retry, processing and usage reasons on the same dirty form, then follows the poll', async () => {
+    const page = loadPage();
+    await showLibrary(page, [item('a')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const alt = page.el('dAltEn');
+    alt.value = 'My description';
+    alt.dispatchBubbling('input');
+    const update = async (row: Item) => {
+      page.rows.set('a', row);
+      await relist(page, [row]);
+      expect(page.el('dAltEn')).toBe(alt);
+      expect(alt.value).toBe('My description');
+    };
+    page.el('dDelete').focus();
+    await update(processing('a'));
+    expect(page.activeElement()).toBe(page.el('deleteNote'));
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote');
+    expect(page.el('dSuggest').disabled).toBe(true);
+    expect(page.el('detail').querySelector('.media-detail__preview')!.textContent).toContain('processing');
+    alt.focus();
+    const usedIn = [{ kind: 'release' }];
+    await update({ ...processing('a'), status: 'failed', error: 'decode_failed', usedIn });
+    expect(page.activeElement()).toBe(alt);
+    expect(page.el('dRetry').disabled).toBe(false);
+    expect(page.el('detail').find('deleteNote')).toBeNull();
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+    expect(page.el('dUsage').textContent).toContain('Live site');
+    page.el('dRetry').focus();
+    await update({ ...processing('a'), usedIn });
+    expect(page.el('detail').find('dRetry')).toBeNull();
+    expect(page.activeElement()).toBe(page.el('deleteNote'));
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('deleteNote dUsage');
+    // The processing note currently holds focus; the poll will retire it.
+    page.rows.set('a', { ...item('a'), usedIn });
+    await runPoll(page);
+    expect(page.el('dDelete').disabled).toBe(true);
+    expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+    expect(page.activeElement()).toBe(page.el('dUsage'));
+    expect(alt.value).toBe('My description');
+    page.el('dSuggest').click();
+    await page.flush();
+    expect(page.described).toEqual([item('a').thumbSrc]);
   });
 
   it('enables Delete in the open panel without touching what the author is typing', async () => {
@@ -2664,6 +5476,166 @@ describe('media-browser encoding poll', () => {
     expect(page.el('dRetry')).toBeDefined();
     expect(page.el('dDelete').disabled).toBe(false);
     expect(page.el('out').textContent).toBe('1 photo failed.');
+  });
+
+  // #723: one status-only request per round instead of one full item read per tile.
+  describe('status-only rounds (#723)', () => {
+    const usedLine = (page: Page, index: number): string | undefined => tiles(page)[index]!.querySelector('.media-cell__used')?.textContent;
+
+    it('asks for every processing tile in one request per round and updates tiles in place, without item reads', async () => {
+      const page = loadPage();
+      const live = [{ kind: 'release' }];
+      await showLibrary(page, [processing('a'), { ...processing('b'), usedIn: live }, item('c'), processing('d'), processing('e')]);
+      const cells = tiles(page);
+      const before = page.el('out').textContent;
+      const usage = usedLine(page, 1);
+      expect(usage).toBeTruthy();
+
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b', 'd', 'e']]);
+      expect(badges(page)).toEqual(['processing', 'processing', '', 'processing', 'processing']);
+      expect(page.el('out').textContent).toBe(before);
+
+      // One tile turns ready (its status answer carries no usage), one is gone, the rest keep encoding.
+      page.rows.set('b', { ...item('b'), usedIn: [] });
+      page.rows.delete('d');
+      await runPoll(page);
+      expect(page.statusReads).toHaveLength(2);
+      expect(tiles(page).every((cell, index) => cell === cells[index])).toBe(true);
+      expect(badges(page)).toEqual(['processing', '', '', 'processing', 'processing']);
+      expect(tiles(page)[1]!.querySelectorAll('img')).toHaveLength(1);
+      expect(usedLine(page, 1)).toBe(usage);
+      // The absent photo changes nothing and is neither ready nor failed, like the item read's 404.
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+      expect(pollPending(page)).toBe(1);
+
+      page.rows.set('a', item('a'));
+      page.rows.set('e', { ...processing('e'), status: 'failed', error: 'encode_failed' });
+      await runPoll(page);
+      expect(page.statusReads.at(-1)).toEqual(['a', 'd', 'e']);
+      expect(badges(page)).toEqual(['', '', '', 'processing', 'failed: encode_failed']);
+      expect(page.el('out').textContent).toBe('1 photo ready, 1 failed.');
+      expect(page.itemReads).toEqual([]);
+      expect(page.listRequests).toHaveLength(0);
+      expect(pollPending(page)).toBe(1); // d is still listed as processing
+    });
+
+    it('splits a round into requests of at most 100 keys and stops sending while the tab is hidden', async () => {
+      const first = Promise.withResolvers<unknown>();
+      let rounds = 0;
+      const page = loadPage({ request: (url) => url === '/media/status' && rounds++ === 2 ? first.promise : undefined });
+      const keys = Array.from({ length: 105 }, (_, i) => 'p' + i);
+      await showLibrary(page, keys.map(processing));
+      await runPoll(page);
+      expect(page.statusReads.map((batch) => batch.length)).toEqual([100, 5]);
+      expect(page.statusReads.flat()).toEqual(keys);
+      // A tab hidden during a round sends no further request in it, and schedules nothing.
+      await runPoll(page);
+      page.visibility(true);
+      first.resolve(await reply({ items: keys.slice(0, 100).map((key) => encodingOf(processing(key))) }));
+      await page.flush();
+      expect(page.statusReads.map((batch) => batch.length)).toEqual([100, 5, 100]);
+      expect(pollPending(page)).toBe(0);
+      page.visibility(false);
+      expect(pollPending(page)).toBe(1);
+      expect(page.itemReads).toEqual([]);
+    });
+
+    it('never lets an older status answer undo a newer listing', async () => {
+      const round = Promise.withResolvers<unknown>();
+      let held = true;
+      const page = loadPage({ request: (url) => url === '/media/status' && held ? round.promise : undefined });
+      await showLibrary(page, [processing('a'), processing('b')]);
+      await runPoll(page);
+      await relist(page, [item('a'), processing('b')]);
+      const listed = page.el('out').textContent;
+      expect(badges(page)).toEqual(['', 'processing']);
+      const failed = (row: Item) => ({ ...encodingOf(row), status: 'failed', error: 'decode_failed' });
+      round.resolve(await reply({ items: [failed(processing('a')), failed(processing('b'))] }));
+      await page.flush();
+      // Both answers predate the listing: neither tile changes and nothing is announced.
+      expect(badges(page)).toEqual(['', 'processing']);
+      expect(page.el('out').textContent).toBe(listed);
+      held = false;
+      page.rows.set('b', item('b'));
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b'], ['b']]);
+      expect(badges(page)).toEqual(['', '']);
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+    });
+
+    it('keeps the open panel’s usage and impact, and reads its versions once when it leaves processing', async () => {
+      const page = loadPage();
+      const live = [{ kind: 'release' }];
+      await showLibrary(page, [{ ...processing('a'), usedIn: live }, processing('b')]);
+      tiles(page)[0]!.click();
+      await page.flush();
+      const title = page.el('dTitle');
+      title.focus();
+      title.value = 'Typed while encoding';
+      title.dispatchBubbling('input');
+      const usage = page.el('dUsage').textContent;
+      const impact = page.el('dImpact').textContent;
+      expect(usage).toContain('Live site');
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+
+      page.rows.set('a', { ...processing('a'), usedIn: [] });
+      page.rows.set('b', item('b'));
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b']]);
+      expect(badges(page)).toEqual(['processing', '']);
+      expect(page.el('dUsage').textContent).toBe(usage);
+      expect(page.el('dImpact').textContent).toBe(impact);
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+
+      page.rows.set('a', { ...item('a'), usedIn: live });
+      page.versions.set('a', { availability: 'available', items: [version('a', 'webp', 640, 480, 1536)] });
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b'], ['a']]);
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
+      expect(page.el('dVersions').querySelector('a')!.href).toContain('640.webp');
+      expect(page.el('dDelete').disabled).toBe(true);
+      expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+      expect(page.activeElement()).toBe(title);
+      expect(title.value).toBe('Typed while encoding');
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+      expect(pollPending(page)).toBe(0);
+    });
+
+    it('reports an open photo that is gone through the panel’s own read, as the item 404 did', async () => {
+      let gone = false;
+      const page = loadPage({ request: (url) => gone && itemPath(url) === '/media/items/a' ? reply({ error: 'image not found' }, 404) : undefined });
+      await showLibrary(page, [processing('a'), processing('b')]);
+      tiles(page)[0]!.click();
+      await page.flush();
+      gone = true;
+      page.rows.delete('a');
+      page.rows.set('b', item('b'));
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b']]);
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
+      expect(page.el('dImpact').textContent).toContain('Impact unavailable or stale');
+      // Never a status: the tile and the panel still say processing, and only b is announced.
+      expect(badges(page)).toEqual(['processing', '']);
+      expect(page.el('detail').dataset.status).toBe('processing');
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+      expect(pollPending(page)).toBe(1);
+    });
+
+    it('stops on a 401, and a later round is still sent while the queue is paused', async () => {
+      const page = loadPage({ request: (url) => url === '/media/status' ? reply({ error: 'unauthorized' }, 401) : undefined });
+      await showLibrary(page, [processing('a')]);
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a']]);
+      expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+      expect(pollPending(page)).toBe(0);
+      // A relist schedules the next round; like a GET, the status read is not held back by the paused queue.
+      await relist(page, [processing('a')]);
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a'], ['a']]);
+      expect(pollPending(page)).toBe(0);
+      expect(page.itemReads).toEqual([]);
+    });
   });
 });
 
@@ -2884,6 +5856,222 @@ describe('media-browser focus after actions', () => {
     await page.flush();
   }
 
+  it.each(['retirement', 'relist', 'moved before', 'moved after'])(
+    'hands off only lost focus when the last missing-alt action disappears (%s)', async when => {
+      const removing = Promise.withResolvers<unknown>();
+      const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined });
+      const later = when === 'relist';
+      const a = item('a'), b = item('b', later ? '' : 'Coast'), c = item('c', 'Bay');
+      page.rows.set(a.key, a);
+      await page.flush();
+      page.listRequests.shift()!.resolve({ items: [a, b, c], total: 3, altMissing: later ? 2 : 1 });
+      await page.flush();
+      tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+      await page.flush();
+      page.confirmAnswer.value = true;
+      page.el('dDelete').click();
+      await page.flush();
+      const action = page.el('altMissingAction'), search = page.el('fSearch');
+      action.focus();
+      expect(page.activeElement()).toBe(action);
+      if (when === 'moved before') search.focus();
+      removing.resolve(await reply({ ok: true }));
+      await page.flush();
+      expect(page.el('altMissingLine').hidden).toBe(!later);
+      expect(page.activeElement()).toBe(later ? action : when === 'moved before' ? search : tiles(page)[0]);
+      if (when === 'moved after') search.focus();
+      page.listRequests.shift()!.resolve({ items: [c, item('b', 'Coast')], total: 2, altMissing: 0 });
+      await page.flush();
+      expect(page.el('altMissingLine').hidden).toBe(true);
+      if (when.startsWith('moved')) expect(page.activeElement()).toBe(search);
+      else {
+        expect(page.activeElement()?.dataset.key).toBe(later ? 'c' : 'b');
+        expect(page.activeElement()?.tabIndex).toBe(0);
+      }
+    });
+
+  it.each(['altMissingAction', 'aiAll', 'filtered'])('keeps a usable action when deletion empties the view (%s)', async focus => {
+    const filtered = focus === 'filtered';
+    const removing = Promise.withResolvers<unknown>();
+    const page = loadPage({ search: filtered ? '?alt=missing' : '',
+      request: (_, init) => init?.method === 'DELETE' ? removing.promise : undefined });
+    const a = item('a');
+    page.rows.set(a.key, a);
+    await page.flush();
+    page.listRequests.shift()!.resolve({ items: [a], total: 1, altMissing: 1 });
+    await page.flush();
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' }); // No bulk selection.
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    const action = page.el(filtered ? 'altMissingAction' : focus);
+    action.focus();
+    expect(page.activeElement()).toBe(action);
+    removing.resolve(await reply({ ok: true }));
+    await page.flush();
+    expect(page.el('altMissingLine').hidden).toBe(!filtered);
+    expect(page.el('aiAll').disabled).toBe(true);
+    expect(page.activeElement()).toBe(filtered ? action : page.el('emptyChoosePhotos'));
+    if (filtered) page.el('emptyShowAll').focus();
+    page.listRequests.shift()!.resolve({ items: [item('new')], total: 1, altMissing: 1 });
+    await page.flush();
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+  });
+
+  it.each(['usage', 'encoding', 'redraw', 'removed', 'moved'])('restores only lost focus after cancelling Delete during a delayed update (%s)', async update => {
+    const detail = Promise.withResolvers<unknown>(), answer = Promise.withResolvers<boolean>();
+    const page = loadPage({ request: url => url === '/media/items/a?versions=1' ? detail.promise : undefined });
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.win.AdminConfirm = { ask: () => answer.promise };
+    const opener = page.el('dDelete');
+    opener.focus();
+    opener.click();
+    opener.blur(); // The modal owns focus. Native return to a disabled or detached opener fails.
+    if (update === 'usage' || update === 'moved') {
+      detail.resolve(await reply({ ...item('a'), usedIn: [{ kind: 'release' }] }));
+      await page.flush();
+      expect(opener.disabled).toBe(true);
+      expect(page.el('dUsage').textContent).toContain('Live site');
+    } else {
+      await relist(page, update === 'removed' ? [item('b')] : [update === 'encoding' ? processing('a') : item('a')]);
+      expect(opener.isConnected).toBe(false);
+    }
+    if (update === 'moved') page.el('fSearch').focus();
+    answer.resolve(false);
+    await page.flush();
+    expect(page.activeElement()).toBe(update === 'removed' ? tiles(page)[0] : page.el(
+      update === 'usage' ? 'dUsage' : update === 'encoding' ? 'deleteNote' : update === 'moved' ? 'fSearch' : 'dDelete'));
+    expect(page.deletions).toEqual([]);
+  });
+
+  it('never refreshes a deleted photo while waiting for the replacement list', async () => {
+    const page = loadPage();
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.itemReads.length = 0;
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.deletions).toEqual(['a']);
+    expect(page.itemReads).toEqual([]);
+    page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
+    await page.flush();
+    expect(page.itemReads).toEqual([]);
+    expect(page.activeElement()?.dataset.key).toBe('b');
+  });
+
+  it.each([false, true])('retires the form and tile before a slow relist settles (failed: %s)', async failed => {
+    const page = loadPage();
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    const removed = tiles(page)[0]!, oldTitle = page.el('dTitle');
+    page.confirmAnswer.value = true;
+    page.el('dDelete').focus();
+    page.el('dDelete').click();
+    await page.flush();
+    expect(page.deletions).toEqual(['a']);
+    expect(page.el('out').textContent).toBe('Photo deleted.');
+    expect(removed.isConnected).toBe(false);
+    expect(oldTitle.isConnected).toBe(false);
+    expect(page.el('detail').hidden).toBe(true);
+    expect(page.el('detail').find('dSave')).toBeNull();
+    expect(page.el('bulkTools').hidden).toBe(true);
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+    oldTitle.value = 'Late input';
+    oldTitle.dispatchBubbling('input');
+    tiles(page)[0]!.dispatch('keydown', { key: 'Enter' });
+    await page.flush();
+    const title = page.el('dTitle');
+    title.focus();
+    title.value = 'Editing B';
+    title.dispatchBubbling('input');
+    const pending = page.listRequests.shift()!;
+    if (failed) pending.fail(503, 'Listing unavailable');
+    else pending.resolve({ items: [item('b'), item('c')], total: 2 });
+    await page.flush();
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(failed ? ['b'] : ['b', 'c']);
+    const stale = ui.en['editor.chrome.mediaGridStale'];
+    expect(page.el('out').textContent).toBe('Photo deleted.' + (failed ? ' ' + stale : ''));
+    expect(page.el('detail').dataset.key).toBe('b');
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Editing B');
+    expect(page.confirms).toHaveLength(1);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/b?versions=1']);
+    page.el('fStatus').value = 'ready';
+    page.el('fStatus').dispatch('change');
+    expect(page.el('out').textContent).toBe(failed ? stale : '2 photos');
+    await showLibrary(page, [item('b')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.activeElement()).toBe(title);
+    expect(title.value).toBe('Editing B');
+  });
+
+  it('refreshes a different photo selected during DELETE without stealing its edits or focus', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? pending.promise : undefined });
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.itemReads.length = 0;
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    tiles(page)[1]!.click();
+    page.el('dTitle').focus();
+    page.el('dTitle').value = 'New title';
+    page.el('detail').dispatch('input');
+    pending.resolve({ status: 200, ok: true, json: async () => ({}) });
+    await page.flush();
+    expect(tiles(page).map(tile => tile.dataset.key)).toEqual(['b']);
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+    page.listRequests.shift()!.resolve({ items: [item('b')], total: 1 });
+    await page.flush();
+    expect(page.itemReads).toEqual(['/media/items/b?versions=1']);
+    expect(page.el('detail').dataset.key).toBe('b');
+    expect(page.el('dTitle').value).toBe('New title');
+    expect(page.activeElement()).toBe(page.el('dTitle'));
+  });
+
+  it.each(['a', 'b'])('retires only the deleted photo’s detached save when %s left the view', async key => {
+    const pending = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (_, init) => init?.method === 'DELETE' ? pending.promise : undefined });
+    await open(page, [item('a'), item('b')]);
+    tiles(page)[0]!.click();
+    await page.flush();
+    page.confirmAnswer.value = true;
+    page.el('dDelete').click();
+    await page.flush();
+    if (key === 'b') tiles(page)[1]!.dispatch('keydown', { key: 'Enter' });
+    page.el('dTitle').value = 'Saved before removal';
+    page.el('dTitle').dispatchBubbling('input');
+    page.el('dSave').focus();
+    page.el('dSave').click();
+    await showLibrary(page, [item('c')]);
+    const saved = ui.en['editor.chrome.mediaConditionalSaved'];
+    expect(page.el('out').textContent).toBe(saved);
+    expect(page.activeElement()).toBe(tiles(page)[0]);
+    pending.resolve(await reply({}));
+    await page.flush();
+    const reconciliation = page.listRequests.shift()!;
+    const upload = await uploadRefresh(page, 'd');
+    upload.resolve({ items: [item('d'), item('c')], total: 2 });
+    await page.flush();
+    reconciliation.fail(503, 'superseded');
+    await page.flush();
+    expect(page.el('out').textContent).toBe((key === 'b' ? saved + ' ' : '') + 'Photo deleted.');
+    expect(page.el('detail').hidden).toBe(true);
+    expect(page.activeElement()).toBe(tiles(page)[1]);
+    await relist(page, [item('c')]);
+    expect(page.el('out').textContent).toBe('1 photo');
+  });
+
   it('lands on the next tile after a delete, then the previous one, then the empty state\'s upload action', async () => {
     const page = loadPage();
     await open(page, [item('a'), item('b'), item('c')]);
@@ -3057,13 +6245,13 @@ describe('media-browser photo details without the storage key (#570)', () => {
     expect(page.confirms).toEqual(['The details of "IMG_0042" have unsaved changes. Discarding them cannot be undone.']);
   });
 
-  it('names the last key segment, not the key, when the panel has no row to name', async () => {
+  it('names the file, not its path, when a filter removes the dirty inspector’s row', async () => {
     const page = loadPage();
-    await showLibrary(page, [item('b')]);
-    // Not reachable through the page (a dirty panel always has its row); pinned
-    // so this fallback can never put a storage path into the question.
-    page.el('detail').dataset.key = 'library/2025/IMG_0042';
-    page.el('detail').dispatch('input');
+    await showLibrary(page, [{ ...item('library/2025/IMG_0042'), title: '' }, item('b')]);
+    tiles(page)[0]!.click();
+    page.el('dTitle').value = 'Unsaved';
+    page.el('dTitle').dispatchBubbling('input');
+    await relist(page, [item('b')]);
     tiles(page)[0]!.click();
     await page.flush();
     expect(page.confirms).toEqual(['The details of "IMG_0042" have unsaved changes. Discarding them cannot be undone.']);
@@ -3214,56 +6402,57 @@ describe('media-browser Versions section (#570)', () => {
     page.versions.set('a', stored);
     await runPoll(page);
     expect(links(page)).toHaveLength(4);
-    // One poll read without the listing, then exactly one more observation read with it.
-    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a', '/media/items/a?versions=1']);
+    // The poll reads status only; exactly one more observation read asks for the listing.
+    expect(page.statusReads).toEqual([['a']]);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
   });
 
-  it('still lists them when that read lands while another photo is being polled', async () => {
-    const other = Promise.withResolvers<unknown>();
-    const page = loadPage({ request: (url) => url === '/media/items/b' ? other.promise : undefined });
-    page.versions.set('a', { availability: 'processing' });
+  it('still lists them when an older processing read of the panel lands after the poll saw the photo ready', async () => {
+    const older = Promise.withResolvers<unknown>();
+    let versionReads = 0;
+    const page = loadPage({ request: (url) => url === '/media/items/a?versions=1' && versionReads++ === 0 ? older.promise : undefined });
     await showLibrary(page, [processing('a'), processing('b')]);
     tiles(page)[0]!.click();
     await page.flush();
     page.rows.set('a', item('a'));
     page.versions.set('a', stored);
     await runPoll(page);
-    // The listing was asked for the moment a flipped, without waiting for b's read …
-    expect(page.itemReads.toSorted()).toEqual(['/media/items/a', '/media/items/a?versions=1', '/media/items/a?versions=1', '/media/items/b']);
-    // … but that read settled during b's read and was dropped.
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsProcessing']);
-    other.resolve({ status: 200, ok: true, json: async () => processing('b') });
+    expect(page.statusReads).toEqual([['a', 'b']]);
+    expect(badges(page)).toEqual(['', 'processing']);
+    // The fresh listing waits for the panel's older read instead of fencing it …
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+    older.resolve({ status: 200, ok: true, json: async () => ({ ...processing('a'), versions: { availability: 'processing' } }) });
     await page.flush();
+    // … which cannot bring back "still encoding" or the old status, and is followed by exactly one listing read.
+    expect(badges(page)).toEqual(['', 'processing']);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
     expect(links(page)).toHaveLength(4);
   });
 
-  it('lists a ready photo opened while the poll is reading other photos', async () => {
-    const b = Promise.withResolvers<unknown>();
-    const c = Promise.withResolvers<unknown>();
-    const page = loadPage({ request: (url) => url === '/media/items/b' ? b.promise : url === '/media/items/c' ? c.promise : undefined });
+  it('lists a ready photo opened while a status round is in flight', async () => {
+    const round = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (url) => url === '/media/status' ? round.promise : undefined });
     page.versions.set('a', stored);
     await showLibrary(page, [item('a'), processing('b'), processing('c')]);
-    await runPoll(page); // b's read stays in flight: the round is open
+    await runPoll(page); // the status read stays in flight: the round is open
     tiles(page)[0]!.click();
     await page.flush();
-    // The panel's read goes out between b and c, and settles while c is being read.
-    b.resolve({ status: 200, ok: true, json: async () => processing('b') });
+    // A status read is no detail action: the panel's own read is applied at once.
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+    expect(links(page)).toHaveLength(4);
+    round.resolve({ status: 200, ok: true, json: async () => ({ items: [encodingOf(processing('b')), encodingOf(processing('c'))] }) });
     await page.flush();
-    expect(page.itemReads).toEqual(['/media/items/b', '/media/items/a?versions=1', '/media/items/c']);
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsLoading']);
-    c.resolve({ status: 200, ok: true, json: async () => processing('c') });
-    await page.flush();
-    // The round's end asks again, without waiting for the 30 s cycle.
+    expect(page.statusReads).toEqual([['b', 'c']]);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
     expect(links(page)).toHaveLength(4);
   });
 
-  it('lists a ready photo whose first read lands inside a poll round that started after it', async () => {
+  it('lists a ready photo whose first read lands inside a status round that started after it', async () => {
     const first = Promise.withResolvers<unknown>();
-    const other = Promise.withResolvers<unknown>();
-    let versionReads = 0;
+    const round = Promise.withResolvers<unknown>();
     const page = loadPage({ request: (url) => {
-      if (url === '/media/items/b') return other.promise;
-      if (url === '/media/items/a?versions=1' && versionReads++ === 0) return first.promise;
+      if (url === '/media/status') return round.promise;
+      if (url === '/media/items/a?versions=1') return first.promise;
       return undefined;
     } });
     page.versions.set('a', stored);
@@ -3271,13 +6460,15 @@ describe('media-browser Versions section (#570)', () => {
     tiles(page)[0]!.click();
     await page.flush();
     await runPoll(page);
-    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/b']);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+    expect(page.statusReads).toEqual([['b']]);
     first.resolve({ status: 200, ok: true, json: async () => ({ ...item('a'), versions: stored }) });
     await page.flush();
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsLoading']);
-    other.resolve({ status: 200, ok: true, json: async () => processing('b') });
+    expect(links(page)).toHaveLength(4);
+    round.resolve({ status: 200, ok: true, json: async () => ({ items: [encodingOf(processing('b'))] }) });
     await page.flush();
     expect(links(page)).toHaveLength(4);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
   });
 });
 
@@ -3550,6 +6741,18 @@ describe('media-browser fullscreen viewer (#570)', () => {
     expect(page.activeElement()).toBe(tiles(page)[0]);
   });
 
+  it.each(['search', 'upload'])('does not reclaim focus from %s before the queued viewer close', async moved => {
+    const page = loadPage();
+    await showLibrary(page, [item('a')]);
+    openFromTile(page, 0);
+    viewer(page).open = false;
+    if (moved === 'upload') page.el('uploadOpen').click();
+    else page.el('fSearch').focus();
+    viewer(page).dispatch('close');
+    expect(page.activeElement()).toBe(page.el(moved === 'upload' ? 'fileInput' : 'fSearch'));
+    expect(page.el('viewerStage').children).toEqual([]);
+  });
+
   it('returns focus to View fullscreen after the panel was rebuilt, and to the tile once the panel shows another photo', async () => {
     const page = loadPage();
     await showLibrary(page, [processing('a'), item('b')]);
@@ -3558,10 +6761,13 @@ describe('media-browser fullscreen viewer (#570)', () => {
     before.focus();
     before.click();
     expect(stageNote(page)).toBe('processing');
-    // The poll rebuilds the clean panel behind the viewer.
+    // The poll updates the stage in place; a relist can still rebuild the
+    // clean inspector behind the viewer before the author closes it.
     page.rows.set('a', item('a'));
     await runPoll(page);
-    expect(page.el('dViewer')).not.toBe(before);
+    expect(stageImages(page)[0]!.src).toBe(item('a').fullSrc);
+    expect(page.activeElement()).toBe(page.el('viewerClose'));
+    await relist(page, [item('a'), item('b')]);
     page.el('viewerClose').click();
     expect(page.activeElement()).toBe(page.el('dViewer'));
 

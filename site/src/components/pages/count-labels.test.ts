@@ -3,9 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { experimental_AstroContainer as AstroContainer } from 'astro/container';
 import { ui, type Locale } from '../../i18n/ui';
 import type { Trip } from '../../lib/trips';
+import { siteLanguage } from '../../lib/site-language';
+import { buildSiteInventory } from '../../lib/site-inventory';
 import RegionPage from './RegionPage.astro';
 import MapPage from './MapPage.astro';
 import AboutPage from './AboutPage.astro';
+// The layout data the dispatcher prepares from the same mocked snapshot.
+const layout = () => buildSiteInventory({ trips: content.trips, pages: [], journeys: [], navigation: undefined }, siteLanguage()).layout;
 
 const content = vi.hoisted(() => ({ trips: [] as Trip[] }));
 vi.mock('astro:content', () => ({
@@ -44,11 +48,11 @@ describe('rendered public count labels', () => {
     const window = new Window();
     try {
       const region = window.document.createElement('div');
-      region.innerHTML = await renderer.renderToString(RegionPage, { props: { locale, region: 'asia' } });
+      region.innerHTML = await renderer.renderToString(RegionPage, { props: { locale, region: 'asia', layout: layout() } });
       expect(region.querySelector('main section p')?.textContent?.trim()).toBe(trips);
 
       const map = window.document.createElement('div');
-      map.innerHTML = await renderer.renderToString(MapPage, { props: { locale } });
+      map.innerHTML = await renderer.renderToString(MapPage, { props: { locale, layout: layout() } });
       // #280: an empty map shows its empty state instead of a fabricated "0 trips" line.
       if (count === 0) expect(map.querySelector('main h2')?.textContent?.trim()).toBe(ui[locale]['map.emptyTitle']);
       else expect(map.querySelector('main section p')?.textContent?.trim().startsWith(`${trips} · `)).toBe(true);
@@ -66,7 +70,7 @@ describe('rendered public count labels', () => {
     const window = new Window();
     try {
       const root = window.document.createElement('div');
-      root.innerHTML = await renderer.renderToString(AboutPage, { props: { locale } });
+      root.innerHTML = await renderer.renderToString(AboutPage, { props: { locale, layout: layout() } });
       const rows = [...root.querySelectorAll('main div.flex.justify-between')];
       expect(rows.map((row) => [...row.querySelectorAll('span')].map((span) => span.textContent)))
         .toEqual(labels.map((label) => [label, '1']));

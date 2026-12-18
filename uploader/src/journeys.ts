@@ -190,16 +190,29 @@ export function memoryJourneyStore(posts: PostStore, language: LanguageStore, me
 
 interface JourneyRow { id: string; status: 'draft' | 'published'; published_snapshot: unknown; published_at: Date | null; created_at: Date; updated_at: Date }
 interface LocaleRow { locale: 'de' | 'en'; slug: string; title: string; intro: string; hero_image: HeroImage | null; omitted: boolean; published_at: Date | null }
+function assembleJourney(row: JourneyRow, locales: LocaleRow[], memberKeys: string[], mode: LanguageConfig): StoredJourney {
+  if (locales.length !== 2) throw new JourneyError('Invalid stored journey locale coverage.');
+  const content = Object.fromEntries(locales.map((locale) => [locale.locale, { slug: locale.slug, title: locale.title, intro: locale.intro, heroImage: locale.hero_image, omitted: locale.omitted, publishedAt: locale.published_at }])) as Pick<StoredJourney, 'de' | 'en'>;
+  return withChanges({ id: row.id, status: row.status, ...content, members: memberKeys,
+    publishedSnapshot: row.published_snapshot === null ? null : parseJourneySnapshot(row.published_snapshot), publishedAt: row.published_at,
+    createdAt: row.created_at, updatedAt: row.updated_at, hasUnpublishedChanges: false }, mode);
+}
 async function readJourney(client: DbClient, id: string, mode: LanguageConfig): Promise<StoredJourney | null> {
   const result = await client.query<JourneyRow>('SELECT id,status,published_snapshot,published_at,created_at,updated_at FROM journeys WHERE id=$1', [id]);
   const row = result.rows[0]; if (!row) return null;
   const locales = await client.query<LocaleRow>('SELECT locale,slug,title,intro,hero_image,omitted,published_at FROM journey_locales WHERE journey_id=$1 ORDER BY locale', [id]);
-  if (locales.rows.length !== 2) throw new JourneyError('Invalid stored journey locale coverage.');
-  const content = Object.fromEntries(locales.rows.map((locale) => [locale.locale, { slug: locale.slug, title: locale.title, intro: locale.intro, heroImage: locale.hero_image, omitted: locale.omitted, publishedAt: locale.published_at }])) as Pick<StoredJourney, 'de' | 'en'>;
   const members = await client.query<{ translation_key: string }>('SELECT translation_key FROM journey_members WHERE journey_id=$1 ORDER BY position', [id]);
-  return withChanges({ id: row.id, status: row.status, ...content, members: members.rows.map((member) => member.translation_key),
-    publishedSnapshot: row.published_snapshot === null ? null : parseJourneySnapshot(row.published_snapshot), publishedAt: row.published_at,
-    createdAt: row.created_at, updatedAt: row.updated_at, hasUnpublishedChanges: false }, mode);
+  return assembleJourney(row, locales.rows, members.rows.map((member) => member.translation_key), mode);
+}
+/** Fixed three statements for any journey count; rows go through the same assembly as readJourney. */
+async function readAllJourneys(client: DbClient, mode: LanguageConfig): Promise<StoredJourney[]> {
+  const journeys = await client.query<JourneyRow>('SELECT id,status,published_snapshot,published_at,created_at,updated_at FROM journeys ORDER BY updated_at DESC,id');
+  const locales = await client.query<LocaleRow & { journey_id: string }>('SELECT journey_id,locale,slug,title,intro,hero_image,omitted,published_at FROM journey_locales ORDER BY journey_id,locale');
+  const members = await client.query<{ journey_id: string; translation_key: string }>('SELECT journey_id,translation_key FROM journey_members ORDER BY journey_id,position');
+  const localesBy = new Map<string, LocaleRow[]>(); const membersBy = new Map<string, string[]>();
+  for (const row of locales.rows) { const list = localesBy.get(row.journey_id); if (list) list.push(row); else localesBy.set(row.journey_id, [row]); }
+  for (const row of members.rows) { const list = membersBy.get(row.journey_id); if (list) list.push(row.translation_key); else membersBy.set(row.journey_id, [row.translation_key]); }
+  return journeys.rows.map((row) => assembleJourney(row, localesBy.get(row.id) ?? [], membersBy.get(row.id) ?? [], mode));
 }
 export function pgJourneyStore(pool: DbPool, media: MediaStore, imageBase: string, ownership: WorkCancellationOptions = {}): JourneyStore {
   async function read<T>(fn: (client: DbClient, mode: LanguageConfig) => Promise<T>): Promise<T> {
@@ -269,7 +282,7 @@ export function pgJourneyStore(pool: DbPool, media: MediaStore, imageBase: strin
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   }
   const store: JourneyStore = {
-    list: () => read(async (client, mode) => { const ids = await client.query<{ id: string }>('SELECT id FROM journeys ORDER BY updated_at DESC,id'); return Promise.all(ids.rows.map(async ({ id }) => (await readJourney(client, id, mode))!)); }),
+    list: () => read(readAllJourneys),
     get: (id) => read((client, mode) => readJourney(client, id, mode)),
     claiming: (member) => read(async (client, mode) => {
       const result = await client.query<{ id: string }>(`SELECT id FROM journeys WHERE id IN(SELECT journey_id FROM journey_members WHERE translation_key=$1)

@@ -4,8 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
+import { STORY_BODY_SIZES, transformBodyImages } from '../../site/src/lib/body-images.js';
+import { writeReleaseManifest } from '../../site/src/lib/publication-manifest.js';
+import { renderMarkdown } from '../../site/src/lib/render-markdown.js';
 import { createSiteBuilder } from '../src/build.js';
 import { withBuildSnapshot } from '../src/build-snapshot.js';
+import { readReleaseMedia } from '../src/release-media.js';
 import type { IdentityRow } from '../src/site-identity.js';
 
 const identity: IdentityRow = {
@@ -18,6 +22,7 @@ function capturePool(languageRows: unknown[], databaseSnapshot = '00000003-00000
   const release = vi.fn();
   const query = vi.fn(async (sql: string) => {
     if (sql.startsWith('BEGIN ')) return { rows: [] };
+    if (sql === "SELECT set_config('idle_in_transaction_session_timeout', $1, true)") return { rows: [] };
     if (sql === 'SELECT pg_export_snapshot() AS snapshot') return { rows: [{ snapshot: databaseSnapshot }] };
     if (sql === 'SELECT * FROM site_identity WHERE id = true') return { rows: [identityRow] };
     if (sql.includes('FROM site_language')) return { rows: languageRows };
@@ -28,6 +33,80 @@ function capturePool(languageRows: unknown[], databaseSnapshot = '00000003-00000
   const connect = vi.fn(async () => client);
   return { pool: { connect } as unknown as pg.Pool, release, query, connect };
 }
+
+describe('build snapshot deadline', () => {
+  it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_647 - 30_000 + 1])('rejects unsupported timeout %s before acquisition', async timeoutMs => {
+    const fixture = capturePool([languageRow]);
+    await expect(withBuildSnapshot(fixture.pool, { timeoutMs }, async () => {})).rejects.toThrow(RangeError);
+    expect(fixture.connect).not.toHaveBeenCalled();
+  });
+
+  it('accepts the largest deadline with room for finite exporter cleanup', async () => {
+    const fixture = capturePool([languageRow]);
+    await withBuildSnapshot(fixture.pool, { timeoutMs: 2_147_483_647 - 30_000 }, async snapshot => {
+      expect(snapshot.signal.aborted).toBe(false);
+    });
+    expect(fixture.query).toHaveBeenCalledWith("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", ['2147483647ms']);
+  });
+
+  it('counts acquisition against the deadline and destroys a late connection', async () => {
+    const fixture = capturePool([languageRow]);
+    const acquired = Promise.withResolvers<void>();
+    const connect = fixture.connect.getMockImplementation()!;
+    fixture.connect.mockImplementationOnce(async () => { await acquired.promise; return connect(); });
+    vi.useFakeTimers();
+    try {
+      const result = expect(withBuildSnapshot(fixture.pool, { timeoutMs: 1 }, async () => {}))
+        .rejects.toMatchObject({ name: 'BuildSnapshotTimeoutError', timeoutMs: 1 });
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      acquired.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.query).not.toHaveBeenCalled();
+      expect(fixture.release).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      acquired.resolve();
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('inventories generated links and pictures using the canonical origin captured for each promotion', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'release-origins-'));
+  const siteAppDir = join(root, 'app');
+  const releasesRoot = join(root, 'site');
+  const row: IdentityRow = { ...identity, canonical_origin: 'https://blog.example' };
+  const { pool } = capturePool([languageRow], undefined, row);
+  const baseUrl = 'https://img.example';
+  const builder = createSiteBuilder({
+    pool, siteAppDir, releasesRoot, originRoles: { baseUrl, imgHost: 'img.example' },
+    async runBuild(out, manifest) {
+      // A later settings save must not change the document base of this build.
+      row.canonical_origin = null;
+      const html = await transformBodyImages(await renderMarkdown([
+        '[Download](/trips/lake-640.webp)',
+        `[Hosted](${baseUrl}/trips/shore-640.webp)`,
+        `![Mountain](${baseUrl}/trips/mountain)`,
+      ].join('\n\n')), { [`${baseUrl}/trips/mountain`]: { width: 900, height: 600 } },
+      baseUrl, { locale: 'en', inlineSizes: STORY_BODY_SIZES });
+      await mkdir(out, { recursive: true });
+      await writeFile(join(out, 'index.html'), html);
+      await writeReleaseManifest([], manifest);
+    },
+  });
+  try {
+    await mkdir(siteAppDir);
+    expect((await builder.build('publish')).ok).toBe(true);
+    const served = await readFile(join(releasesRoot, 'current', 'index.html'), 'utf8');
+    expect(served).toContain('href="/trips/lake-640.webp"');
+    expect(served).toContain('src="https://img.example/trips/mountain-900.webp"');
+    expect(await readReleaseMedia(releasesRoot)).toEqual({ release: 'known', keys: new Set(['trips/shore', 'trips/mountain']) });
+    expect((await builder.build('rebuild')).ok).toBe(true);
+    expect(await readReleaseMedia(releasesRoot)).toEqual({
+      release: 'known', keys: new Set(['trips/lake', 'trips/shore', 'trips/mountain']),
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 describe('build language capture integrity', () => {
   it.each([

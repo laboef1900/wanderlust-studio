@@ -11,6 +11,8 @@ import { memoryMediaStore } from '../src/media-store.js';
 import { memoryUserStore } from '../src/users.js';
 import { memorySessionStore } from '../src/sessions.js';
 import { memorySecretsStore } from '../src/secrets.js';
+import { memorySiteIdentityStore } from '../src/site-identity.js';
+import { createWorkLock } from '../src/work-lock.js';
 import { defaultSettings, validate } from '../src/settings.js';
 import { TEST_TRUST } from './trusted-proxy-fixture.js';
 import type { BuildOutcome } from '../src/build.js';
@@ -40,6 +42,7 @@ async function fixture() {
   const config: ServerConfig = {
     trustProxy: TEST_TRUST, storageDir: root, siteDir: join(root, 'site'), backupDir: join(root, 'backup'), baseUrl: imageBase, imgHost: 'images.example',
     users, sessions, posts, pages: memoryPageStore(posts.language), media, journeys, secrets: memorySecretsStore(), isWritable: () => writable,
+    identityStore: memorySiteIdentityStore(), workLock: createWorkLock(),
     settings: { get: () => settings, update: patch => { settings = validate({ ...settings, ...patch }); return settings; } },
     builder: { ...idleBuildState, build, hasRelease: () => true, quiesce: async () => {} }, dbCheck: async () => {},
     dbBackup: { dir: root, runNow: async () => ({}), running: () => false, state: () => ({}), sweepTempFiles: () => [], list: () => [], listImageArchives: () => [], listRouteArchives: () => [], quiesce: async () => {} },
@@ -112,6 +115,29 @@ describe('journey admin boundary and ownership', () => {
     expect(unpublish.json().saved.status).toBe('draft');
     expect(unpublish.json().saved.updatedAt).toBe((await f.journeys.get(row.id))?.updatedAt.toISOString());
   });
+  it('requires a replacement hero even after unpublishing retains the journey snapshot', async () => {
+    const f = await fixture();
+    const draft = structuredClone(f.draft);
+    await f.media.upsert({ key: 'original', width: 640, height: 400, origBytes: 1, status: 'ready',
+      exif: emptyMediaExif(), uploadedBy: null });
+    draft.de.heroImage!.src = imageBase + '/original';
+    let row = await f.journeys.create(draft);
+    row = await f.journeys.publish(row.id, row.updatedAt);
+    row = await f.journeys.save(row.id, f.draft, row.updatedAt);
+    for (const published of [true, false]) {
+      if (!published) await f.journeys.unpublish(row.id);
+      const refusal = await f.app.inject({ method: 'DELETE', url: '/media/items/original', cookies: f.cookies.admin });
+      expect(refusal.statusCode).toBe(409);
+      expect(refusal.json().usedIn).toEqual([{ kind: 'journey', key: row.id, title: 'Journey', working: false, published }]);
+      expect(refusal.json().error).toContain(published ? 'published journey snapshot' : 'retained journey snapshot');
+      expect(refusal.json().error).toMatch(/republish the journey with a different hero photo/);
+      expect(refusal.json().error).not.toMatch(/or unpublish/);
+    }
+    await f.journeys.publish(row.id, (await f.journeys.get(row.id))!.updatedAt);
+    const usage = await f.app.inject({ method: 'GET', url: '/media/items/original', cookies: f.cookies.admin });
+    expect(usage.json().usedIn).toEqual([]);
+  });
+
   it('protects working and retained heroes and deletes a published journey without changing any story', async () => {
     const f = await fixture(); let row = await f.journeys.create(f.draft); row = await f.journeys.publish(row.id, row.updatedAt);
     const before = await Promise.all(f.draft.members.map(key => f.posts.get(key)));
@@ -163,5 +189,48 @@ describe('journey admin boundary and ownership', () => {
     expect(drained).toBe(false); f.fence();
     for (const [method, url] of [['POST', '/journey-admin'], ['PUT', '/journey-admin/' + row.id], ['POST', `/journey-admin/${row.id}/publish`], ['POST', `/journey-admin/${row.id}/unpublish`], ['DELETE', '/journey-admin/' + row.id]] as const) expect((await f.app.inject({ method, url, cookies: f.cookies.admin })).statusCode).toBe(503);
     barrier.resolve(successfulBuild); await publishing; await quiescing; expect(drained).toBe(true);
+  });
+});
+
+describe('journey admin list lookups', () => {
+  async function counts(f: Awaited<ReturnType<typeof fixture>>) {
+    const modeReads = vi.spyOn(f.posts.language, 'get');
+    const batch = vi.spyOn(f.posts, 'getPublishedLocalesBatch').mockImplementation(async keys => new Map(keys.map(key => [key, ['de' as const, 'en' as const]]))); const single = vi.spyOn(f.posts, 'getPublishedLocales').mockResolvedValue(['de', 'en']);
+    const res = await f.app.inject({ method: 'GET', url: '/journey-admin', cookies: f.cookies.author });
+    expect(res.statusCode).toBe(200);
+    return { body: res.json().journeys as { id: string; status: string; live: { de: boolean; en: boolean } }[], modeReads: modeReads.mock.calls.length, batch, single };
+  }
+  it('reads the language mode once and published locales once for the whole listing', async () => {
+    const f = await fixture(); const [a, b, c] = f.draft.members as [string, string, string];
+    const loc = (n: number) => ({ ...f.draft.de, slug: 'journey-' + n });
+    const first = await f.journeys.create({ de: loc(1), en: loc(1), members: [a] });
+    const second = await f.journeys.create({ de: loc(2), en: loc(2), members: [b] });
+    await f.journeys.create({ de: loc(3), en: loc(3), members: [c] });
+    await f.journeys.publish(first.id, first.updatedAt); await f.journeys.publish(second.id, second.updatedAt);
+    const seen = await counts(f);
+    expect(seen.body).toHaveLength(3);
+    expect(seen.body.filter(row => row.status === 'published').every(row => row.live.de)).toBe(true);
+    expect(seen.modeReads).toBe(1);
+    expect(seen.batch).toHaveBeenCalledTimes(1);
+    expect([...seen.batch.mock.calls[0]![0]].sort()).toEqual([a, b].sort());
+    expect(seen.single).not.toHaveBeenCalled();
+  });
+  it('reads no published locales for an empty or draft-only listing', async () => {
+    const f = await fixture();
+    const empty = await counts(f);
+    expect(empty.body).toEqual([]); expect(empty.modeReads).toBe(0); expect(empty.batch).not.toHaveBeenCalled(); expect(empty.single).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    const [a, b] = f.draft.members as [string, string];
+    await f.journeys.create({ ...f.draft, members: [a] }); await f.journeys.create({ de: { ...f.draft.de, slug: 'other' }, en: { ...f.draft.en, slug: 'other' }, members: [b] });
+    const drafts = await counts(f);
+    expect(drafts.body).toHaveLength(2); expect(drafts.modeReads).toBe(1); expect(drafts.batch).not.toHaveBeenCalled(); expect(drafts.single).not.toHaveBeenCalled();
+  });
+  it('uses the per-key fallback when the store has no batch method', async () => {
+    const f = await fixture(); const [a, b] = f.draft.members as [string, string];
+    const row = await f.journeys.create({ ...f.draft, members: [a, b] }); await f.journeys.publish(row.id, row.updatedAt);
+    Object.defineProperty(f.posts, 'getPublishedLocalesBatch', { value: undefined });
+    const single = vi.spyOn(f.posts, 'getPublishedLocales').mockResolvedValue(['de', 'en']);
+    const res = await f.app.inject({ method: 'GET', url: '/journey-admin', cookies: f.cookies.author });
+    expect(res.json().journeys[0].live).toEqual({ de: true, en: true }); expect(single).toHaveBeenCalledTimes(2);
   });
 });

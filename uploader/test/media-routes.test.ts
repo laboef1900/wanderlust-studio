@@ -10,8 +10,10 @@ import type { EncodeQueue } from '../src/encode-queue.js';
 import { emptyMediaExif } from '../src/exif.js';
 import { memoryMediaStore, type MediaStore, type NewMediaItem } from '../src/media-store.js';
 import { memoryPageStore } from '../src/pages.js';
-import { memoryPostStore } from '../src/posts.js';
+import { memoryPostStore, type PostStore } from '../src/posts.js';
 import { memorySecretsStore } from '../src/secrets.js';
+import { memorySiteIdentityStore } from '../src/site-identity.js';
+import { createWorkLock } from '../src/work-lock.js';
 import { memorySessionStore } from '../src/sessions.js';
 import { defaultSettings, validate, type Settings, type SettingsStore } from '../src/settings.js';
 import { memoryUserStore } from '../src/users.js';
@@ -67,12 +69,13 @@ const encodeQueue: EncodeQueue = {
 interface Built {
   app: AppServer;
   media: MediaStore;
+  posts: PostStore;
   cookie: { sid: string };
   /** A non-admin session: sees every photo, but never GPS or the uploader. */
   author: { sid: string };
 }
 
-async function build(): Promise<Built> {
+async function build(opts: { isWritable?: () => boolean } = {}): Promise<Built> {
   const users = memoryUserStore();
   const sessions = memorySessionStore();
   const posts = memoryPostStore();
@@ -82,14 +85,16 @@ async function build(): Promise<Built> {
     storageDir: dir, baseUrl: 'https://img.example',
     users, sessions, settings: settingsStore(), secrets: memorySecretsStore(),
     posts, pages: memoryPageStore(posts.language), media, encodeQueue,
+    identityStore: memorySiteIdentityStore(), workLock: createWorkLock(),
     imgHost: 'img.example', siteDir: join(dir, 'site'),
     builder, backupDir: join(dir, 'backup'), dbBackup: backup, dbCheck: async () => {},
+    ...(opts.isWritable ? { isWritable: opts.isWritable } : {}),
   });
   const user = await users.create({ username: 'simon', password: 'password123456', isAdmin: true });
   const cookie = { sid: await sessions.create(user.id, 60_000) };
   const writer = await users.create({ username: 'author', password: 'password123456', isAdmin: false });
   const author = { sid: await sessions.create(writer.id, 60_000) };
-  return { app, media, cookie, author };
+  return { app, media, posts, cookie, author };
 }
 
 const photo = (media: MediaStore, key: string, over: Partial<NewMediaItem> = {}) =>
@@ -430,6 +435,158 @@ describe('backend hardening and query optimization regressions', () => {
         const res = await b.app.inject({ method: 'GET', url, cookies });
         expect(res.headers['cache-control'], url).toBe('no-store');
       }
+    } finally { await b.app.close(); }
+  });
+});
+
+// #723. The Media page's encoding poll asks one status-only route for every
+// processing tile at once instead of one full item read (usage, impact and
+// publication projections) per tile.
+describe('POST /media/status (#723)', () => {
+  const status = (b: Built, payload: unknown, cookies = b.cookie) =>
+    b.app.inject({ method: 'POST', url: '/media/status', cookies, payload: payload as Record<string, unknown> });
+  /** A stored key `assertSafeKey` refuses (upper case, space, traversal): never minted today, but readable. */
+  const UNSAFE = 'Trips/../Bad Key';
+
+  async function seed(b: Built) {
+    await photo(b.media, 'trips/ready');
+    await b.media.setVariantBytes('trips/ready', 1536);
+    await photo(b.media, 'trips/encoding', { status: 'processing' });
+    await photo(b.media, 'trips/failed', { status: 'processing' });
+    await b.media.setStatus('trips/failed', 'failed', 'decode_failed');
+    await photo(b.media, 'trips/gone');
+    await b.media.setStatus('trips/gone', 'missing');
+    await photo(b.media, UNSAFE, { status: 'processing' });
+  }
+
+  it('answers each key in request order with its encoding facts, and only an absent key as missing', async () => {
+    const b = await build();
+    try {
+      await seed(b);
+      const keys = ['trips/encoding', 'trips/absent', 'trips/ready', 'trips/failed', 'trips/gone', UNSAFE];
+      const res = await status(b, { keys });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.json()).toEqual({ items: [
+        { key: 'trips/encoding', status: 'processing', error: null, thumbSrc: null, fullSrc: null, variantBytes: 0 },
+        { key: 'trips/absent', missing: true },
+        { key: 'trips/ready', status: 'ready', error: null, thumbSrc: 'https://img.example/trips/ready-640.webp',
+          fullSrc: 'https://img.example/trips/ready-800.webp', variantBytes: 1536 },
+        { key: 'trips/failed', status: 'failed', error: 'decode_failed', thumbSrc: null, fullSrc: null, variantBytes: 0 },
+        // The stored status media-sync sets when the files are gone: a real row, not the absence marker.
+        { key: 'trips/gone', status: 'missing', error: null, thumbSrc: null, fullSrc: null, variantBytes: 0 },
+        // Matched exactly like the item read; one odd stored key never fails the batch.
+        { key: UNSAFE, status: 'processing', error: null, thumbSrc: null, fullSrc: null, variantBytes: 0 },
+      ] });
+      // The same row through the item route the poll replaces.
+      const item = await b.app.inject({ method: 'GET', url: '/media/items/trips/failed', cookies: b.cookie });
+      expect(item.json()).toMatchObject({ status: 'failed', error: 'decode_failed', thumbSrc: null, fullSrc: null, variantBytes: 0 });
+    } finally { await b.app.close(); }
+  });
+
+  it('gives an author exactly the admin answer, and nothing without a session', async () => {
+    const b = await build();
+    try {
+      await seed(b);
+      const payload = { keys: ['trips/ready', 'trips/encoding', 'trips/absent'] };
+      const admin = await status(b, payload);
+      const author = await status(b, payload, b.author);
+      expect(author.statusCode).toBe(200);
+      expect(author.body).toBe(admin.body);
+      for (const entry of author.json().items) expect(Object.keys(entry).sort()).toEqual(
+        'missing' in entry ? ['key', 'missing'] : ['error', 'fullSrc', 'key', 'status', 'thumbSrc', 'variantBytes']);
+      const anonymous = await b.app.inject({ method: 'POST', url: '/media/status', payload });
+      expect(anonymous.statusCode).toBe(401);
+      expect(anonymous.headers['cache-control']).toBe('no-store');
+    } finally { await b.app.close(); }
+  });
+
+  it('refuses every other body shape with 400 before reading the store', async () => {
+    const b = await build();
+    const read = vi.spyOn(b.media, 'encodingStatus');
+    try {
+      for (const payload of [
+        {}, { keys: 'trips/a' }, { keys: [] }, { keys: ['trips/a', 'trips/a'] }, { keys: ['trips/a', 7] },
+        { keys: [null] }, { keys: ['x'.repeat(201)] }, { keys: ['trips/a'], extra: true }, { keys: ['trips/a', 'trips/\0a'] },
+        { keys: Array.from({ length: 101 }, (_, i) => `trips/${i}`) }, ['trips/a'],
+      ]) {
+        const res = await status(b, payload);
+        expect(res.statusCode, JSON.stringify(payload).slice(0, 60)).toBe(400);
+        expect(res.headers['cache-control']).toBe('no-store');
+      }
+      expect(read).not.toHaveBeenCalled();
+      // The longest stored key and a full batch are accepted.
+      expect((await status(b, { keys: ['x'.repeat(200)] })).statusCode).toBe(200);
+      expect((await status(b, { keys: Array.from({ length: 100 }, (_, i) => `trips/${i}`) })).statusCode).toBe(200);
+      expect((await status(b, { keys: ['k'.repeat(40 * 1024)] })).statusCode).toBe(413);
+    } finally { read.mockRestore(); await b.app.close(); }
+  });
+
+  it('reads one batch from the store and none of the usage, impact or publication sources the item read uses', async () => {
+    const b = await build();
+    try {
+      await seed(b);
+      const sources = {
+        usage: vi.spyOn(b.posts, 'usageRows'),
+        impact: vi.spyOn(b.posts, 'mediaImpactCorpus'),
+        publication: vi.spyOn(b.posts, 'publicationFacts'),
+        item: vi.spyOn(b.media, 'get'),
+        list: vi.spyOn(b.media, 'list'),
+        descriptions: vi.spyOn(b.media, 'descriptions'),
+      };
+      const writes = (['upsert', 'patch', 'patchConditional', 'move', 'remove', 'setStatus', 'setStatusIfProcessing',
+        'setVariantBytes', 'createFolder', 'renameFolder', 'deleteFolder', 'setExposure'] as const)
+        .map((method) => vi.spyOn(b.media, method));
+      const read = vi.spyOn(b.media, 'encodingStatus');
+      const counts = () => Object.fromEntries(Object.entries(sources).map(([name, spy]) => [name, spy.mock.calls.length]));
+      // The point read #713 adds to PostStore: watched wherever the store has it.
+      let pointReads = 0;
+      const pointRead: unknown = Reflect.get(b.posts, 'publicationFactFor');
+      if (typeof pointRead === 'function') {
+        Reflect.set(b.posts, 'publicationFactFor', (...args: unknown[]) => { pointReads++; return Reflect.apply(pointRead, b.posts, args); });
+      }
+
+      // What polling three processing tiles used to cost: three full item reads.
+      for (const key of ['trips/encoding', 'trips/failed', 'trips/ready']) {
+        expect((await b.app.inject({ method: 'GET', url: `/media/items/${key}`, cookies: b.cookie })).statusCode).toBe(200);
+      }
+      expect(counts()).toEqual({ usage: 3, impact: 3, publication: 3, item: 3, list: 0, descriptions: 0 });
+      Object.values(sources).forEach((spy) => spy.mockClear());
+      pointReads = 0;
+
+      expect((await status(b, { keys: ['trips/encoding', 'trips/failed', UNSAFE] })).statusCode).toBe(200);
+      expect((await status(b, { keys: ['trips/encoding'] }, b.author)).statusCode).toBe(200);
+      expect(counts()).toEqual({ usage: 0, impact: 0, publication: 0, item: 0, list: 0, descriptions: 0 });
+      expect(pointReads).toBe(0);
+      expect(read.mock.calls).toEqual([[['trips/encoding', 'trips/failed', UNSAFE]], [['trips/encoding']]]);
+      for (const write of writes) expect(write).not.toHaveBeenCalled();
+    } finally { vi.restoreAllMocks(); await b.app.close(); }
+  });
+
+  it('keeps answering status and lookup while storage is read-only, and still refuses a real write', async () => {
+    const b = await build({ isWritable: () => false });
+    try {
+      await photo(b.media, 'trips/encoding', { status: 'processing' });
+      const polled = await status(b, { keys: ['trips/encoding', 'trips/absent'] });
+      expect(polled.statusCode).toBe(200);
+      expect(polled.json().items).toEqual([
+        { key: 'trips/encoding', status: 'processing', error: null, thumbSrc: null, fullSrc: null, variantBytes: 0 },
+        { key: 'trips/absent', missing: true },
+      ]);
+      const lookup = await b.app.inject({ method: 'POST', url: '/media/lookup', cookies: b.cookie, payload: { keys: ['trips/encoding'] } });
+      expect(lookup.statusCode).toBe(200);
+      expect(lookup.json()).toEqual({ items: [{ key: 'trips/encoding', folder: '' }] });
+      for (const [method, url, payload] of [
+        ['POST', '/media/move', { keys: ['trips/encoding'], folder: 'Elsewhere' }],
+        ['POST', '/media/retry', { keys: ['trips/encoding'] }],
+        ['POST', '/media/folders', { path: 'New' }],
+        ['PATCH', '/media/items/trips/encoding', { conditional: { version: 1, patch: { title: 'T' }, expect: { title: '' } } }],
+      ] as const) {
+        const refused = await b.app.inject({ method, url, cookies: b.cookie, payload });
+        expect(refused.statusCode, url).toBe(503);
+        expect(refused.json(), url).toMatchObject({ error: 'storage_read_only' });
+      }
+      expect((await b.media.get('trips/encoding'))).toMatchObject({ folder: '', title: '', status: 'processing' });
     } finally { await b.app.close(); }
   });
 });

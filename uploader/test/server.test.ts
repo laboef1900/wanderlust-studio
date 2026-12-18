@@ -1,4 +1,4 @@
-import { formatsFor, variantWidths } from '../src/variants.js';
+import { formatsFor, variantWidths, type ImageOutputFormat } from '../src/variants.js';
 import { injectAuthoring } from './authoring-request.js';
 import { createUploadService } from '../src/upload-service.js';
 import { memoryUploadReceiptStore } from '../src/upload-receipts.js';
@@ -10,7 +10,7 @@ import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { mkdtemp, mkdir, readdir, rm, writeFile, symlink, rename } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { format } from 'node:util';
 import type { BackupState, DbBackup } from '../src/backup.js';
@@ -30,13 +30,17 @@ import { DEFAULT_REVIEW_UPDATE_PROMPT } from '../src/editorial-review.js';
 import { memoryUserStore, hashPassword, type User, type UserStore } from '../src/users.js';
 import { randomUUID } from 'node:crypto';
 import { memorySessionStore, type SessionStore } from '../src/sessions.js';
-import { memoryPostStore, type PostStore } from '../src/posts.js';
+import pg from 'pg';
+import { ensureSchema } from '../src/db.js';
+import { memoryPostStore, pgPostStore, type PostPair, type PostStore } from '../src/posts.js';
+import { memoryJourneyStore } from '../src/journeys.js';
 import { memoryPageStore, type PageStore } from '../src/pages.js';
 import { memoryLanguageStore } from '../src/language.js';
 import { memoryNavigationStore } from '../src/navigation.js';
 import { DEFAULT_NAVIGATION } from '../../site/src/lib/navigation.js';
 import { emptyExposure, emptyMediaExif, readExif } from '../src/exif.js';
 import { memoryMediaStore, type MediaStore } from '../src/media-store.js';
+import type { UsageRef } from '../src/media-files.js';
 import type { MediaImpact } from '../src/media-impact.js';
 import { createEncodeQueue, type EncodeQueue } from '../src/encode-queue.js';
 import { createWorkLock, type WorkLock } from '../src/work-lock.js';
@@ -46,15 +50,18 @@ import { registerBackupDownloadRoute } from '../src/backup-import-routes.js';
 import type { ServerContext } from '../src/server-context.js';
 import { createGpxFiles } from '../src/gpx-files.js';
 import type { GpxService, RouteState } from '../src/gpx-service.js';
-import type { SiteBuilder, BuildOutcome } from '../src/build.js';
+import { createSiteBuilder, type SiteBuilder, type BuildOutcome } from '../src/build.js';
 import { memorySecretsStore, SecretsError } from '../src/secrets.js';
 import type { AiProvider, AiProviderKind } from '../src/ai-providers.js';
 import { memoryOnboardingStore, type OnboardingProgress, type OnboardingState } from '../src/onboarding.js';
-import type { ReleaseManifestV1 } from '../../site/src/lib/publication-manifest.js';
+import { writeReleaseManifest, type ReleaseManifestV1 } from '../../site/src/lib/publication-manifest.js';
+import type { IdentityPortraitMap } from '../../site/src/lib/site-identity.js';
 import { memorySiteIdentityStore } from '../src/site-identity.js';
 import { normalizeIdentityUpload } from '../src/site-identity-assets.js';
 import * as disk from '../src/disk.js';
 import * as bodyRenderer from '../../site/src/lib/render-markdown.js';
+import * as bodyContent from '../src/body-content.js';
+import type { ImageMeta } from '../src/body-content.js';
 import * as gallerySource from '../../site/src/lib/gallery-source.js';
 import * as articleTranslation from '../../site/src/lib/article-translation.js';
 import * as altAudit from '../src/alt-audit.js';
@@ -147,6 +154,7 @@ function build(extra: Partial<ServerConfig> = {}): Built {
     storageDir: dir, baseUrl: 'https://img.simonswanderlust.com',
     users, sessions, settings, secrets: memorySecretsStore(),
     posts, media, encodeQueue, importJobs, pages, uploads,
+    identityStore: memorySiteIdentityStore(undefined, posts.language), workLock: createWorkLock(),
     imgHost: 'img.simonswanderlust.com', siteDir: join(dir, 'site'),
     builder: (extra.builder as SiteBuilder) ?? stubBuilder().builder,
     backupDir: dir + '/backup',
@@ -256,9 +264,10 @@ async function jpeg(): Promise<Buffer> {
  */
 function buildEncoding(extra: Partial<ServerConfig> = {}) {
   const media = memoryMediaStore({ baseUrl: 'https://img.simonswanderlust.com' });
-  const queue = createEncodeQueue({ store: media, storageDir: dir, lock: createWorkLock(), concurrency: 1 });
-  const b = build({ media, encodeQueue: queue, ...extra });
-  return { ...b, media, settle: () => queue.idle() };
+  const workLock = extra.workLock ?? createWorkLock();
+  const queue = createEncodeQueue({ store: media, storageDir: dir, lock: workLock, concurrency: 1 });
+  const b = build({ media, encodeQueue: queue, workLock, ...extra });
+  return { ...b, media, queue, settle: () => queue.idle() };
 }
 
 /** Upload one image and return the parsed body. */
@@ -495,6 +504,36 @@ describe('article translation source endpoints', () => {
     }
   });
 
+  it.each(['prepare', 'validate'] as const)('separates a rejected source character from a rejected link map on %s', async (action) => {
+    const b = build();
+    const { cookie } = await authed(b);
+    const marker = 'PRIVATE-UNSAVED-SOURCE';
+    const log = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')].map(spy => spy.mockImplementation(() => {}));
+    const writes = [vi.spyOn(b.posts, 'upsertDraft'), vi.spyOn(b.posts, 'publish'), vi.spyOn(b.pages, 'save')];
+    const post = (payload: unknown) => b.app.inject({ method: 'POST', url: '/translation/' + action, cookies: cookie,
+      payload: action === 'validate' ? { ...(payload as object), output: { translations: [] } } : payload as object });
+    try {
+      const badSource = { ...source, source: { ...source.source, bodyMarkdown: marker + '\u0085' } };
+      const cases: [string, unknown, string][] = [
+        ['control character with a valid map', { ...badSource, links: [{ from: '/a/', to: '/b/' }] }, 'translation_invalid_input'],
+        ['control character with an empty map', { ...badSource, links: [] }, 'translation_invalid_input'],
+        ['control character without a map', badSource, 'translation_invalid_input'],
+        ['bad map path', { ...source, links: [{ from: '/a', to: '/b/' }] }, 'translation_links_invalid'],
+        ['map that is not an array', { ...source, links: marker }, 'translation_links_invalid'],
+        ['control character and bad map', { ...badSource, links: marker }, 'translation_invalid_input'],
+      ];
+      for (const [label, payload, code] of cases) {
+        const res = await post(payload);
+        expect(res.statusCode, label).toBe(400);
+        expect(res.json(), label).toEqual({ code, error: code });
+        expect(res.headers['cache-control'], label).toBe('no-store');
+        expect(res.headers['content-type'], label).toBe('application/json; charset=utf-8');
+        expect(res.body, label).not.toContain(marker);
+      }
+      for (const spy of [...log, ...writes]) expect(spy).not.toHaveBeenCalled();
+    } finally { for (const spy of [...log, ...writes]) spy.mockRestore(); await b.app.close(); }
+  });
+
   it('rejects malformed, oversized and untrusted output with fixed codes instead of reflecting source', async () => {
     const b = build();
     const { cookie } = await authed(b);
@@ -552,7 +591,7 @@ describe('article translation source endpoints', () => {
   });
 
   it.each([
-    ['translation_invalid_input', 400], ['translation_input_limit', 413], ['translation_unsupported_source', 422],
+    ['translation_invalid_input', 400], ['translation_links_invalid', 400], ['translation_input_limit', 413], ['translation_unsupported_source', 422],
     ['translation_invalid_output', 400], ['translation_structure_mismatch', 422],
   ] as const)('maps %s to a fixed safe HTTP %i response', async (code, status) => {
     const b = build();
@@ -1101,7 +1140,7 @@ describe('media library', () => {
     return { src: res.json().src, storedKey: res.json().key };
   }
 
-  const draftUsing = (src: string) => ({
+  const draftUsing = (src: string): PostPair => ({
     translationKey: '', status: 'draft',
     shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
     de: { locale: 'de', slug: 'media-de', title: 'Mediennutzer', excerpt: 'e', country: 'X', heroImage: { src, width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
@@ -1314,6 +1353,7 @@ describe('media library', () => {
     const s = stubBuilder(); const b = build({ builder: s.builder }); const { cookie } = await authed(b);
     await b.media.upsert({ key: 'impact', status: 'ready', width: 800, height: 600, origBytes: 1,
       uploadedBy: null, exif: emptyMediaExif() });
+    const saved = await b.posts.upsertDraft(draftUsing('https://img.simonswanderlust.com/impact'));
     b.posts.mediaImpactCorpus = async () => {
       await b.media.patch('impact', { caption: { de: 'later writer', en: 'later EN' } });
       throw new Error('optional classification failed');
@@ -1323,6 +1363,7 @@ describe('media library', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ conditionalVersion: 1, caption: { de: 'mine', en: '' },
       changedDescriptions: { de: { alt: false, caption: true }, en: { alt: false, caption: false } },
+      usedIn: [{ kind: 'post', key: saved.translationKey, working: true }], usageUnavailable: false,
       impact: { availability: 'unavailable' }, livePending: null });
     expect(Object.keys(response.json().impact)).toEqual(['availability']);
     expect((await b.media.get('impact'))?.caption).toEqual({ de: 'later writer', en: 'later EN' });
@@ -1509,9 +1550,520 @@ describe('media library', () => {
     expect(res.json().usedIn).toEqual([{ kind: 'post', key: tk, title: 'Mediennutzer', published: true, working: false }]);
     expect(existsSync(join(dir, `${storedKey}-640.webp`))).toBe(true);
 
-    // Republishing promotes the swap into the snapshot — now nothing serves it.
+    // No release exists in this fixture; only the saved snapshot protected the photo.
     await b.posts.publish(tk, await publishTokens(b.posts, tk));
     expect((await b.app.inject({ method: 'DELETE', url: `/media/items/${storedKey}`, cookies: cookie })).statusCode).toBe(200);
+  });
+
+  describe('saved and served photo protection (#730)', () => {
+    const baseUrl = 'https://img.simonswanderlust.com';
+    const live = { kind: 'release', working: false, published: false } as const;
+    const portrait = (key: 'de' | 'en') => ({ kind: 'portrait', key, working: true, published: false } as const);
+    const dims = { width: 800, height: 600 };
+
+    // Only substitute the static generator. The builder owns the real work lock,
+    // inventory scan, staging, promotion, current link and failure recovery.
+    function siteBuilder(lock: WorkLock, render: () => Promise<string>) {
+      return createSiteBuilder({
+        lock, siteAppDir: dir, releasesRoot: join(dir, 'site'),
+        originRoles: { baseUrl, imgHost: new URL(baseUrl).host },
+        async runBuild(out, manifest) {
+          const html = await render();
+          await mkdir(out, { recursive: true });
+          await writeFile(join(out, 'index.html'), html);
+          await writeReleaseManifest([], manifest);
+        },
+      });
+    }
+
+    const photoSuffixes = (format?: ImageOutputFormat) => ['orig.jpg', ...formatsFor(format).map(ext => `640.${ext}`)];
+
+    async function seed(media: MediaStore, key: string, format?: ImageOutputFormat) {
+      await mkdir(dirname(join(dir, key)), { recursive: true });
+      for (const suffix of photoSuffixes(format)) await writeFile(join(dir, `${key}-${suffix}`), suffix);
+      return media.upsert({ key, ...dims, origBytes: 8, status: 'ready', uploadedBy: 'private-uploader',
+        ...(format === 'jpeg' ? { format, encoding: { convertJpeg: false } } : {}),
+        exif: { ...emptyMediaExif(), lat: 12.34, lng: 56.78 } });
+    }
+
+    async function observe(b: Built, cookies: { sid: string }, key: string, refs: UsageRef[], unavailable = false) {
+      const list = await b.app.inject({ url: '/media', cookies });
+      const detail = await b.app.inject({ url: `/media/items/${key}`, cookies });
+      for (const res of [list, detail]) {
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+      }
+      const row = list.json().items.find((item: { key: string }) => item.key === key);
+      for (const item of [row, detail.json()]) {
+        expect(item.usedIn, key).toEqual(refs);
+        expect(item.usageUnavailable ?? false, key).toBe(unavailable);
+      }
+      return [row, detail.json()];
+    }
+
+    async function refuse(b: Built, cookies: { sid: string }, key: string, refs: UsageRef[], unavailable = false) {
+      await observe(b, cookies, key, refs, unavailable);
+      const before = await b.media.get(key);
+      const files = photoSuffixes(before?.format).map(suffix => join(dir, `${key}-${suffix}`));
+      const bytes = files.map(file => readFileSync(file));
+      const res = await b.app.inject({ method: 'DELETE', url: `/media/items/${key}`, cookies });
+      expect(res.statusCode, key).toBe(409);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.json().usedIn, key).toEqual(refs);
+      expect(res.json().usageUnavailable ?? false).toBe(unavailable);
+      expect(res.body).not.toMatch(/private-|site\/manifests|\.media\.json/);
+      expect(await b.media.get(key)).toEqual(before);
+      for (const [i, file] of files.entries()) expect(readFileSync(file).equals(bytes[i]!)).toBe(true);
+      return res.json().error as string;
+    }
+
+    async function removeUnused(b: Built, cookies: { sid: string }, key: string) {
+      const [item] = await observe(b, cookies, key, []);
+      const res = await b.app.inject({ method: 'DELETE', url: `/media/items/${key}`, cookies });
+      expect(res.statusCode, key).toBe(200);
+      expect(await b.media.get(key)).toBeNull();
+      for (const suffix of photoSuffixes(item.format)) expect(existsSync(join(dir, `${key}-${suffix}`))).toBe(false);
+    }
+
+    it('keeps X through a pending and failed swap to Y, then Y through story deletion and failed rebuild', async () => {
+      const workLock = createWorkLock();
+      const posts = memoryPostStore();
+      const reached = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      let fail = false;
+      const builder = siteBuilder(workLock, async () => {
+        const row = (await posts.usageRows()).find(r => r.source === 'published' && r.locale === 'de');
+        if (fail) { reached.resolve(); await finish.promise; throw new Error('fixture render failure'); }
+        return row ? `<img src="${row.heroImage.src}-640.webp">` : '<main>Home</main>';
+      });
+      const b = buildEncoding({ builder, workLock, posts });
+      const { cookie } = await authed(b);
+      const x = await put(b, cookie, 'photos/x');
+      const y = await put(b, cookie, 'photos/y', await sharp({ create: {
+        width: 800, height: 600, channels: 3, background: '#246',
+      } }).jpeg().toBuffer());
+      const saved = await posts.upsertDraft(draftUsing(x.src));
+      const tk = saved.translationKey;
+      const publish = async () => b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie,
+        payload: await publishBody(posts, tk) });
+      const story = { kind: 'post', key: tk, title: 'Mediennutzer', published: true, working: true } as const;
+      try {
+        expect((await publish()).json()).toMatchObject({ published: true, build: { ok: true } });
+        await refuse(b, cookie, x.storedKey, [story, live]);
+        await posts.upsertDraft({ ...draftUsing(y.src), translationKey: tk });
+        expect(await refuse(b, cookie, x.storedKey, [{ ...story, working: false }, live])).toMatch(/republish/);
+        fail = true;
+        const publishing = publish();
+        await reached.promise;
+        await observe(b, cookie, x.storedKey, [live]);
+        await observe(b, cookie, y.storedKey, [story]);
+        const busy = await b.app.inject({ method: 'DELETE', url: `/media/items/${x.storedKey}`, cookies: cookie });
+        expect(busy.statusCode).toBe(409);
+        expect(busy.json()).toEqual({ code: 'build_busy', error: expect.stringMatching(/retry after the build/) });
+        finish.resolve();
+        expect((await publishing).json()).toMatchObject({ published: true, build: { ok: false } });
+        expect((await b.app.inject({ url: '/' })).body).toContain(`${x.src}-640.webp`);
+        expect(await refuse(b, cookie, x.storedKey, [live])).toMatch(/live site.*rebuild/);
+        fail = false;
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        expect((await b.app.inject({ url: '/' })).body).toContain(`${y.src}-640.webp`);
+        await removeUnused(b, cookie, x.storedKey);
+        await refuse(b, cookie, y.storedKey, [story, live]);
+        fail = true;
+        const del = await b.app.inject({ method: 'DELETE', url: `/posts/${tk}`, cookies: cookie });
+        expect(del.json()).toMatchObject({ deleted: true, build: { ok: false } });
+        expect(await posts.get(tk)).toBeNull();
+        await refuse(b, cookie, y.storedKey, [live]);
+        fail = false;
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        await removeUnused(b, cookie, y.storedKey);
+      } finally { finish.resolve(); await b.app.close(); }
+    });
+
+    it('excludes a build from the first saved read through unlink and row removal, refusing new deletes while it waits', async () => {
+      const workLock = createWorkLock();
+      const identityStore = memorySiteIdentityStore();
+      const reading = Promise.withResolvers<void>(), inspected = Promise.withResolvers<void>();
+      const removing = Promise.withResolvers<void>(), removed = Promise.withResolvers<void>();
+      const builder = siteBuilder(workLock, async () => {
+        expect(await b.media.get('first')).toBeNull();
+        return `<img src="${baseUrl}/second-640.webp">`;
+      });
+      const b = buildEncoding({ workLock, builder, identityStore });
+      const { cookie } = await authed(b);
+      await seed(b.media, 'first'); await seed(b.media, 'second');
+      vi.spyOn(identityStore, 'readPortraits').mockImplementationOnce(async () => {
+        reading.resolve(); await inspected.promise; return {};
+      });
+      const remove = b.media.remove.bind(b.media);
+      vi.spyOn(b.media, 'remove').mockImplementationOnce(async (...args) => {
+        removing.resolve(); await removed.promise; await remove(...args);
+      });
+      try {
+        const deleting = b.app.inject({ method: 'DELETE', url: '/media/items/first', cookies: cookie });
+        await reading.promise;
+        const building = builder.build('rebuild');
+        expect(workLock.stats()).toMatchObject({ sharedRunning: 1, exclusiveWaiting: 1 });
+        const busy = await b.app.inject({ method: 'DELETE', url: '/media/items/second', cookies: cookie });
+        expect(busy.statusCode).toBe(409);
+        expect(busy.json().error).toMatch(/build.*busy/);
+        inspected.resolve();
+        await removing.promise;
+        expect(existsSync(join(dir, 'first-orig.jpg'))).toBe(false);
+        expect(workLock.stats()).toMatchObject({ sharedRunning: 1, exclusiveWaiting: 1 });
+        removed.resolve();
+        expect((await deleting).statusCode).toBe(200);
+        expect((await building).ok).toBe(true);
+        await refuse(b, cookie, 'second', [live]);
+      } finally { inspected.resolve(); removed.resolve(); await b.app.close(); }
+    });
+
+    it('rechecks build admission after waiting behind a same-key operation', async () => {
+      const workLock = createWorkLock();
+      const b = buildEncoding({ workLock });
+      const { cookie } = await authed(b);
+      await seed(b.media, 'waiting');
+      const admitted = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const holding = b.queue.withAdmission('waiting', () => resume.promise);
+      const admit = b.queue.withAdmission.bind(b.queue);
+      vi.spyOn(b.queue, 'withAdmission').mockImplementationOnce((key, operation) => {
+        admitted.resolve();
+        return admit(key, operation);
+      });
+      try {
+        const deleting = b.app.inject({ method: 'DELETE', url: '/media/items/waiting', cookies: cookie });
+        await admitted.promise;
+        await workLock.runExclusive(async () => {
+          resume.resolve();
+          expect((await deleting).statusCode).toBe(409);
+        });
+        await removeUnused(b, cookie, 'waiting');
+      } finally { resume.resolve(); await holding; await b.app.close(); }
+    });
+
+    it('protects shared and retained About settings across replacement, host migration and live-only use', async () => {
+      const language = memoryLanguageStore(), workLock = createWorkLock();
+      const identityStore = memorySiteIdentityStore(undefined, language);
+      const builder = siteBuilder(workLock, async () => {
+        const saved = await identityStore.readPortraits();
+        return saved.de ? `<img src="${saved.de.src}-640.webp">` : '<main>About</main>';
+      });
+      const b = build({ identityStore, language, workLock, builder });
+      const { cookie } = await authed(b);
+      const author = await authed(b, { username: 'writer', isAdmin: false });
+      const x = await seed(b.media, 'about/x'), y = await seed(b.media, 'about/y');
+      const first = { src: x.src, ...dims, alt: 'private-description' };
+      const next = { ...first, src: y.src };
+      const save = async (aboutPortrait: IdentityPortraitMap) => {
+        const { revision, identity } = identityStore.get();
+        const saved = await b.app.inject({ method: 'PUT', url: '/settings/identity', cookies: cookie,
+          payload: { revision, identity: { ...identity, siteName: 'private-site', aboutPortrait } } });
+        expect(saved.statusCode).toBe(200);
+      };
+      try {
+        const stale = identityStore.get();
+        await save({ de: first, en: first });
+        const snapshot = identityStore.get();
+        const cache = vi.spyOn(identityStore, 'get').mockReturnValue(stale);
+        expect(await refuse(b, cookie, x.key, [portrait('de'), portrait('en')])).toMatch(/About editor.*Save portrait/);
+        cache.mockRestore();
+        expect(identityStore.get()).toEqual(snapshot);
+        const build = await builder.build('rebuild');
+        expect(build.ok).toBe(true);
+        const refs = [portrait('de'), portrait('en'), live];
+        const patch = await b.app.inject({ method: 'PATCH', url: `/media/items/${x.key}`, cookies: author.cookie,
+          payload: { conditional: { version: 1, patch: { title: 'New title' }, expect: { title: '' } } } });
+        expect(patch.statusCode).toBe(200);
+        expect(patch.headers['cache-control']).toBe('no-store');
+        for (const item of [...await observe(b, author.cookie, x.key, refs), patch.json()]) {
+          expect(item.usedIn).toEqual(refs);
+          expect(item.uploadedBy).toBeNull();
+          expect(item.exif).toMatchObject({ lat: null, lng: null });
+          expect(JSON.stringify(item)).not.toContain(build.release!);
+          expect(JSON.stringify(item)).not.toContain('private-');
+        }
+        expect(patch.json().impact).toEqual({ availability: 'available', drafts: [], published: [], newerDrafts: [] });
+        const forbidden = await b.app.inject({ method: 'DELETE', url: `/media/items/${x.key}`, cookies: author.cookie });
+        expect(forbidden.statusCode).toBe(403);
+        expect(forbidden.json()).not.toHaveProperty('usedIn');
+        await language.update({ primary: 'de', locales: ['de'] });
+        await save({ de: next });
+        expect(identityStore.get().identity.aboutPortrait).toEqual({ de: next, en: first });
+        expect(await refuse(b, cookie, x.key, [portrait('en'), live]))
+          .toMatch(/language is disabled.*enable it first.*About editor.*Save portrait/);
+        await refuse(b, cookie, y.key, [portrait('de')]);
+        await language.update({ primary: 'de', locales: ['de', 'en'] });
+        await save({});
+        await removeUnused(b, cookie, y.key);
+        await refuse(b, cookie, x.key, [live]);
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        await removeUnused(b, cookie, x.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('matches only complete registered paths across hosts in both story versions, pages, portraits and journeys', async () => {
+      const old = 'https://old.example/media', current = 'https://new.example/media';
+      const posts = memoryPostStore(), media = memoryMediaStore({ baseUrl: current });
+      const journeys = memoryJourneyStore(posts, posts.language, media, old);
+      const identityStore = memorySiteIdentityStore();
+      const b = build({ posts, media, journeys, identityStore, baseUrl: current });
+      const { cookie } = await authed(b);
+      const keys = ['hero', 'title', 'inline', 'gallery', 'page', 'journey', 'portrait', 'hero-2', 'other/hero'];
+      for (const key of keys) await seed(media, key);
+      const input = draftUsing(`${old}/hero`);
+      input.de.titleImage = { ...input.de.heroImage, src: `${old}/title` };
+      input.de.images = { [`${old}/inline`]: dims, [`${old}/gallery`]: dims };
+      input.de.bodyMarkdown = `![inline](${old}/inline)\n\n\`\`\`gallery\n${old}/gallery | 800x600\n\`\`\``;
+      input.en.bodyMarkdown = `[same filename](${old}/hero-2-640.webp) ![foreign](https://new.example.evil/media/other/hero-640.webp)`;
+      const saved = await posts.upsertDraft(input);
+      const tk = saved.translationKey;
+      await posts.publish(tk, await publishTokens(posts, tk));
+      delete saved.de.titleImage;
+      await posts.upsertDraft(saved);
+      const page = await b.pages.get('contact');
+      await b.pages.save({ ...page, de: { ...page.de, title: 'Contact', images: { [`${old}/page`]: dims } } });
+      await identityStore.update(1, { ...identityStore.get().identity,
+        aboutPortrait: { en: { src: `${old}/portrait`, ...dims, alt: 'private-alt' } } }, old);
+      const locale = { slug: 'tour', title: 'Tour', intro: 'Trip', omitted: false,
+        heroImage: { src: `${old}/journey`, alt: 'Journey', ...dims } };
+      const draft = { de: locale, en: locale, members: [tk] };
+      const row = await journeys.create(draft);
+      const published = await journeys.publish(row.id, row.updatedAt);
+      try {
+        const story = { kind: 'post', key: tk, title: 'Mediennutzer', working: true, published: true } as const;
+        for (const key of ['hero', 'inline', 'gallery']) await refuse(b, cookie, key, [story]);
+        await refuse(b, cookie, 'title', [{ ...story, working: false }]);
+        await refuse(b, cookie, 'page', [{ kind: 'page', key: 'contact', title: 'Contact', working: true, published: true }]);
+        await refuse(b, cookie, 'portrait', [portrait('en')]);
+        const journey = { kind: 'journey', key: row.id, title: 'Tour', working: true, published: true } as const;
+        await refuse(b, cookie, 'journey', [journey]);
+        const clear = { ...locale, heroImage: null };
+        await journeys.save(row.id, { ...draft, de: clear, en: clear }, published.updatedAt);
+        await refuse(b, cookie, 'journey', [{ ...journey, working: false }]);
+        await journeys.unpublish(row.id);
+        await refuse(b, cookie, 'journey', [{ ...journey, working: false, published: false }]);
+        for (const key of ['hero-2', 'other/hero']) await removeUnused(b, cookie, key);
+        await journeys.remove(row.id);
+        await posts.remove(tk);
+        await removeUnused(b, cookie, 'journey');
+        await removeUnused(b, cookie, 'hero');
+      } finally { await b.app.close(); }
+    });
+
+    it('resolves body-only aliases against the current primary and retains snapshots before the first promotion', async () => {
+      const b = build({ language: memoryLanguageStore({ primary: 'en', locales: ['en', 'de'] }) });
+      const { cookie } = await authed(b);
+      const keys = ['de/media-de/relative', 'root', 'network', 'encoded', 'escaped', 'entity', 'source'];
+      for (const key of [...keys, 'edited', 'foreign']) await seed(b.media, key);
+      const input = draftUsing(`${baseUrl}/other`);
+      input.de.bodyMarkdown = [
+        '![relative](relative-640.webp)', '![root](/root-640.avif#fragment)',
+        '![network](//img.simonswanderlust.com/network-640.jpeg?query=1)',
+        '![encoded](/%65ncoded-640.webp)', '![escaped](/escaped\\-640.webp)',
+        '<picture><source srcset="/source-640.webp 1x"><img src="&#47;entity-640.webp"></picture>',
+        '![foreign](//other.example/foreign-640.webp)',
+      ].join('\n\n');
+      const saved = await b.posts.upsertDraft(input);
+      const tk = saved.translationKey;
+      const story = { kind: 'post', key: tk, title: 'Mediennutzer', working: true, published: false } as const;
+      try {
+        for (const key of keys) await refuse(b, cookie, key, [story]);
+        await removeUnused(b, cookie, 'foreign');
+        await b.posts.publish(tk, await publishTokens(b.posts, tk));
+        saved.de.bodyMarkdown = '![new](/edited-640.webp)';
+        await b.posts.upsertDraft(saved);
+        await refuse(b, cookie, 'edited', [story]);
+        await refuse(b, cookie, keys[0]!, [{ ...story, working: false, published: true }]);
+        await b.posts.publish(tk, await publishTokens(b.posts, tk));
+        await removeUnused(b, cookie, keys[0]!);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects saved body references before promotion without splitting foreign URLs into hosted photos', async () => {
+      const current = 'https://img.example/media';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        for (const key of ['download', 'lake', 'gallery', 'nested', 'query', 'double']) await seed(media, key);
+        const input = draftUsing(`${current}/other`);
+        input.de.bodyMarkdown = [
+          '[download][photo]', `[photo]:${current}/download-640.webp`,
+          '![lake](/%6Dedia/lake-640.webp)', '![double](/%256Dedia/double-640.webp)',
+          '<pre><code class="language-gallery"><img src="/media/gallery-640.webp"></code></pre>',
+          '<picture><source srcset="https://foreign.example/photo?crop=1,/media/query-640.webp 1x"></picture>',
+          `[external](https://foreign.example/redirect/${current}/nested-640.webp)`,
+        ].join('\n\n');
+        const { translationKey } = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        for (const key of ['download', 'lake', 'gallery']) await refuse(b, cookie, key, [story]);
+        for (const key of ['nested', 'query', 'double']) await removeUnused(b, cookie, key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects direct saved downloads and local images, then deletes after only unrelated destinations remain', async () => {
+      const current = 'https://img.example';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        const keys = ['lake', 'en/story/lake', 'en/story/full', 'album/ref', 'pasted'];
+        for (const key of keys) await seed(media, key);
+        const input = draftUsing(`${current}/other`);
+        input.en.slug = 'story';
+        input.en.bodyMarkdown = [
+          `<a href="${current}/lake-640.webp&#63;download">Full</a>`,
+          '![x](%6Cake-640.webp)', '[relative](%66ull-640%2Eavif#here)',
+          '[original][photo]', '[photo]:../../album/%72ef-640.webp',
+          `Pasted base: ${current}/pasted`,
+        ].join('\n\n');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        for (const key of keys) await refuse(b, cookie, key, [story]);
+
+        saved.en.bodyMarkdown = [
+          `[external](//foreign.example/redirect?to=${current}/lake-640.webp)`,
+          '![x](%256Cake-640.webp)', '[navigation](full)',
+          '[external][photo]', `[photo]://foreign.example/#${current}/album/ref-640.webp`,
+          `<a href="//foreign.example/path/${current}/pasted">External</a>`,
+        ].join('\n\n');
+        await b.posts.upsertDraft(saved);
+        for (const key of keys) await removeUnused(b, cookie, key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects decoded and annotated autolinks before promotion without protecting a foreign redirect', async () => {
+      const b = build();
+      const { cookie } = await authed(b);
+      try {
+        const photo = await seed(b.media, 'lake');
+        const input = draftUsing(`${baseUrl}/other`);
+        const variant = `${photo.src}-640.webp`;
+        input.de.bodyMarkdown = variant.replace(':', '&#58;');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `${variant}<sup>1</sup>`;
+        await b.posts.upsertDraft(saved);
+        await refuse(b, cookie, photo.key, [story]);
+        saved.de.bodyMarkdown = `//outside.example/?to=**${variant.replace(':', '&colon;')}**`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('protects both pastes around a footnote but not a formatted target inside a foreign URL', async () => {
+      const current = 'https://img.example';
+      const media = memoryMediaStore({ baseUrl: current });
+      const b = build({ media, baseUrl: current });
+      const { cookie } = await authed(b);
+      try {
+        const beach = await seed(media, 'beach');
+        const bay = await seed(media, 'bay', 'jpeg');
+        const lake = await seed(media, 'lake');
+        const input = draftUsing(`${current}/other`);
+        input.de.bodyMarkdown = [
+          `${beach.src}-640.avif?download=1<sup>1</sup>${bay.src}-640.jpeg`,
+          `<p>https://outside.example/?to=<ins>${lake.src}-640.webp</ins></p>`,
+        ].join('\n\n');
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, bay.key, [story]);
+        await refuse(b, cookie, beach.key, [story]);
+        await removeUnused(b, cookie, lake.key);
+        saved.de.bodyMarkdown = `<p>https://outside.example/?to=<ins>${bay.src}-640.jpeg</ins></p>`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, bay.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('keeps originals and variants for formatted URL pastes until only a foreign redirect remains', async () => {
+      const b = build();
+      const { cookie } = await authed(b);
+      try {
+        const photo = await seed(b.media, 'lake');
+        const input = draftUsing(`${baseUrl}/other`);
+        const variant = `${photo.src}-640.webp`;
+        input.de.bodyMarkdown = `**${variant}**`;
+        const saved = await b.posts.upsertDraft(input);
+        const story = { kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false } as const;
+        await refuse(b, cookie, photo.key, [story]);
+        for (const paste of [`See _${variant}?download=1#full_.`, `Foto—${variant}`, `Bild：${photo.src}。`]) {
+          saved.de.bodyMarkdown = paste;
+          await b.posts.upsertDraft(saved);
+          await refuse(b, cookie, photo.key, [story]);
+        }
+        saved.de.bodyMarkdown = `**//outside.example/redirect?to=${variant}** app+${variant} Foto—${photo.src}-2`;
+        await b.posts.upsertDraft(saved);
+        await removeUnused(b, cookie, photo.key);
+      } finally { await b.app.close(); }
+    });
+
+    it('never treats a legacy or corrupt current inventory as empty, even after a known read', async () => {
+      const workLock = createWorkLock();
+      const builder = siteBuilder(workLock, async () => '<main>No images</main>');
+      const b = build({ builder, workLock });
+      const { cookie } = await authed(b);
+      const photo = await seed(b.media, 'used');
+      await seed(b.media, 'free');
+      const saved = await b.posts.upsertDraft(draftUsing(photo.src));
+      const built = await builder.build('rebuild');
+      expect(built.ok).toBe(true);
+      const sidecar = join(dir, 'site', 'manifests', `${built.release}.media.json`);
+      try {
+        await observe(b, cookie, 'free', []);
+        await rm(sidecar);
+        await refuse(b, cookie, 'used', [{ kind: 'post', key: saved.translationKey, title: 'Mediennutzer', working: true, published: false }], true);
+        expect(await refuse(b, cookie, 'free', [], true)).toMatch(/unavailable.*rebuild/);
+        await writeFile(sidecar, '{"keys":[]}');
+        await refuse(b, cookie, 'free', [], true);
+        expect((await builder.build('rebuild')).ok).toBe(true);
+        await removeUnused(b, cookie, 'free');
+      } finally { await b.app.close(); }
+    });
+
+    it.each(['portraits', 'posts', 'body'])('retains independent evidence and acknowledged edits during failed %s reads, then recovers', async source => {
+      const identityStore = memorySiteIdentityStore();
+      const b = build({ identityStore });
+      const { cookie } = await authed(b);
+      const photo = await seed(b.media, 'known');
+      await seed(b.media, 'unknown');
+      const page = await b.pages.get('contact');
+      await b.pages.save({ ...page, de: { ...page.de, title: 'Contact', images: { [photo.src]: dims },
+        bodyMarkdown: `![cold-${source}](/unrelated-640.webp)` } });
+      const failure = new Error('private-source-failure');
+      const spy = source === 'portraits' ? vi.spyOn(identityStore, 'readPortraits').mockRejectedValue(failure)
+        : source === 'posts' ? vi.spyOn(b.posts, 'usageRows').mockRejectedValue(failure)
+        : vi.spyOn(bodyRenderer, 'renderMarkdownForUsage').mockRejectedValue(failure);
+      try {
+        await refuse(b, cookie, 'known', [{ kind: 'page', key: 'contact', title: 'Contact', working: true, published: true }], true);
+        await refuse(b, cookie, 'unknown', [], true);
+        const res = await b.app.inject({ method: 'PATCH', url: '/media/items/unknown', cookies: cookie,
+          payload: { conditional: { version: 1, patch: { title: 'Saved' }, expect: { title: '' } } } });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toMatchObject({ title: 'Saved', usedIn: [], usageUnavailable: true, impact: { availability: 'available' } });
+        expect(res.body).not.toContain('private-source-failure');
+        expect((await b.media.get('unknown'))?.title).toBe('Saved');
+        spy.mockRestore();
+        await removeUnused(b, cookie, 'unknown');
+      } finally { spy.mockRestore(); await b.app.close(); }
+    });
+
+    it.each(['identityStore', 'workLock', 'ownership'] as const)('cannot delete without %s', async missing => {
+      let writable = true;
+      const b = build(missing === 'ownership' ? { isWritable: () => writable } : { [missing]: undefined });
+      const { cookie } = await authed(b);
+      await seed(b.media, 'guarded');
+      try {
+        if (missing === 'identityStore') await refuse(b, cookie, 'guarded', [], true);
+        else {
+          if (missing === 'ownership') b.posts.usageRows = async () => { writable = false; return []; };
+          const res = await b.app.inject({ method: 'DELETE', url: '/media/items/guarded', cookies: cookie });
+          expect(res.statusCode).toBe(503);
+          expect(await b.media.get('guarded')).not.toBeNull();
+          expect(existsSync(join(dir, 'guarded-orig.jpg'))).toBe(true);
+        }
+      } finally { await b.app.close(); }
+    });
   });
 
   // #116: a running job holds the original in memory and writes its variants
@@ -4387,7 +4939,8 @@ describe('posts editor', () => {
       const tk = (await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie, payload: sample() })).json().translationKey;
       if (action.includes('unpublish')) await b.posts.publish(tk, await publishTokens(b.posts, tk));
       const original = (await b.posts.get(tk))!.updatedAt.toISOString();
-      vi.spyOn(b.posts, 'publicationFacts').mockRejectedValue(new Error('projection DB read failed'));
+      // Single-story responses use the point read; bulk responses use the full observation.
+      vi.spyOn(b.posts, action.startsWith('bulk-') ? 'publicationFacts' : 'publicationFactFor').mockRejectedValue(new Error('projection DB read failed'));
       const response = action === 'save'
         ? await injectAuthoring(b.app, { method: 'PUT', url: `/posts/${tk}`, cookies: cookie,
             payload: { ...sample(), de: { ...sample().de, title: 'Acknowledged change' } } })
@@ -4408,6 +4961,33 @@ describe('posts editor', () => {
         expect(acknowledged.updatedAt).toBe((await b.posts.get(tk))!.updatedAt.toISOString());
       }
     });
+
+  it('projects the editor read and a save from the one story, not the full fact read', async () => {
+    const b = build(); const { cookie } = await authed(b);
+    const tk = (await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie, payload: sample() })).json().translationKey;
+    await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie,
+      payload: { ...sample(), de: { ...sample().de, slug: 'de-other' }, en: { ...sample().en, slug: 'en-other' } } });
+    await b.posts.publish(tk, await publishTokens(b.posts, tk));
+    await installManifest(b.posts, '1793000000000-1-0001');
+    const full = vi.spyOn(b.posts, 'publicationFacts');
+    const point = vi.spyOn(b.posts, 'publicationFactFor');
+    const read = await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().publication).toEqual({ availability: 'available', status: 'published',
+      requestedLocales: ['de', 'en'], committedLocales: ['de', 'en'], draftDiffers: false, live: { de: 'live', en: 'live' } });
+    const saved = await injectAuthoring(b.app, { method: 'PUT', url: `/posts/${tk}`, cookies: cookie,
+      payload: { ...sample(), de: { ...sample().de, bodyMarkdown: 'Changed saved body' } } });
+    expect(saved.json().publication).toMatchObject({ status: 'published', draftDiffers: true, live: { de: 'live', en: 'live' } });
+    expect(full).not.toHaveBeenCalled();
+    expect(point.mock.calls).toEqual([[tk], [tk]]);
+    expect((await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie })).body).not.toContain('digest');
+    point.mockRejectedValueOnce(new Error('projection DB read failed'));
+    const degraded = await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie });
+    expect(degraded.statusCode).toBe(200);
+    expect(degraded.json()).toMatchObject({ translationKey: tk, publication: { availability: 'unavailable' } });
+    expect((await b.app.inject({ method: 'GET', url: `/posts/${randomUUID()}`, cookies: cookie })).statusCode).toBe(404);
+    expect(full).not.toHaveBeenCalled();
+  });
 
   it('gives authors only enumerated post facts and refuses site-wide summary access', async () => {
     const b = build(); const { cookie } = await authed(b, { isAdmin: false });
@@ -5018,6 +5598,8 @@ describe('posts editor', () => {
     expect(res.statusCode).toBe(200);
     const got = (await b.app.inject({ method: 'GET', url: `/posts/${res.json().translationKey}`, cookies: cookie })).json();
     expect(got.shared).toMatchObject({ countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } });
+    // #705: every generated detail is recorded as outstanding, so a reopened form shows it blank.
+    expect(got.shared.coordinates.generated).toEqual({ v: 1, details: ['date', 'countryCode', 'region', 'coordinates'] });
     expect(got.shared.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(got.en).toMatchObject({ locale: 'en', slug: '', title: '', excerpt: '', bodyMarkdown: '', images: {} });
   });
@@ -6974,5 +7556,697 @@ describe('internal link endpoints', () => {
         expect([400, 415], JSON.stringify(payload)).toContain(res.statusCode);
       }
     } finally { await b.app.close(); }
+  });
+});
+
+// #706: one contract, two stores. The same table runs through HTTP on the memory
+// store and on a real Postgres schema, so a store that accepts what the other
+// refuses (the pre-fix `2025-02-29`: memory saved, pg answered 500) fails here.
+const IMPOSSIBLE_DATES = ['2025-02-29', '1900-02-29', '2026-02-30', '2026-04-31', '0000-01-01'];
+const REAL_DATES = ['2024-02-29', '2000-02-29'];
+const CALENDAR_MESSAGE = 'shared.date must be a real calendar date (YYYY-MM-DD)';
+
+function calendarContract(open: () => Promise<{ b: Built; close: () => Promise<void> }>) {
+  const payload = (slug: string, date?: string) => ({
+    translationKey: '', status: 'draft',
+    shared: { ...(date === undefined ? {} : { date }), countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+    de: { locale: 'de', slug: `de-${slug}`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+    en: { locale: 'en', slug: `en-${slug}`, title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+  });
+  const send = async (b: Built, cookie: { sid: string }, method: 'POST' | 'PUT', url: string, body: unknown) =>
+    injectAuthoring(b.app, { method, url, headers: { 'content-type': 'application/json' }, cookies: cookie, payload: body as Record<string, unknown> });
+
+  it.each(IMPOSSIBLE_DATES)('refuses %s on create with a 400 and leaves no row', async (date) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const res = await send(b, cookie, 'POST', '/posts', payload('c', date));
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe(CALENDAR_MESSAGE);
+      expect(await b.posts.list()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it.each(IMPOSSIBLE_DATES)('refuses %s on update and leaves pair, updatedAt, revisions and publication untouched', async (date) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const created = await send(b, cookie, 'POST', '/posts', payload('u', '2024-10-03'));
+      expect(created.statusCode).toBe(200);
+      const tk = created.json().translationKey as string;
+      const before = await b.posts.get(tk);
+      const revisions = await b.posts.listRevisions(tk);
+      const res = await send(b, cookie, 'PUT', `/posts/${tk}`, { ...payload('u', date), updatedAt: before!.updatedAt.toISOString() });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe(CALENDAR_MESSAGE);
+      expect(await b.posts.get(tk)).toEqual(before);
+      expect(await b.posts.listRevisions(tk)).toEqual(revisions);
+    } finally { await close(); }
+  });
+
+  it.each(REAL_DATES)('accepts the leap day %s on create and on update', async (date) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const created = await send(b, cookie, 'POST', '/posts', payload('l', date));
+      expect(created.statusCode).toBe(200);
+      const tk = created.json().translationKey as string;
+      expect((await b.posts.get(tk))?.shared.date).toBe(date);
+      const updated = await send(b, cookie, 'PUT', `/posts/${tk}`, { ...payload('l', '2024-10-03'), updatedAt: created.json().updatedAt });
+      expect(updated.statusCode).toBe(200);
+      const back = await send(b, cookie, 'PUT', `/posts/${tk}`, { ...payload('l', date), updatedAt: updated.json().updatedAt });
+      expect(back.statusCode).toBe(200);
+      expect((await b.posts.get(tk))?.shared.date).toBe(date);
+    } finally { await close(); }
+  });
+
+  it('still saves an omitted or blank date', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      expect((await send(b, cookie, 'POST', '/posts', payload('o'))).statusCode).toBe(200);
+      expect((await send(b, cookie, 'POST', '/posts', payload('b', ''))).statusCode).toBe(200);
+    } finally { await close(); }
+  });
+
+  it('checks the calendar date prefix of scheduledAt and leaves other accepted forms alone', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const withSchedule = (slug: string, scheduledAt: string) => {
+        const p = payload(slug, '2024-10-03');
+        return { ...p, shared: { ...p.shared, scheduledAt } };
+      };
+      const bad = await send(b, cookie, 'POST', '/posts', withSchedule('s1', '2026-02-30T10:00:00Z'));
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().error).toMatch(/shared\.scheduledAt/);
+      expect(await b.posts.list()).toEqual([]);
+      expect((await send(b, cookie, 'POST', '/posts', withSchedule('s2', '2026-02-28T10:00:00Z'))).statusCode).toBe(200);
+      // Not a YYYY-MM-DD prefix: unchanged behaviour (Date.parse accepts it).
+      expect((await send(b, cookie, 'POST', '/posts', withSchedule('s3', 'Mar 3, 2027 10:00 UTC'))).statusCode).toBe(200);
+    } finally { await close(); }
+  });
+}
+
+describe('calendar dates over HTTP on the memory store (#706)', () => {
+  calendarContract(async () => { const b = build(); return { b, close: () => b.app.close() }; });
+});
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('calendar dates over HTTP on the pg store (#706)', () => {
+  calendarContract(async () => {
+    const url = process.env.TEST_DATABASE_URL!;
+    const schema = `cal_${randomUUID().replaceAll('-', '')}`;
+    const owner = new pg.Pool({ connectionString: url });
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const connection = new URL(url);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: connection.href });
+    await ensureSchema(pool);
+    const b = build({ posts: pgPostStore(pool) });
+    return { b, close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
+  });
+});
+
+// #726: absent photo text has one representation, the absent key, from save through reload to translation.
+const IMAGE_TEXT_KINDS = { null: null, absent: undefined, empty: '', text: 'text' } as const;
+type ImageTextKind = keyof typeof IMAGE_TEXT_KINDS;
+
+function imageTextContract(open: () => Promise<{ b: Built; close: () => Promise<void> }>) {
+  const IMG = 'https://img.simonswanderlust.com';
+  const photos = { inline: `${IMG}/trips/t/inline`, first: `${IMG}/trips/t/first`, second: `${IMG}/trips/t/second` };
+  const body = `![Inline](${photos.inline})\n\n~~~gallery\n${photos.first}\n${photos.second} | 1200x900\n~~~\n`;
+  const kinds = Object.keys(IMAGE_TEXT_KINDS) as ImageTextKind[];
+  const field = (label: string, name: 'alt' | 'caption', kind: ImageTextKind, translated = '') =>
+    kind === 'absent' ? {} : { [name]: kind === 'text' ? `${translated}${label} ${name}` : IMAGE_TEXT_KINDS[kind] };
+  const canonical = (label: string, name: 'alt' | 'caption', kind: ImageTextKind, translated = '') =>
+    kind === 'null' ? {} : field(label, name, kind, translated);
+  const payload = (slug: string, images: Record<string, unknown>, deBody = body) => ({
+    translationKey: '', status: 'draft',
+    shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+    de: { locale: 'de', slug: `de-${slug}`, title: 'Titel', excerpt: 'Kurz', country: 'X', heroImage: { src: `${IMG}/trips/t/hero`, width: 9, height: 9, alt: 'a' }, bodyMarkdown: deBody, images },
+    en: { locale: 'en', slug: `en-${slug}`, title: 'Title', excerpt: 'Short', country: 'X', heroImage: { src: `${IMG}/trips/t/hero`, width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {} },
+  });
+  const save = (b: Built, cookie: { sid: string }, body: unknown) =>
+    injectAuthoring(b.app, { method: 'POST', url: '/posts', headers: { 'content-type': 'application/json' }, cookies: cookie, payload: body as Record<string, unknown> });
+  const translation = (b: Built, cookie: { sid: string }, action: 'prepare' | 'validate', source: unknown, output?: unknown) =>
+    b.app.inject({ method: 'POST', url: `/translation/${action}`, cookies: cookie,
+      payload: { sourceLocale: 'de', targetLocale: 'en', source, ...(output === undefined ? {} : { output }) } });
+  const reload = async (b: Built, cookie: { sid: string }, tk: string) =>
+    (await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie })).json<PostPair>().de;
+
+  it('saves null as an absent key and prepares, validates and keeps empty overrides for every alt/caption combination', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      for (const alt of kinds) for (const caption of kinds) {
+        const label = `${alt}/${caption}`;
+        const images = Object.fromEntries(Object.entries(photos).map(([name, src]) =>
+          [src, { width: 1200, height: 900, format: 'jpeg', ...field(name, 'alt', alt), ...field(name, 'caption', caption) }]));
+        const created = await save(b, cookie, payload(`${alt}-${caption}`, images));
+        expect(created.statusCode, label).toBe(200);
+        const de = await reload(b, cookie, created.json().translationKey as string);
+        expect(de.bodyMarkdown, label).toBe(body.replace(' | 1200x900', ''));
+        expect(de.images, label).toStrictEqual(Object.fromEntries(Object.entries(photos).map(([name, src]) =>
+          [src, { width: 1200, height: 900, format: 'jpeg', ...canonical(name, 'alt', alt), ...canonical(name, 'caption', caption) }])));
+        const source = { title: de.title, excerpt: de.excerpt, bodyMarkdown: de.bodyMarkdown, images: de.images };
+        const prepared = await translation(b, cookie, 'prepare', source);
+        expect(prepared.statusCode, label).toBe(200);
+        const slots = prepared.json<{ slots: { id: string; text: string }[] }>().slots;
+        expect(slots.map((slot) => slot.text).filter((text) => / (?:alt|caption)$/.test(text)).sort(), label).toEqual(
+          Object.keys(photos).flatMap((name) => [...(alt === 'text' ? [`${name} alt`] : []), ...(caption === 'text' ? [`${name} caption`] : [])]).sort());
+        expect(JSON.stringify(slots), label).not.toContain('null');
+        const output = { translations: slots.map(({ id, text }) => ({ id, text: `EN ${text}` })) };
+        const validated = await translation(b, cookie, 'validate', source, output);
+        expect(validated.statusCode, label).toBe(200);
+        expect(validated.json().images, label).toStrictEqual(Object.fromEntries(Object.entries(photos).map(([name, src]) =>
+          [src, { width: 1200, height: 900, format: 'jpeg', ...canonical(name, 'alt', alt, 'EN '), ...canonical(name, 'caption', caption, 'EN ') }])));
+      }
+    } finally { await close(); }
+  });
+
+  it.each([7, { text: 'x' }, { type: 'raw', value: '<script>alert(1)</script>' }])('still refuses %j as photo text at save and at prepare', async (bad) => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      for (const name of ['alt', 'caption'] as const) {
+        const images = { [photos.first]: { width: 1200, height: 900, [name]: bad } };
+        const refused = await save(b, cookie, payload(`bad-${name}`, images));
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().error).toBe(`de: images["${photos.first}"].${name} must be a string`);
+        const prepared = await translation(b, cookie, 'prepare', { title: 'T', excerpt: '', bodyMarkdown: body, images });
+        expect(prepared.statusCode).toBe(400);
+        expect(prepared.json().code).toBe('translation_invalid_input');
+      }
+      expect(await b.posts.list()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it('saves and prepares a wrong-origin photo with null text, which still never renders and still blocks publishing', async () => {
+    const { b, close } = await open();
+    try {
+      const { cookie } = await authed(b);
+      const foreign = `${IMG}.evil.example/trips/t/foreign`;
+      const images = { [foreign]: { width: 1200, height: 900, alt: 'Fremd', caption: null }, [photos.first]: { width: 1200, height: 900, alt: null, caption: null } };
+      const created = await save(b, cookie, payload('foreign', images, `~~~gallery\n${foreign}\n${photos.first}\n~~~`));
+      expect(created.statusCode).toBe(200);
+      const tk = created.json().translationKey as string;
+      const de = await reload(b, cookie, tk);
+      expect(de.images).toStrictEqual({ [foreign]: { width: 1200, height: 900, alt: 'Fremd' }, [photos.first]: { width: 1200, height: 900 } });
+      const prepared = await translation(b, cookie, 'prepare', { title: de.title, excerpt: de.excerpt, bodyMarkdown: de.bodyMarkdown, images: de.images });
+      expect(prepared.statusCode).toBe(200);
+      const preview = await b.app.inject({ method: 'GET', url: `/posts/${tk}/preview?locale=de`, cookies: cookie });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.body).toContain(`${photos.first}-`);
+      expect(preview.body).not.toMatch(/(?:src|href|srcset)="https:\/\/img\.simonswanderlust\.com\.evil/);
+      const publish = await b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie, payload: await publishBody(b.posts, tk) });
+      expect(publish.statusCode).toBe(409);
+      expect(publish.json()).toMatchObject({ code: 'foreign_images', foreignImages: [foreign] });
+      expect((await b.posts.get(tk))?.status).toBe('draft');
+    } finally { await close(); }
+  });
+}
+
+describe('absent photo text over HTTP on the memory store (#726)', () => {
+  imageTextContract(async () => { const b = build(); return { b, close: () => b.app.close() }; });
+});
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('absent photo text over HTTP on the pg store (#726)', () => {
+  imageTextContract(async () => {
+    const url = process.env.TEST_DATABASE_URL!;
+    const schema = `img_${randomUUID().replaceAll('-', '')}`;
+    const owner = new pg.Pool({ connectionString: url });
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const connection = new URL(url);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: connection.href });
+    await ensureSchema(pool);
+    const b = build({ posts: pgPostStore(pool) });
+    return { b, close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); } };
+  });
+});
+
+// #705: a generated expedition detail stays outstanding until the author
+// affirms a value. One contract, two stores; states only Postgres can hold
+// (pre-change rows, a stray `generated` key, unequal locale rows) run on pg.
+const DETAIL_IMG = 'https://img.simonswanderlust.com';
+const DETAILS = ['date', 'countryCode', 'region', 'coordinates'];
+const DETAIL_COMPLETE = { date: '2024-10-03', countryCode: 'JP', region: 'asia', coordinates: { lat: 35.68, lng: 139.69 } };
+type DetailSql = (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+interface DetailHarness { b: Built; builds: () => number; sql?: DetailSql; close: () => Promise<void> }
+
+function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
+  const text = (locale: 'de' | 'en', slug: string) => ({
+    locale, slug: `${locale}-${slug}`, title: locale === 'de' ? 'Titel' : 'Title', excerpt: 'Kurz', country: 'Japan',
+    heroImage: { src: `${DETAIL_IMG}/trips/x/hero`, width: 9, height: 9, alt: 'a' }, bodyMarkdown: '## b', images: {},
+  });
+  const story = (slug: string, shared: Record<string, unknown> = {}) => ({ translationKey: '', status: 'draft', shared, de: text('de', slug), en: text('en', slug) });
+  const confirmedComplete = { ...DETAIL_COMPLETE, confirmedDetails: DETAILS };
+  const send = (h: DetailHarness, cookie: { sid: string }, body: unknown, tk?: string) => injectAuthoring(h.b.app, {
+    method: tk ? 'PUT' : 'POST', url: tk ? `/posts/${tk}` : '/posts', headers: { 'content-type': 'application/json' }, cookies: cookie, payload: body as Record<string, unknown>,
+  });
+  const create = async (h: DetailHarness, cookie: { sid: string }, body: unknown) => {
+    const res = await send(h, cookie, body);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<PostPair>();
+  };
+  const update = async (h: DetailHarness, cookie: { sid: string }, tk: string, body: Record<string, unknown>) => {
+    const res = await send(h, cookie, { ...body, updatedAt: (await h.b.posts.get(tk))!.updatedAt.toISOString() }, tk);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<PostPair>();
+  };
+  const publish = async (h: DetailHarness, cookie: { sid: string }, tk: string) =>
+    h.b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie, payload: await publishBody(h.b.posts, tk) });
+  const bulkPublish = async (h: DetailHarness, cookie: { sid: string }, keys: string[]) =>
+    h.b.app.inject({ method: 'POST', url: '/posts/bulk', cookies: cookie, payload: { action: 'publish', keys, baseLanguageUpdatedAt: (await h.b.posts.language.get()).updatedAt.toISOString() } });
+  const observed = async (h: DetailHarness, tk: string) => ({ pair: await h.b.posts.get(tk), revisions: await h.b.posts.listRevisions(tk), builds: h.builds() });
+  const marker = (pair: { shared: { coordinates: unknown } } | null) => (pair?.shared.coordinates as { generated?: unknown } | undefined)?.generated;
+  const livePoint = async (h: DetailHarness, tk: string) => (await h.b.posts.mediaImpactCorpus()).find((s) => s.translationKey === tk)!.rows
+    .map((row) => (row.published as unknown as { coordinates?: unknown } | null)?.coordinates);
+  /** GET /posts/:tk, the pair read the editor loads. */
+  const editorRead = async (h: DetailHarness, cookie: { sid: string }, tk: string) =>
+    (await h.b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie })).json<Record<string, unknown>>();
+  const run = (name: string, body: (h: DetailHarness, cookie: { sid: string }) => Promise<void>, pgOnly = false) =>
+    it(name, async (context) => {
+      const h = await open();
+      try {
+        if (pgOnly && !h.sql) { context.skip(); return; }
+        await body(h, (await authed(h.b)).cookie);
+      } finally { await h.close(); }
+    });
+
+  run('stores all four details outstanding for a title-only single-locale draft', async (h, cookie) => {
+    const saved = await create(h, cookie, { translationKey: '', status: 'draft', shared: {}, de: { locale: 'de', title: 'Nur ein Titel' }, en: { locale: 'en' } });
+    expect(saved.shared).toMatchObject({ countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0, generated: { v: 1, details: DETAILS } } });
+    expect(saved.shared.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(saved.shared).not.toHaveProperty('confirmedDetails');
+    expect(marker(await h.b.posts.get(saved.translationKey))).toEqual({ v: 1, details: DETAILS });
+  });
+
+  run('refuses direct and bulk publish of complete text with outstanding details, mutating nothing (409 precedence kept)', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('gate'))).translationKey;
+    const before = await observed(h, tk);
+    const fresh = await publish(h, cookie, tk);
+    expect(fresh.statusCode).toBe(400);
+    expect(fresh.json().error).toBe('date required: choose the story\'s date');
+    const stale = await h.b.app.inject({ method: 'POST', url: `/posts/${tk}/publish`, cookies: cookie,
+      payload: { ...await publishBody(h.b.posts, tk), baseUpdatedAt: new Date(before.pair!.updatedAt.getTime() - 1000).toISOString() } });
+    expect(stale.statusCode).toBe(409);
+    const allRefused = (await bulkPublish(h, cookie, [tk])).json();
+    expect(allRefused).toMatchObject({ succeeded: 0, failed: 1, results: [{ key: tk, ok: false, error: 'date required: choose the story\'s date' }] });
+    expect(allRefused.build).toBeUndefined();
+    // The store's own publish refuses under its lock, before any write.
+    await expect(h.b.posts.publish(tk, await publishTokens(h.b.posts, tk))).rejects.toThrow('date required: choose the story\'s date');
+    expect(await observed(h, tk)).toEqual(before);
+    const ready = (await create(h, cookie, story('ready', confirmedComplete))).translationKey;
+    const mixed = (await bulkPublish(h, cookie, [tk, ready])).json();
+    expect(mixed).toMatchObject({ succeeded: 1, failed: 1, build: { ok: true } });
+    expect(mixed.results.map((r: { key: string; ok: boolean }) => [r.key, r.ok])).toEqual([[tk, false], [ready, true]]);
+    expect(h.builds()).toBe(before.builds + 1);
+    expect({ ...await observed(h, tk), builds: before.builds }).toEqual(before);
+  });
+
+  run('publishes confirmed details at the same URL with a provenance-free snapshot', async (h, cookie) => {
+    const created = await create(h, cookie, story('same-url'));
+    const tk = created.translationKey;
+    expect((await publish(h, cookie, tk)).statusCode).toBe(400);
+    const done = await update(h, cookie, tk, { ...story('same-url', confirmedComplete) });
+    expect(done.shared.coordinates).toEqual(DETAIL_COMPLETE.coordinates);
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const live = (await h.b.posts.list()).find((p) => p.translationKey === tk)!;
+    expect(live.publishedLocales.de?.slug).toBe(created.de.slug);
+    expect(live.publishedLocales.en?.slug).toBe(created.en.slug);
+    expect(await livePoint(h, tk)).toEqual([DETAIL_COMPLETE.coordinates, DETAIL_COMPLETE.coordinates]);
+  });
+
+  // The gate's language-mode coverage: issue #705's reproduction is a single-locale install.
+  const DATE_REFUSAL = 'date required: choose the story\'s date';
+  const singleLocale = (slug: string, shared: Record<string, unknown> = {}) => ({ ...story(slug, shared), en: { locale: 'en', omitted: true, slug: '' } });
+
+  run('gates a DE-only install: title-only draft outstanding and refused, confirmed publishes at the same URL', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'de', locales: ['de'] });
+    const draft = await create(h, cookie, { translationKey: '', status: 'draft', shared: {}, de: { locale: 'de', title: 'Nur ein Titel' }, en: { locale: 'en', omitted: true, slug: '' } });
+    const tk = draft.translationKey;
+    expect(await editorRead(h, cookie, tk)).toMatchObject({ shared: { countryCode: 'XX', coordinates: { lat: 0, lng: 0, generated: { v: 1, details: DETAILS } } } });
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: DETAILS });
+    // Complete text, outstanding details: the details guidance is what refuses it.
+    await update(h, cookie, tk, singleLocale('solo'));
+    const before = await observed(h, tk);
+    const refused = await publish(h, cookie, tk);
+    expect([refused.statusCode, refused.json().error]).toEqual([400, DATE_REFUSAL]);
+    expect(await observed(h, tk)).toEqual(before);
+    const done = await update(h, cookie, tk, singleLocale('solo', confirmedComplete));
+    expect(done.shared.coordinates).toEqual(DETAIL_COMPLETE.coordinates);
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const live = (await h.b.posts.list()).find((p) => p.translationKey === tk)!;
+    expect(live.publishedLocales.de?.slug).toBe('de-solo');
+    expect(live.publishedLocales.en).toBeNull();
+    expect(await livePoint(h, tk)).toEqual([DETAIL_COMPLETE.coordinates]);
+  });
+
+  run('gates an EN-primary install: an outstanding detail refuses, confirmation publishes at the same URL', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'en', locales: ['en', 'de'] });
+    const created = await create(h, cookie, story('primary'));
+    const tk = created.translationKey;
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: DETAILS });
+    const refused = await publish(h, cookie, tk);
+    expect([refused.statusCode, refused.json().error]).toEqual([400, DATE_REFUSAL]);
+    expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1, results: [{ key: tk, ok: false, error: DATE_REFUSAL }] });
+    await update(h, cookie, tk, story('primary', confirmedComplete));
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const live = (await h.b.posts.list()).find((p) => p.translationKey === tk)!;
+    expect(live.publishedLocales.en?.slug).toBe(created.en.slug);
+    expect(live.publishedLocales.de?.slug).toBe(created.de.slug);
+  });
+
+  run('bulk publishes only the confirmed story of a DE-only install, reporting each key', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'de', locales: ['de'] });
+    const gaps = (await create(h, cookie, singleLocale('solo-gaps'))).translationKey;
+    const ready = (await create(h, cookie, singleLocale('solo-ready', confirmedComplete))).translationKey;
+    const before = await observed(h, gaps);
+    const mixed = (await bulkPublish(h, cookie, [gaps, ready])).json();
+    expect(mixed).toMatchObject({ succeeded: 1, failed: 1, build: { ok: true } });
+    expect(mixed.results).toMatchObject([{ key: gaps, ok: false, error: DATE_REFUSAL }, { key: ready, ok: true }]);
+    expect(h.builds()).toBe(before.builds + 1);
+    expect({ ...await observed(h, gaps), builds: before.builds }).toEqual(before);
+    expect((await h.b.posts.list()).find((p) => p.translationKey === ready)!.publishedLocales.de?.slug).toBe('de-solo-ready');
+  });
+
+  run('refuses JP with a real point but no region, for the region', async (h, cookie) => {
+    const { region: _region, ...noRegion } = DETAIL_COMPLETE;
+    const tk = (await create(h, cookie, story('no-region', noRegion))).translationKey;
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: ['region'] });
+    const res = await publish(h, cookie, tk);
+    expect([res.statusCode, res.json().error]).toEqual([400, 'region required: choose the story\'s region']);
+  });
+
+  run('refuses a reopened title-only draft whose country was committed but region left blank', async (h, cookie) => {
+    const tk = (await create(h, cookie, { ...story('reopened'), de: { locale: 'de', title: 'Titel' }, en: { locale: 'en' } })).translationKey;
+    await update(h, cookie, tk, story('reopened', { date: '2024-05-01', countryCode: 'JP', coordinates: { lat: 36.2, lng: 138.25 }, confirmedDetails: ['date', 'countryCode', 'coordinates'] }));
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: ['region'] });
+    expect((await publish(h, cookie, tk)).json().error).toBe('region required: choose the story\'s region');
+  });
+
+  run('keeps equal resubmissions outstanding and publishes deliberate Europe, today and 0/0 once confirmed', async (h, cookie) => {
+    const created = await create(h, cookie, story('defaults'));
+    const tk = created.translationKey;
+    const today = created.shared.date;
+    const defaults = { date: today, countryCode: 'GR', region: 'europe', coordinates: { lat: 0, lng: 0 } };
+    await update(h, cookie, tk, story('defaults', defaults));
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: ['date', 'region', 'coordinates'] });
+    expect((await publish(h, cookie, tk)).statusCode).toBe(400);
+    const confirmed = await update(h, cookie, tk, story('defaults', { ...defaults, confirmedDetails: DETAILS }));
+    expect(confirmed.shared).toMatchObject({ date: today, region: 'europe', coordinates: { lat: 0, lng: 0 } });
+    expect(confirmed.shared.coordinates).not.toHaveProperty('generated');
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    expect(await livePoint(h, tk)).toEqual([{ lat: 0, lng: 0 }, { lat: 0, lng: 0 }]);
+  });
+
+  run('treats a stale-tab echo as unchanged, an edit under the echoed marker as authored, and repeats idempotently', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('echo'))).translationKey;
+    const echo = async () => {
+      const got = (await h.b.app.inject({ url: `/posts/${tk}`, cookies: cookie })).json<PostPair & { publication: unknown; updatedAt: string }>();
+      const { publication: _p, ...body } = got;
+      return body;
+    };
+    const first = await echo();
+    await update(h, cookie, tk, first);
+    await update(h, cookie, tk, await echo());
+    const again = await h.b.posts.get(tk);
+    expect(again!.shared).toEqual(first.shared);
+    expect(marker(again)).toEqual({ v: 1, details: DETAILS });
+    const stale = await echo();
+    const edited = await update(h, cookie, tk, { ...stale, shared: { ...stale.shared, region: 'oceania', date: '2023-03-03' } });
+    expect(edited.shared).toMatchObject({ region: 'oceania', date: '2023-03-03', coordinates: { generated: { v: 1, details: ['countryCode', 'coordinates'] } } });
+    // Numeric equality only: key order, `+0` and other keys do not make an edit.
+    const point = await update(h, cookie, tk, { ...stale, shared: { ...edited.shared, coordinates: { zoom: 4, lng: 0.0, lat: 0 } } });
+    expect(point.shared.coordinates).toEqual({ zoom: 4, lat: 0, lng: 0, generated: { v: 1, details: ['countryCode', 'coordinates'] } });
+    for (const [lat, lng] of [[0, 6.5], [6.5, 0]] as const) {
+      const moved = await update(h, cookie, tk, { ...stale, shared: { ...edited.shared, countryCode: 'NZ', coordinates: { lat, lng } } });
+      expect(moved.shared.coordinates).toEqual({ lat, lng });
+    }
+  });
+
+  run('a confirmation outranks the echoed marker on update; a create copies the declared details outstanding', async (h, cookie) => {
+    const copy = await create(h, cookie, story('copy', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, generated: { v: 1, details: ['date', 'region'] } } }));
+    expect(copy.shared).toMatchObject({ date: DETAIL_COMPLETE.date, region: 'asia', coordinates: { ...DETAIL_COMPLETE.coordinates, generated: { v: 1, details: ['date', 'region'] } } });
+    const kept = await update(h, cookie, copy.translationKey, story('copy', { ...DETAIL_COMPLETE, date: undefined }));
+    expect(kept.shared.date).toBe(DETAIL_COMPLETE.date);
+    expect(marker(kept)).toEqual({ v: 1, details: ['date', 'region'] });
+    const authored = await update(h, cookie, copy.translationKey, story('copy', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, generated: { v: 1, details: DETAILS } }, confirmedDetails: ['date', 'region'] }));
+    expect(authored.shared.coordinates).toEqual(DETAIL_COMPLETE.coordinates);
+    const mixed = await create(h, cookie, story('mixed-case', { ...DETAIL_COMPLETE, countryCode: 'xX', confirmedDetails: ['date', 'region', 'coordinates'] }));
+    expect(mixed.shared).toMatchObject({ countryCode: 'XX', coordinates: { generated: { v: 1, details: ['countryCode'] } } });
+    const blank = await update(h, cookie, copy.translationKey, story('copy', { ...DETAIL_COMPLETE, countryCode: '' }));
+    expect(blank.shared).toMatchObject({ countryCode: 'XX', coordinates: { generated: { v: 1, details: ['countryCode'] } } });
+  });
+
+  const RESERVED: [string, Record<string, unknown>, RegExp][] = [
+    ['a non-array confirmation', { ...DETAIL_COMPLETE, confirmedDetails: 'date' }, /^shared\.confirmedDetails must be an array/],
+    ['an unknown detail', { ...DETAIL_COMPLETE, confirmedDetails: ['place'] }, /^shared\.confirmedDetails must be an array/],
+    ['a repeated detail', { ...DETAIL_COMPLETE, confirmedDetails: ['date', 'date'] }, /^shared\.confirmedDetails must be an array/],
+    ['a confirmed omitted value', { countryCode: 'JP', confirmedDetails: ['date'] }, /^shared\.confirmedDetails names date, which has no value/],
+    ['a confirmed blank value', { ...DETAIL_COMPLETE, region: '', confirmedDetails: ['region'] }, /names region/],
+    ['a confirmed XX', { ...DETAIL_COMPLETE, countryCode: 'xx', confirmedDetails: ['countryCode'] }, /names countryCode/],
+    ['a confirmed missing point', { countryCode: 'JP', confirmedDetails: ['coordinates'] }, /names coordinates/],
+    ['a create that confirms what its marker declares', { ...DETAIL_COMPLETE, coordinates: { lat: 1, lng: 2, generated: { v: 1, details: ['region'] } }, confirmedDetails: ['region'] }, /names region, which shared\.coordinates\.generated declares unaffirmed/],
+    ['a null marker', { coordinates: { lat: 1, lng: 2, generated: null } }, /^shared\.coordinates\.generated must be exactly/],
+    ['another marker version', { coordinates: { lat: 1, lng: 2, generated: { v: 2, details: [] } } }, /generated must be exactly/],
+    ['an unknown marked detail', { coordinates: { lat: 1, lng: 2, generated: { v: 1, details: ['place'] } } }, /generated must be exactly/],
+    ['an extra marker key', { coordinates: { lat: 1, lng: 2, generated: { v: 1, details: [], by: 'me' } } }, /generated must be exactly/],
+  ];
+  for (const [name, shared, message] of RESERVED) {
+    run(`refuses ${name} with a 400 and writes nothing`, async (h, cookie) => {
+      const res = await send(h, cookie, story('reserved', shared));
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(message);
+      expect(await h.b.posts.list()).toEqual([]);
+      if (name.startsWith('a create')) return;
+      const tk = (await create(h, cookie, story('reserved'))).translationKey;
+      const before = await observed(h, tk);
+      const refused = await send(h, cookie, { ...story('reserved', shared), updatedAt: before.pair!.updatedAt.toISOString() }, tk);
+      expect(refused.statusCode).toBe(400);
+      expect(await observed(h, tk)).toEqual(before);
+    });
+  }
+
+  run('keeps confirmedDetails out of stored pairs, responses and revisions, and carries the marker through a revision', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('revision'))).translationKey;
+    const saved = await update(h, cookie, tk, story('revision', confirmedComplete));
+    expect(saved.shared).not.toHaveProperty('confirmedDetails');
+    expect((await h.b.posts.get(tk))!.shared).not.toHaveProperty('confirmedDetails');
+    const [latest] = await h.b.posts.listRevisions(tk);
+    const revision = (await h.b.app.inject({ url: `/posts/${tk}/revisions/${latest!.id}`, cookies: cookie })).json();
+    expect(revision.snapshot.shared.coordinates).toEqual({ lat: 0, lng: 0, generated: { v: 1, details: DETAILS } });
+    for (const rev of await h.b.posts.listRevisions(tk)) {
+      expect((await h.b.posts.getRevision(tk, rev.id))!.snapshot.shared).not.toHaveProperty('confirmedDetails');
+    }
+  });
+
+  run('reads a pre-change XX row by the legacy rule and corrects it with a code-only save', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('legacy', { date: '2019-06-01', countryCode: 'XX', region: 'europe', coordinates: { lat: 0, lng: 0 } }))).translationKey;
+    await h.sql!(`UPDATE posts SET coordinates = coordinates - 'generated' WHERE translation_key=$1`, [tk]);
+    expect((await publish(h, cookie, tk)).json().error).toBe('country code required: replace the placeholder XX');
+    const corrected = await update(h, cookie, tk, story('legacy', { date: '2019-06-01', countryCode: 'PT', region: 'europe', coordinates: { lat: 0, lng: 0 }, confirmedDetails: ['countryCode'] }));
+    expect(corrected.shared).toMatchObject({ date: '2019-06-01', countryCode: 'PT', coordinates: { generated: { v: 1, details: ['region', 'coordinates'] } } });
+    expect((await publish(h, cookie, tk)).json().error).toBe('region required: choose the story\'s region');
+  }, true);
+
+  run('blocks publication for a stored stray generated key until an ordinary save rewrites it, keeping authored values', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('stray', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7 } }))).translationKey;
+    for (const stray of ['null', '{}', '{"v":1,"details":[]}', '"yes"']) {
+      await h.sql!(`UPDATE posts SET coordinates = coordinates || jsonb_build_object('generated', $2::jsonb) WHERE translation_key=$1`, [tk, stray]);
+      expect((await editorRead(h, cookie, tk)).detailsRepair).toBe(true);
+      const before = await observed(h, tk);
+      const direct = await publish(h, cookie, tk);
+      expect([direct.statusCode, direct.json().error]).toEqual([400, 'expedition details need review: check them and save the draft again']);
+      expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1 });
+      expect(await observed(h, tk)).toEqual(before);
+    }
+    // What the editor sends: the numeric point only, never the stored extra key.
+    const resaved = await update(h, cookie, tk, story('stray', { ...DETAIL_COMPLETE, confirmedDetails: DETAILS }));
+    expect(resaved.shared.coordinates).toEqual({ ...DETAIL_COMPLETE.coordinates, zoom: 7 });
+    expect(await editorRead(h, cookie, tk)).not.toHaveProperty('detailsRepair');
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+  }, true);
+
+  run('keeps the stored point\'s other keys for an unchanged point (sent keys win) and takes the sent keys for a moved point', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('keys', { ...DETAIL_COMPLETE, coordinates: { ...DETAIL_COMPLETE.coordinates, zoom: 7, label: 'Tokyo' } }))).translationKey;
+    const same = await update(h, cookie, tk, story('keys', { ...DETAIL_COMPLETE, coordinates: { lng: DETAIL_COMPLETE.coordinates.lng, lat: DETAIL_COMPLETE.coordinates.lat, zoom: 9 } }));
+    expect(same.shared.coordinates).toEqual({ ...DETAIL_COMPLETE.coordinates, zoom: 9, label: 'Tokyo' });
+    const moved = await update(h, cookie, tk, story('keys', { ...DETAIL_COMPLETE, coordinates: { lat: 34.69, lng: 135.5 } }));
+    expect(moved.shared.coordinates).toEqual({ lat: 34.69, lng: 135.5 });
+  });
+
+  run('reports detailsRepair on the editor read only when the shown pair has nothing outstanding yet the gate refuses', async (h, cookie) => {
+    const clean = (await create(h, cookie, story('clean', confirmedComplete))).translationKey;
+    const outstanding = (await create(h, cookie, story('gaps'))).translationKey;
+    for (const tk of [clean, outstanding]) expect(await editorRead(h, cookie, tk)).not.toHaveProperty('detailsRepair');
+    // Never a write: the read leaves the pair and its revisions as they were.
+    const before = await observed(h, clean);
+    await editorRead(h, cookie, clean);
+    expect(await observed(h, clean)).toEqual(before);
+  });
+
+  run('keeps a secondary row\'s own point keys through a save that leaves its point unchanged', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('own', confirmedComplete))).translationKey;
+    await h.sql!(`UPDATE posts SET coordinates = coordinates || '{"zoom": 7}' WHERE translation_key=$1 AND locale='en'`, [tk]);
+    const edited = story('own', { ...DETAIL_COMPLETE, confirmedDetails: DETAILS });
+    await update(h, cookie, tk, { ...edited, de: { ...edited.de, title: 'Neuer Titel' } });
+    const points = async () => (await h.sql!(`SELECT coordinates FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows.map((row) => row.coordinates);
+    expect(await points()).toEqual([DETAIL_COMPLETE.coordinates, { ...DETAIL_COMPLETE.coordinates, zoom: 7 }]);
+    await update(h, cookie, tk, story('own', { ...DETAIL_COMPLETE, coordinates: { lat: 34.69, lng: 135.5 }, confirmedDetails: DETAILS }));
+    expect(await points()).toEqual([{ lat: 34.69, lng: 135.5 }, { lat: 34.69, lng: 135.5 }]);
+  }, true);
+
+  run('overrides each row\'s own point keys only with keys the request sends, and publishes them per row', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('rows-keys', confirmedComplete))).translationKey;
+    const at = DETAIL_COMPLETE.coordinates;
+    const seed = async (de: Record<string, unknown>, en: Record<string, unknown>) => {
+      await h.sql!(`UPDATE posts SET coordinates = $2::jsonb WHERE translation_key=$1 AND locale='de'`, [tk, JSON.stringify({ ...at, ...de })]);
+      await h.sql!(`UPDATE posts SET coordinates = $2::jsonb WHERE translation_key=$1 AND locale='en'`, [tk, JSON.stringify({ ...at, ...en })]);
+    };
+    const points = async () => (await h.sql!(`SELECT coordinates FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows.map((row) => row.coordinates);
+    const save = (coordinates: Record<string, unknown>) => update(h, cookie, tk, story('rows-keys', { ...DETAIL_COMPLETE, coordinates, confirmedDetails: DETAILS }));
+    // Numeric-only: neither row's stored zoom or label is another row's request value.
+    await seed({ zoom: 7, label: 'de' }, { zoom: 11, label: 'en', secondaryExtra: 42, generated: null });
+    await save({ ...at });
+    expect(await points()).toEqual([{ ...at, zoom: 7, label: 'de' }, { ...at, zoom: 11, label: 'en', secondaryExtra: 42 }]);
+    // A stored empty label stays the row's own; a sent key wins on both rows.
+    await seed({ zoom: 7, label: '' }, { zoom: 11, label: 'English' });
+    await save({ ...at, zoom: 9 });
+    expect(await points()).toEqual([{ ...at, zoom: 9, label: '' }, { ...at, zoom: 9, label: 'English' }]);
+    // An explicitly sent empty label is a request value too.
+    await save({ ...at, label: '' });
+    expect(await points()).toEqual([{ ...at, zoom: 9, label: '' }, { ...at, zoom: 9, label: '' }]);
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    expect(await livePoint(h, tk)).toEqual([{ ...at, zoom: 9, label: '' }, { ...at, zoom: 9, label: '' }]);
+    // A moved point takes only the request's keys.
+    await save({ lat: 34.69, lng: 135.5, zoom: 5 });
+    expect(await points()).toEqual([{ lat: 34.69, lng: 135.5, zoom: 5 }, { lat: 34.69, lng: 135.5, zoom: 5 }]);
+  }, true);
+
+  for (const [what, change, message] of [
+    ['only XX', `country_code = 'XX'`, 'country code required: replace the placeholder XX'],
+    ['only a stray key', `coordinates = coordinates || '{"generated": null}'`, 'expedition details need review: check them and save the draft again'],
+  ] as const) {
+    run(`refuses the whole key when the requested secondary row alone carries ${what}`, async (h, cookie) => {
+      const tk = (await create(h, cookie, story('rows', confirmedComplete))).translationKey;
+      await h.sql!(`UPDATE posts SET ${change} WHERE translation_key=$1 AND locale='en'`, [tk]);
+      const snapshots = async () => (await h.sql!(`SELECT locale, status, published_snapshot, updated_at FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows;
+      const before = { rows: await snapshots(), tokens: await publishBody(h.b.posts, tk), builds: h.builds() };
+      const direct = await publish(h, cookie, tk);
+      expect([direct.statusCode, direct.json().error]).toEqual([400, message]);
+      expect((await editorRead(h, cookie, tk)).detailsRepair).toBe(true);
+      expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1, results: [{ error: message }] });
+      await expect(h.b.posts.publish(tk, await publishTokens(h.b.posts, tk))).rejects.toThrow(message);
+      expect({ rows: await snapshots(), tokens: await publishBody(h.b.posts, tk), builds: h.builds() }).toEqual(before);
+    }, true);
+  }
+
+  run('leaves a live pre-change XX story live and refuses its republish until corrected', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('live', confirmedComplete))).translationKey;
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    await h.sql!(`UPDATE posts SET country_code='XX', published_snapshot = jsonb_set(published_snapshot, '{country_code}', '"XX"') WHERE translation_key=$1`, [tk]);
+    const live = async () => (await h.sql!(`SELECT status, published_snapshot FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk])).rows;
+    const before = await live();
+    expect((await publish(h, cookie, tk)).json().error).toBe('country code required: replace the placeholder XX');
+    expect(await live()).toEqual(before);
+    expect(before.map((row) => row.status)).toEqual(['published', 'published']);
+    await update(h, cookie, tk, story('live', { ...DETAIL_COMPLETE, confirmedDetails: ['countryCode'] }));
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+  }, true);
+
+  run('gates only the requested rows: an omitted secondary row with placeholder details publishes, the same state on the requested row refuses', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'de', locales: ['de'] });
+    const placeholder = `UPDATE posts SET country_code='XX', coordinates='{"lat":0,"lng":0,"generated":{"v":1,"details":["countryCode","coordinates"]}}' WHERE translation_key=$1 AND locale=$2`;
+    const omitted = (await create(h, cookie, singleLocale('omitted-en', confirmedComplete))).translationKey;
+    await h.sql!(placeholder, [omitted, 'en']);
+    expect((await h.sql!(`SELECT country_code, omitted FROM posts WHERE translation_key=$1 AND locale='en'`, [omitted])).rows).toEqual([{ country_code: 'XX', omitted: true }]);
+    expect((await publish(h, cookie, omitted)).statusCode).toBe(200);
+    expect((await h.b.posts.list()).find((p) => p.translationKey === omitted)!.publishedLocales.de?.slug).toBe('de-omitted-en');
+    const requested = (await create(h, cookie, singleLocale('requested-de', confirmedComplete))).translationKey;
+    await h.sql!(placeholder, [requested, 'de']);
+    const refused = await publish(h, cookie, requested);
+    expect([refused.statusCode, refused.json().error]).toEqual([400, 'country code required: replace the placeholder XX']);
+    expect((await h.sql!(`SELECT status FROM posts WHERE translation_key=$1 AND locale='de'`, [requested])).rows).toEqual([{ status: 'draft' }]);
+  }, true);
+
+  run('lists a published pair with incomplete working edits in the rollback inventory', async (h, cookie) => {
+    const tk = (await create(h, cookie, story('inventory', confirmedComplete))).translationKey;
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const { region: _region, ...noRegion } = DETAIL_COMPLETE;
+    await update(h, cookie, tk, story('inventory', { ...noRegion, confirmedDetails: ['date', 'countryCode', 'coordinates'] }));
+    const inventory = await h.sql!(`SELECT translation_key, locale, slug, status, updated_at FROM posts WHERE upper(country_code) = 'XX' OR coordinates ? 'generated'`);
+    const rows = inventory.rows.filter((row) => row.translation_key === tk).map((row) => [row.locale, row.status]);
+    // No ORDER BY in the inventory query: compare the set of rows, not the scan order.
+    expect(rows.sort(([a], [b]) => String(a).localeCompare(String(b)))).toEqual([['de', 'published'], ['en', 'published']]);
+  }, true);
+}
+
+describe('expedition details over HTTP on the memory store (#705)', () => {
+  expeditionDetailsContract(async () => {
+    const s = stubBuilder();
+    const b = build({ builder: s.builder });
+    return { b, builds: () => s.calls.length, close: () => b.app.close() };
+  });
+});
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('expedition details over HTTP on the pg store (#705)', () => {
+  expeditionDetailsContract(async () => {
+    const url = process.env.TEST_DATABASE_URL!;
+    const schema = `exp_${randomUUID().replaceAll('-', '')}`;
+    const owner = new pg.Pool({ connectionString: url });
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const connection = new URL(url);
+    connection.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: connection.href });
+    await ensureSchema(pool);
+    const s = stubBuilder();
+    const b = build({ posts: pgPostStore(pool), builder: s.builder });
+    return {
+      b, builds: () => s.calls.length,
+      sql: (text, values) => pool.query(text, values),
+      close: async () => { await b.app.close(); await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); },
+    };
+  });
+});
+
+describe('a disabled story locale keeps its stored images on the memory store (#726 review)', () => {
+  it('keeps the disabled row exactly as stored and converges it on its own save', async () => {
+    const photo = 'https://img.simonswanderlust.com/trips/override/x';
+    // The retained occurrence override sends this already canonical line down the field-merge path.
+    const body = `~~~gallery\n${photo} | caption-override=""\n~~~\n`;
+    const legacy = JSON.parse(JSON.stringify({ [photo]: { width: 30, height: 20, alt: null, caption: null } })) as PostPair['de']['images'];
+    const canonical = { [photo]: { width: 30, height: 20 } };
+    const language = memoryLanguageStore();
+    const posts = memoryPostStore({ language });
+    const row = (locale: 'de' | 'en') => ({ locale, slug: `override-${locale}`, title: 'T', excerpt: 'e', country: 'X',
+      heroImage: { src: 'https://i/h', width: 9, height: 9, alt: 'a' }, bodyMarkdown: body, images: legacy });
+    // Simulates rows persisted before #726: both normalizers are bypassed for the seed save only.
+    const canonicalize = vi.spyOn(bodyContent, 'canonicalImagesMap').mockImplementation((images) => images as Record<string, ImageMeta>);
+    const gallery = vi.spyOn(bodyContent, 'normalizeGalleryFences').mockImplementation(async (bodyMarkdown, images) => ({ bodyMarkdown, images, galleryWarnings: [] }));
+    let tk = '';
+    try {
+      tk = (await posts.upsertDraft({ translationKey: '', status: 'draft',
+        shared: { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 1, lng: 2 } },
+        de: row('de'), en: row('en') })).translationKey;
+    } finally { canonicalize.mockRestore(); gallery.mockRestore(); }
+    const stored = (await posts.get(tk))!;
+    expect(stored.en.images).toStrictEqual(legacy);
+    await language.update({ primary: 'de', locales: ['de'] });
+    const disabled = (await posts.get(tk))!;
+    expect(disabled.en.images).toStrictEqual(legacy);
+    await posts.upsertDraft({ ...disabled, de: { ...disabled.de, title: 'T2' } }, disabled.updatedAt);
+    const after = (await posts.get(tk))!;
+    expect(after.de.images).toStrictEqual(canonical);
+    expect(after.de.bodyMarkdown).toBe(body);
+    expect(after.en.images).toStrictEqual(legacy);
+    expect(after.en.bodyMarkdown).toBe(body);
+    await language.update({ primary: 'de', locales: ['de', 'en'] });
+    const enabled = (await posts.get(tk))!;
+    await posts.upsertDraft({ ...enabled, en: { ...enabled.en, title: 'T3' } }, enabled.updatedAt);
+    const converged = (await posts.get(tk))!;
+    expect(converged.en.images).toStrictEqual(canonical);
+    expect(converged.en.bodyMarkdown).toBe(body);
   });
 });

@@ -223,7 +223,17 @@ is not permission to resend, and age never grants takeover. `GET /upload/receipt
 is authenticated, owner-scoped, no-store and read-only. The selected-key folder probe
 (`POST /media/lookup`, 1–100 unique validated keys) is also authenticated/no-store and
 returns only key plus folder or an explicit missing marker, independently of listing
-pagination; existing GPS/uploader redaction remains unchanged.
+pagination; existing GPS/uploader redaction remains unchanged. The Media encoding poll
+(`POST /media/status`, 1–100 distinct keys of at most 200 characters and no NUL, 32 KiB body) is
+authenticated, no-store and read-only in the same way. One store read answers it with
+only key, status, error, thumbnail and full variant URLs and variant bytes, or the
+explicit missing marker for a key with no row. It carries no EXIF, GPS, uploader, usage
+or impact, so authors and admins get the same answer. Both routes are reads sent as
+POST: `READ_ONLY_POST_ROUTES` (`server-context.ts`) exempts exactly these two POST
+routes from write admission, so they still answer while storage is read-only. A
+handler added to that list must never write (#723). Neither route is rate-limited:
+each needs a session and does one bounded, indexed read (32 KiB body, at most 100
+keys), which is less work than the Media listing the same user may request.
 
 `data-owner.ts` holds the owned Node-API filesystem lock **before** acquiring the
 existing PostgreSQL owner. The stable lock file is `.storage-owner.lock` in the
@@ -325,7 +335,7 @@ must invalidate the same operational evidence offline before traffic resumes.
   per-locale gallery/following-caption/hero-title/inline counts. Mode, requested/committed
   coverage and working/snapshot bodies come from one consistent story-store read and use
   the actual renderer classifier; pages and retained ineligible translations are not reach.
-  Existing usage/deletion guards are unchanged. `livePending` is admin-only (absent, not null,
+  Deletion uses the independent protection checks below. `livePending` is admin-only (absent, not null,
   for authors); unknown release or failed comparison is null, not false. The existing
   admin summary owns aggregate pending counts; no extra build/status endpoint is added.
   The **owner-approved precise AC4 amendment** preserves camera/lens/capture fields on the
@@ -334,6 +344,15 @@ must invalidate the same operational evidence offline before traffic resumes.
   write or replace its own result; unavailable impact is not an empty usage list.
   Shared `PublicationRefresh` refreshes only impact/pending observations, never form values
   or conditional expectations. No Media read/save triggers a rebuild or grants Publish.
+- **Media deletion (#730)** — an authenticated reader can see which locale uses a saved About
+  portrait and whether a photo is on the live site, not the identity record or release inventory.
+  Only registered image fields carry hosted identity across origins; an arbitrary foreign URL
+  sharing a filename does not. Deletion requires admin rights, fresh usage evidence (including
+  saved portraits in inactive locales), and exclusion against build promotion. Missing, invalid
+  or unreadable evidence for an existing release blocks deletion even when no saved use remains.
+  Inventory files stay outside the public root, contain safe keys rather than URLs or metadata,
+  and follow the release’s ownership, atomic publication and retention rules. No change to the
+  gallery origin allow-list, private original isolation, or non-admin redaction.
 - **Media library** — browsing (`GET /media`, `GET /media/items/*`) and editing a photo's own
   metadata are **session-level**, a deliberate downgrade from the admin-only `GET /images` they
   replace: the gallery picker needs authors to browse. What makes that safe is the redaction
@@ -547,18 +566,23 @@ Identity lives in Postgres with content; operational settings remain in `setting
   accepted. Unchanged stored entries may outlive a host change; restore validates shape without
   binding the dump to its old host. The build revalidates and retargets images to the current
   image origin before rendering. The picker offers ready items, but a save does not verify file
-  existence or dimensions. Deleting a referenced photo can break its portrait until replaced.
+  existence or dimensions. Media deletion checks the saved portrait in **both** locales,
+  even when one is disabled. That check cannot repair a file already missing from storage.
 - Social links are bounded (six), `https:` only, without credentials, whitespace/control
   characters, IP literals or loopback destinations. Labels are plain text. Rendered links use
   escaped text/attribute interpolation and `rel="noopener noreferrer"`, never raw HTML.
 - Identity reaches HTML/JSON-LD/RSS through escaping serializers; admin consumers use
   `textContent`. The unauthenticated copy script exposes only site name, the localized studio
   descriptor and reserved canonical origin, never author identity, social links or credentials.
-- Runtime identity reads use a boot-loaded cache refreshed on successful saves, not a
-  per-request DB lookup. The build captures identity, assets and content in one exported
+- Runtime identity reads normally use a boot-loaded cache refreshed on successful saves.
+  Media usage reads the validated portrait map from Postgres instead: a lost save response
+  can leave that cache behind a committed change. The build captures identity, assets and content in one exported
   PostgreSQL snapshot under the exclusive lock; child loaders import it before reading.
   Malformed snapshots fail closed, preserving the live release. Builder-set internal env
   values override inherited ones. The exporter is bounded by the build deadline and released.
+  Only its read-only transaction extends the idle limit to the internal build deadline
+  plus 30 seconds. Neither the deadline nor the margin is request-controlled. Losing
+  the exporter before promotion cancels the build; ordinary pool limits remain in force.
 - Fresh databases seed neutral; evidence of a pre-existing user/post seeds legacy once.
   Neither seed sets `saved_at`; a later boot never overwrites a saved or neutral identity.
 - Restore treats a dump as untrusted. v11 requires both tables, valid singleton metadata,
@@ -615,6 +639,10 @@ sanitizer and body-image path with the existing deny-by-default CSP and `no-stor
 Drafts may retain foreign images for repair; inactive translations may be prepared
 in stages, but activation revalidates all published page pairs under the shared
 language lock before committing mode and first-public timestamps.
+Studio page saves check `languageUpdatedAt` and the exact submitted locale set
+under that lock. This guards against stale editors, not unauthorized access.
+Legacy receipts without a language version cannot by themselves clear local
+edits: the submitted fields must match the stored ones.
 
 Cross-table slug checks use deterministic namespace advisory locks after language
 and content locks. Page claims include working and retained story snapshots.
@@ -624,7 +652,10 @@ and unsupported legacy page keys read-only. Per-locale page first-public history
 survives unpublish/restore and permanently locks the slug until explicit deletion.
 
 Delete is scoped/confirmed and atomically removes rows, revisions and exact typed
-navigation references, not media or arbitrary links. The revision routes 404 after
+navigation references, not media or arbitrary links. Admin DELETE requires
+page, navigation and language versions from the reviewed impact. These are freshness
+checks, not credentials: any stale version aborts before removal under
+the language, page, namespace and navigation locks. The revision routes 404 after
 deletion; boot and restore sweep orphan page revisions. Stale editor tokens refuse
 instead of recreating a deleted page. Unpublish remains available to contain a
 recovered collision/unsafe live body; About must instead be repaired.
@@ -896,6 +927,15 @@ before the block confirmed that the query still reports it
   that installation; it is not renamed, unpublished, omitted, or repaired automatically.
   See `uploader/scripts/slug-length-inventory.sql` and the approved slug-length spec.
 - **Coordinates** are bounded on publish (`lat ∈ [-90,90]`, `lng ∈ [-180,180]`, finite).
+- **Generated expedition details never publish** (#705). A partial draft's NOT NULL details are
+  generated by the server and recorded as outstanding in the working point's server-owned
+  `generated` object; rows saved before that record are recognized by the `XX` country code.
+  `validateForPublish` refuses any requested, non-omitted physical row that has an outstanding
+  detail, an `XX` code or an own `generated` key — at the direct and bulk preflight and again
+  under the pair lock — so a published snapshot never carries the key. A resubmitted value equal
+  to a stored outstanding one stays outstanding unless the request names it in the request-only
+  `shared.confirmedDetails`, which is validated and never stored. Reverting to a build without
+  the gate requires the publishing hold described in the #732 spec.
 - **SQL** is parameterized throughout (`pg` placeholders) — no string-built queries.
 - **Uploads** — `POST /upload` is capped at one file per request (`files: 1`); a second file in the
   same multipart body gets the request rejected with **413**, rather than the old silent behavior
@@ -1289,7 +1329,9 @@ weakening structural preservation.
 
 The same requests may carry an optional `links` array of canonical relative public paths. It is
 author-controlled (the editor builds it from the authenticated catalog), strictly validated
-(`/` or one trailing slash, no `//`, `..`, query, fragment or non-ASCII), and applied only by the
+(`/` or one trailing slash, no `//`, `..`, query, fragment or non-ASCII; a rejected map is
+`translation_links_invalid`, reported only after the source fields and `details` have been
+accepted, and distinct from `translation_invalid_input` for a rejected source character), and applied only by the
 server compiler, which remaps internal link destinations to the matching published locale path
 and keeps everything else byte-identical. A definition used by an image is never remapped. The
 provider never receives the map or any URL. `GET /internal-links` (authenticated, no-store)
@@ -1683,6 +1725,20 @@ protections, so they carry their own:
   matters is that hastscript treats a node-shaped object in a children array **as a node**, so a
   caption of `{"type":"raw","value":"<script>…</script>"}` would emit a live script tag — the
   render boundary additionally coerces with `String()` as a backstop.
+  **Absent text has one representation: the key is absent** (#726). `imagesMapError` still
+  accepts a `null` `alt`/`caption`, so no save that worked before is refused; after it accepts
+  the map, `canonicalImagesMap` builds a fresh map of fresh entries without nullish
+  `alt`/`caption` keys for each locale row the author's save writes (posts `fillLocale`, pages
+  `mergePageUpdate`; an absent or `null` page map becomes `{}`), and `normalizeGalleryFences`
+  carries only non-nullish existing text forward. Stored pairs, disabled-locale rows and
+  revision snapshots are never mutated, and existing rows are not migrated: they converge on
+  their author's next save, and every reader tolerates them (`String(value ?? '')` at render,
+  `!= null` in the MDX exporter). The translation compiler drops a nullish `alt`/`caption` after
+  the entry's key allow-list and dimension checks, so it never becomes a slot or the text
+  `null`. `''` remains an authored empty override everywhere. This only removes keys: it adds
+  no value, loosens no validator (numeric, object and node-shaped text are still refused at save
+  and at `/translation/prepare`), and leaves origin equality, dimension and `format` checks,
+  the foreign-image publish gate and the render-path coercion unchanged.
 - **Gallery link names are serialized text** (#358). A nonblank resolved image alt names the
   link natively; otherwise the resolved visible caption becomes a hast `aria-label` property,
   or an explicitly localized positional action names the accepted photo. Hidden and cleared
@@ -2029,6 +2085,15 @@ the journeys spec §21; this documentation records no production migration or re
   companion route archives** referenced by v10 database dump manifests, not image tars.
   Protect offsite copies and retain separate key escrow as described in
   [Backups & disaster recovery](ARCHITECTURE.md#backups--disaster-recovery).
+- Listing and cleanup read retained dump manifests through one in-memory **retained
+  manifest index** per process (#728). It holds only a dump's name, file identity
+  (`dev:ino:size:mtimeNs:ctimeNs`), route archive name and pinned source IDs, or a fixed
+  failure message. It never holds dump tables and is never persisted. An entry is reused
+  only when a path `lstat` shows the same regular, singly linked file and the entry was
+  read at least two seconds after the file's change time. Decode failures are remembered
+  per identity; I/O failures are not. `GET /backups` leaves out the archive of a dump it
+  cannot trust. The orphan sweep, pruning and the pin reader throw before deleting
+  anything. Restore and the CLI always perform the full `readDump`.
 - The download route (`GET /backups/:name`) is **admin-only** and validates the filename against a
   strict pattern (`^db-\d{8}-\d{6}\.json\.gz$`, `^images-\d{8}-\d{6}\.tar$` or
   `^routes-\d{8}-\d{6}-[0-9a-f]{32}\.tar$`) before touching the filesystem. The accepted name is
