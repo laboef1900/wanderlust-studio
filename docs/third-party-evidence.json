@@ -2258,6 +2258,212 @@
           }
         ],
         "sourceTree": "https://github.com/lovell/sharp-libvips/tree/2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
+      },
+      {
+        "name": "@astrojs/compiler-binding-linux-arm64-gnu",
+        "version": "0.6.0",
+        "declaredLicense": "MIT",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@astrojs/compiler-binding-linux-arm64-gnu",
+            "integrity": "sha512-3ql2a0O1A3G5kMv6kUFbnsJM9+8cyTsF3UBuQAunkpyoLWchj/FMvUB/3dAo99oNq1n1LJfmv8lIF8f8BN+/Jw=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@astrojs/compiler-binding-linux-arm64-gnu/-/compiler-binding-linux-arm64-gnu-0.6.0.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The Linux package omits the upstream MIT LICENSE. This review does not establish complete embedded native dependency coverage.",
+        "sourceIdentity": {
+          "revision": "ae89f86d9f97190b2796761ecf2b75aca599cea9",
+          "basis": "npm SLSA provenance resolvedDependencies and upstream v0.6.0 tag; signature not independently verified"
+        },
+        "existingSupplement": "2026-12-18-native-binding-NOTICES.txt",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/withastro/compiler-rs/ae89f86d9f97190b2796761ecf2b75aca599cea9/LICENSE",
+            "sha256": "ee92354a87bc4a402e022fa15e10a6c713136aba84c46095dccc2b8091132806"
+          }
+        ],
+        "sourceTree": "https://github.com/withastro/compiler-rs/tree/ae89f86d9f97190b2796761ecf2b75aca599cea9",
+        "reviewedAt": "2026-12-18"
+      },
+      {
+        "name": "@astrojs/compiler-binding-linux-x64-gnu",
+        "version": "0.6.0",
+        "declaredLicense": "MIT",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@astrojs/compiler-binding-linux-x64-gnu",
+            "integrity": "sha512-yI+dy3T4m8CJciUbRR4yhEIQdUI6VmZDFbm1dinpF4zNwFHmXTI9JoDxD/OOkVS2HbTVtfVOJtaJ6buueH0ogg=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@astrojs/compiler-binding-linux-x64-gnu/-/compiler-binding-linux-x64-gnu-0.6.0.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The Linux package omits the upstream MIT LICENSE. This review does not establish complete embedded native dependency coverage.",
+        "sourceIdentity": {
+          "revision": "ae89f86d9f97190b2796761ecf2b75aca599cea9",
+          "basis": "npm SLSA provenance resolvedDependencies and upstream v0.6.0 tag; signature not independently verified"
+        },
+        "existingSupplement": "2026-12-18-native-binding-NOTICES.txt",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/withastro/compiler-rs/ae89f86d9f97190b2796761ecf2b75aca599cea9/LICENSE",
+            "sha256": "ee92354a87bc4a402e022fa15e10a6c713136aba84c46095dccc2b8091132806"
+          }
+        ],
+        "sourceTree": "https://github.com/withastro/compiler-rs/tree/ae89f86d9f97190b2796761ecf2b75aca599cea9",
+        "reviewedAt": "2026-12-18"
+      },
+      {
+        "name": "@rolldown/binding-linux-arm64-gnu",
+        "version": "1.4.0",
+        "declaredLicense": "MIT",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@rolldown/binding-linux-arm64-gnu",
+            "integrity": "sha512-OLLIjbthXdV25tvt0t/Jg1lOQb3BIIBRd3FwBpIR8w5pLJW5RkWwEEU6izcmh8kTBFOz79MKukqNrt5BNuYLCw=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-gnu/-/binding-linux-arm64-gnu-1.4.0.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The Linux package omits the upstream MIT LICENSE and referenced THIRD-PARTY-LICENSE. This review does not establish complete embedded native dependency coverage.",
+        "sourceIdentity": {
+          "revision": "ba05c3458789d3912127f8e8cf183130a67ced7f",
+          "basis": "npm SLSA provenance resolvedDependencies and upstream v1.4.0 tag; signature not independently verified"
+        },
+        "existingSupplement": "2026-12-18-native-binding-NOTICES.txt",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/ba05c3458789d3912127f8e8cf183130a67ced7f/LICENSE",
+            "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734"
+          },
+          {
+            "path": "THIRD-PARTY-LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/ba05c3458789d3912127f8e8cf183130a67ced7f/THIRD-PARTY-LICENSE",
+            "sha256": "06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0"
+          }
+        ],
+        "sourceTree": "https://github.com/rolldown/rolldown/tree/ba05c3458789d3912127f8e8cf183130a67ced7f",
+        "reviewedAt": "2026-12-18"
+      },
+      {
+        "name": "@rolldown/binding-linux-x64-gnu",
+        "version": "1.4.0",
+        "declaredLicense": "MIT",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/@rolldown/binding-linux-x64-gnu",
+            "integrity": "sha512-ORhO42q6+vHmpu9jns2WB3WoBYGLJLJYqtFJLRow0J+WqdGls0W6WTfYIPS6U0/j4JRzkcdH/KEAi1Pa83mcjQ=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.4.0.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The Linux package omits the upstream MIT LICENSE and referenced THIRD-PARTY-LICENSE. This review does not establish complete embedded native dependency coverage.",
+        "sourceIdentity": {
+          "revision": "ba05c3458789d3912127f8e8cf183130a67ced7f",
+          "basis": "npm SLSA provenance resolvedDependencies and upstream v1.4.0 tag; signature not independently verified"
+        },
+        "existingSupplement": "2026-12-18-native-binding-NOTICES.txt",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/ba05c3458789d3912127f8e8cf183130a67ced7f/LICENSE",
+            "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734"
+          },
+          {
+            "path": "THIRD-PARTY-LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/ba05c3458789d3912127f8e8cf183130a67ced7f/THIRD-PARTY-LICENSE",
+            "sha256": "06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0"
+          }
+        ],
+        "sourceTree": "https://github.com/rolldown/rolldown/tree/ba05c3458789d3912127f8e8cf183130a67ced7f",
+        "reviewedAt": "2026-12-18"
+      },
+      {
+        "name": "@rolldown/binding-linux-arm64-gnu",
+        "version": "1.5.0",
+        "declaredLicense": "MIT",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/vite/node_modules/@rolldown/binding-linux-arm64-gnu",
+            "integrity": "sha512-pzi7JtsrlMqIX0n4QJkU5hkJbAGhr3LXkrZB6RmUvKdTZ7YS7Wwg7A/SC/fa7Frz/1iofd1RPl2U/u2SaoiPzw=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@rolldown/binding-linux-arm64-gnu/-/binding-linux-arm64-gnu-1.5.0.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The Linux package omits the upstream MIT LICENSE and referenced THIRD-PARTY-LICENSE. This review does not establish complete embedded native dependency coverage.",
+        "sourceIdentity": {
+          "revision": "8f03933d7466b036ff7894d4a1aab8052a5677dd",
+          "basis": "npm SLSA provenance resolvedDependencies and upstream v1.5.0 tag; signature not independently verified"
+        },
+        "existingSupplement": "2026-12-18-native-binding-NOTICES.txt",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/8f03933d7466b036ff7894d4a1aab8052a5677dd/LICENSE",
+            "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734"
+          },
+          {
+            "path": "THIRD-PARTY-LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/8f03933d7466b036ff7894d4a1aab8052a5677dd/THIRD-PARTY-LICENSE",
+            "sha256": "06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0"
+          }
+        ],
+        "sourceTree": "https://github.com/rolldown/rolldown/tree/8f03933d7466b036ff7894d4a1aab8052a5677dd",
+        "reviewedAt": "2026-12-18"
+      },
+      {
+        "name": "@rolldown/binding-linux-x64-gnu",
+        "version": "1.5.0",
+        "declaredLicense": "MIT",
+        "locations": [
+          {
+            "tree": "site",
+            "path": "node_modules/vite/node_modules/@rolldown/binding-linux-x64-gnu",
+            "integrity": "sha512-5XRt2SsptsnJjGxudl25GNGj4+KQsnP3HuBiOnjspqwwwREz0kaYE5G1IbjrGp6KAWI7iV8AnwA73/Xaw5m5nw=="
+          }
+        ],
+        "tarball": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.5.0.tgz",
+        "tarballIntegrityMatched": true,
+        "status": "pinned-source-notice-recovered",
+        "assessment": "The Linux package omits the upstream MIT LICENSE and referenced THIRD-PARTY-LICENSE. This review does not establish complete embedded native dependency coverage.",
+        "sourceIdentity": {
+          "revision": "8f03933d7466b036ff7894d4a1aab8052a5677dd",
+          "basis": "npm SLSA provenance resolvedDependencies and upstream v1.5.0 tag; signature not independently verified"
+        },
+        "existingSupplement": "2026-12-18-native-binding-NOTICES.txt",
+        "embeddedNotices": [],
+        "upstreamNotices": [
+          {
+            "path": "LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/8f03933d7466b036ff7894d4a1aab8052a5677dd/LICENSE",
+            "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734"
+          },
+          {
+            "path": "THIRD-PARTY-LICENSE",
+            "url": "https://raw.githubusercontent.com/rolldown/rolldown/8f03933d7466b036ff7894d4a1aab8052a5677dd/THIRD-PARTY-LICENSE",
+            "sha256": "06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0"
+          }
+        ],
+        "sourceTree": "https://github.com/rolldown/rolldown/tree/8f03933d7466b036ff7894d4a1aab8052a5677dd",
+        "reviewedAt": "2026-12-18"
       }
     ],
     "limits": [
