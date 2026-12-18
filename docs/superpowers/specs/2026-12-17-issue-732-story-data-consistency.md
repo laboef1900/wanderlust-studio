@@ -181,11 +181,13 @@ The form keeps a set of **affirmed** details next to the inputs.
   or `0/0` and `unfinished.coordinates`. A stash without the key predates this change: its values
   are restored visibly and never discarded, but a detail whose stashed value equals the stored
   value of a detail the server reports outstanding is restored **unaffirmed** — recovering prose
-  is not consent to a map point. With no stored pair, or a different value, it is affirmed.
+  is not consent to a map point. With no stored pair, or a different value, it is affirmed. An
+  unaffirmed Region is the exception to "restored visibly": it is shown blank (correction 14).
 * Live readiness (`tripGaps`, Publish gating and its confirmation) reports a detail as a gap when
   its input is blank, incomplete, `XX` or unaffirmed. The Expedition-details gaps and checklist
   jump targets therefore report the same set before and after a reload. An authored zero is not a
-  gap. No new control or copy; an unaffirmed visible value is affirmed by re-entering it.
+  gap. No new control or copy; an unaffirmed visible value is affirmed by re-entering it (a
+  Region by choosing it, since it is never left visible while unaffirmed).
 * Reopening without edits leaves the form clean and issues no save. An author's save still
   creates a revision and a new token as today and may record provenance on a pre-change row.
 * Country-name lookup treats blank loaded inputs like a new draft's, affirms what it fills (the
@@ -564,3 +566,41 @@ one caller that defeated 11. Accepted:
     the stored shared fields but passes `coordinates` as `lat`/`lng` alone, so the primary row's
     other point keys are not turned into request values for the secondary row. Overwrite mode and
     explicit API overrides are unchanged.
+
+Pre-merge review at `dee088e` (four independent slice reviewers) found no blocking defect.
+Accepted:
+
+13. **#705 — only a row without a provenance marker keeps the pre-change treatment of its date.**
+    The draft-details summary withholds the date of a loaded `XX` row only when that row has no
+    valid `generated` marker; a marker-bearing row's authored date follows the shared rule.
+14. **#705 — an unaffirmed Region is restored blank.** A select cannot be re-entered with the
+    option it already shows, so a local copy's Region that is complete but not affirmed is shown
+    blank and affirmed by choosing it. This is the one exception to "restored visibly and never
+    discarded". The value is never sent. It stays in the local record (`unfinished.details`) only
+    while no stored pair is known, where a later restore on its own base can still match it
+    against the stored pair (correction 18); with a stored pair known it has no remaining use and
+    is dropped, so a blank Region never leaves the form reported as unfinished. Text, number and
+    date inputs are unchanged.
+15. **#705 — Publish gating is pinned in the editor tests** (button state, its click guard and
+    the dialog's `confirmedDetails`), and the server contract runs in DE-only and EN-primary
+    modes, through bulk publish, and with an omitted secondary row on PostgreSQL.
+16. **#707 — JSON-valued front-matter lines escape the same characters as quoted scalars**
+    (DEL, C1 controls, U+FEFF, U+FFFE/U+FFFF in addition to the line separators).
+17. **#710 — the built-feed contract compares `pubDate` with the fixture's authored day.**
+
+The reviewer's inspection of those fixes found one earlier case. Accepted:
+
+18. **#705 — a copy on its own base that holds the stored pair's authored value holds that
+    authored detail.** A local copy restored against the stored version it was based on affirms
+    every detail whose restored value equals a detail the stored pair reports as authored,
+    whatever its `confirmedDetails` list says. A list frozen as empty while the stored pair could
+    not be read therefore no longer makes the next save omit, and the server reset, details that
+    are stored as authored. Sending them back confirmed leaves the stored pair unchanged. This
+    extends the invariant of correction 10 with one more origin of an affirmation. **Residual:**
+    on that same path a restored value that differs from the stored authored value stays visible
+    and unaffirmed, and readiness reports it missing; saving before re-entering it resets that
+    stored detail to outstanding, as clearing the field would. A differing Region on that path is
+    shown blank and not kept (correction 14), so readiness reports it missing but the save itself
+    gives no "unfinished" notice. The previous value stays in the story's revisions.
+
+Owner approval for the merge, including high-risk #705 and #726, was given on 2026-12-18.

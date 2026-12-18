@@ -15,8 +15,8 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
   the optional `dateText`. [Design, invariants and recovery](../superpowers/specs/2026-12-17-issue-732-story-data-consistency.md).
   **Rollback:** a revert is data-compatible but not enforcement-compatible for #705 — hold all
   publishing for the rollback window and review the inventory in the spec before lifting it.
-  Design approved by an independent AI reviewer under a scoped, recorded exception; #705 and #726
-  still need owner approval before merge.
+  Design approved by an independent AI reviewer under a scoped, recorded exception; the owner
+  approved the merge, including high-risk #705 and #726, on 2026-12-18.
 
 - **Media deletion (#730, #700, #702, #703):** saved content, About portraits and the active
   release protect hosted photos across rebuild failures and image-host changes. Legacy releases
