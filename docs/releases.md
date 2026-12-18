@@ -6,13 +6,17 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
-**v0.29.2 — security and dependency updates** (linux/amd64 and linux/arm64,
-`ghcr.io/laboef1900/wanderlust-studio:0.29.2`).
+**v0.29.3 — security and dependency updates** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.29.3`).
+
+- v0.29.2 was tagged but never published. Its native package checks identified
+  missing notice evidence for Astro and Rolldown. This release includes the
+  reviewed Linux binding records and upstream notices for both architectures.
 
 - Both SVG optimizer paths now use `css-what` 8.1.0, fixing three selector
   vulnerabilities (#697). Includes site, Studio and CI dependency updates (#745).
 - **Upgrade:** No schema, constraint, data or settings migrations; no Compose,
-  bootstrap or proxy changes. Set `IMAGE_TAG=0.29.2` after publication and follow
+  bootstrap or proxy changes. Set `IMAGE_TAG=0.29.3` after publication and follow
   the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
   Replacing the app image updates the build tools. Rebuild explicitly to publish
   pages with the new dependencies; deployment alone leaves existing pages intact.
