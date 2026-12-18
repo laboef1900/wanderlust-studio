@@ -7850,6 +7850,59 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     expect(await livePoint(h, tk)).toEqual([DETAIL_COMPLETE.coordinates, DETAIL_COMPLETE.coordinates]);
   });
 
+  // The gate's language-mode coverage: issue #705's reproduction is a single-locale install.
+  const DATE_REFUSAL = 'date required: choose the story\'s date';
+  const singleLocale = (slug: string, shared: Record<string, unknown> = {}) => ({ ...story(slug, shared), en: { locale: 'en', omitted: true, slug: '' } });
+
+  run('gates a DE-only install: title-only draft outstanding and refused, confirmed publishes at the same URL', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'de', locales: ['de'] });
+    const draft = await create(h, cookie, { translationKey: '', status: 'draft', shared: {}, de: { locale: 'de', title: 'Nur ein Titel' }, en: { locale: 'en', omitted: true, slug: '' } });
+    const tk = draft.translationKey;
+    expect(await editorRead(h, cookie, tk)).toMatchObject({ shared: { countryCode: 'XX', coordinates: { lat: 0, lng: 0, generated: { v: 1, details: DETAILS } } } });
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: DETAILS });
+    // Complete text, outstanding details: the details guidance is what refuses it.
+    await update(h, cookie, tk, singleLocale('solo'));
+    const before = await observed(h, tk);
+    const refused = await publish(h, cookie, tk);
+    expect([refused.statusCode, refused.json().error]).toEqual([400, DATE_REFUSAL]);
+    expect(await observed(h, tk)).toEqual(before);
+    const done = await update(h, cookie, tk, singleLocale('solo', confirmedComplete));
+    expect(done.shared.coordinates).toEqual(DETAIL_COMPLETE.coordinates);
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const live = (await h.b.posts.list()).find((p) => p.translationKey === tk)!;
+    expect(live.publishedLocales.de?.slug).toBe('de-solo');
+    expect(live.publishedLocales.en).toBeNull();
+    expect(await livePoint(h, tk)).toEqual([DETAIL_COMPLETE.coordinates]);
+  });
+
+  run('gates an EN-primary install: an outstanding detail refuses, confirmation publishes at the same URL', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'en', locales: ['en', 'de'] });
+    const created = await create(h, cookie, story('primary'));
+    const tk = created.translationKey;
+    expect(marker(await h.b.posts.get(tk))).toEqual({ v: 1, details: DETAILS });
+    const refused = await publish(h, cookie, tk);
+    expect([refused.statusCode, refused.json().error]).toEqual([400, DATE_REFUSAL]);
+    expect((await bulkPublish(h, cookie, [tk])).json()).toMatchObject({ succeeded: 0, failed: 1, results: [{ key: tk, ok: false, error: DATE_REFUSAL }] });
+    await update(h, cookie, tk, story('primary', confirmedComplete));
+    expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+    const live = (await h.b.posts.list()).find((p) => p.translationKey === tk)!;
+    expect(live.publishedLocales.en?.slug).toBe(created.en.slug);
+    expect(live.publishedLocales.de?.slug).toBe(created.de.slug);
+  });
+
+  run('bulk publishes only the confirmed story of a DE-only install, reporting each key', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'de', locales: ['de'] });
+    const gaps = (await create(h, cookie, singleLocale('solo-gaps'))).translationKey;
+    const ready = (await create(h, cookie, singleLocale('solo-ready', confirmedComplete))).translationKey;
+    const before = await observed(h, gaps);
+    const mixed = (await bulkPublish(h, cookie, [gaps, ready])).json();
+    expect(mixed).toMatchObject({ succeeded: 1, failed: 1, build: { ok: true } });
+    expect(mixed.results).toMatchObject([{ key: gaps, ok: false, error: DATE_REFUSAL }, { key: ready, ok: true }]);
+    expect(h.builds()).toBe(before.builds + 1);
+    expect({ ...await observed(h, gaps), builds: before.builds }).toEqual(before);
+    expect((await h.b.posts.list()).find((p) => p.translationKey === ready)!.publishedLocales.de?.slug).toBe('de-solo-ready');
+  });
+
   run('refuses JP with a real point but no region, for the region', async (h, cookie) => {
     const { region: _region, ...noRegion } = DETAIL_COMPLETE;
     const tk = (await create(h, cookie, story('no-region', noRegion))).translationKey;
@@ -8073,6 +8126,21 @@ function expeditionDetailsContract(open: () => Promise<DetailHarness>) {
     expect(before.map((row) => row.status)).toEqual(['published', 'published']);
     await update(h, cookie, tk, story('live', { ...DETAIL_COMPLETE, confirmedDetails: ['countryCode'] }));
     expect((await publish(h, cookie, tk)).statusCode).toBe(200);
+  }, true);
+
+  run('gates only the requested rows: an omitted secondary row with placeholder details publishes, the same state on the requested row refuses', async (h, cookie) => {
+    await h.b.posts.language.update({ primary: 'de', locales: ['de'] });
+    const placeholder = `UPDATE posts SET country_code='XX', coordinates='{"lat":0,"lng":0,"generated":{"v":1,"details":["countryCode","coordinates"]}}' WHERE translation_key=$1 AND locale=$2`;
+    const omitted = (await create(h, cookie, singleLocale('omitted-en', confirmedComplete))).translationKey;
+    await h.sql!(placeholder, [omitted, 'en']);
+    expect((await h.sql!(`SELECT country_code, omitted FROM posts WHERE translation_key=$1 AND locale='en'`, [omitted])).rows).toEqual([{ country_code: 'XX', omitted: true }]);
+    expect((await publish(h, cookie, omitted)).statusCode).toBe(200);
+    expect((await h.b.posts.list()).find((p) => p.translationKey === omitted)!.publishedLocales.de?.slug).toBe('de-omitted-en');
+    const requested = (await create(h, cookie, singleLocale('requested-de', confirmedComplete))).translationKey;
+    await h.sql!(placeholder, [requested, 'de']);
+    const refused = await publish(h, cookie, requested);
+    expect([refused.statusCode, refused.json().error]).toEqual([400, 'country code required: replace the placeholder XX']);
+    expect((await h.sql!(`SELECT status FROM posts WHERE translation_key=$1 AND locale='de'`, [requested])).rows).toEqual([{ status: 'draft' }]);
   }, true);
 
   run('lists a published pair with incomplete working edits in the rollback inventory', async (h, cookie) => {

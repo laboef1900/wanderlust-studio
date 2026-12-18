@@ -836,10 +836,20 @@
       // The server pair's shared fields last installed: what a pre-change
       // local copy (one without `confirmedDetails`) is compared against.
       let storedShared = null;
-      // A stored row with the XX placeholder predates provenance for its date
-      // as well; the draft summary keeps not offering that date until the
-      // author touches the (blank) country code, as it did before #705.
+      // A stored XX row without a provenance marker predates #705 for its date
+      // as well: the draft summary keeps not offering that date until the
+      // author touches the (blank) country code, as it did before. A row this
+      // editor saved with XX carries the marker, so its authored date follows
+      // the shared rule and is offered.
       let placeholderCodeLoaded = false;
+      // The Region a restored copy held without affirming it, kept only while
+      // the stored pair is unknown at that install (it could not be read, or
+      // the story was never saved): a later restore on its own base can still
+      // judge it against that pair. Its select shows blank (see installDetails)
+      // and it goes only into `unfinished.details`, never into a save. Every
+      // later install, a rebase, and the author's own choice or clear of the
+      // select replace it.
+      let recoveredRegion = '';
       // The server's `detailsRepair` on the loaded pair: nothing shows as
       // outstanding, yet Publish refuses some requested row (a stray
       // `generated` key, a secondary row alone outstanding). An explicit Save
@@ -1548,6 +1558,7 @@
               if (detailComplete(detail)) affirmed.add(detail);
               else affirmed.delete(detail);
               if (detail === 'countryCode') placeholderCodeLoaded = false;
+              if (detail === 'region') recoveredRegion = '';
             });
           }
         }
@@ -1565,9 +1576,28 @@
       // (`neverSaved`) lets such a copy's complete values count as the
       // author's; an existing story whose stored pair could not be read is
       // not one, so a later backup never records confirmations nobody made.
+      // Whatever its list says, a copy on its own base that holds the stored
+      // pair's authored value of a detail has that detail affirmed: sending it
+      // back confirmed leaves the pair as it is, while leaving it out would
+      // reset the stored value to a placeholder (a copy frozen as "nothing
+      // affirmed" because the pair could not be read comes back this way).
+      // One exception to "keeps every value it holds" on screen: the Region. A
+      // <select> fires no event when the option it shows is chosen again, so an
+      // unaffirmed region left showing could not be affirmed without first
+      // choosing another one. Its select is blank instead, as a stored
+      // outstanding region's is, and choosing it fires `change`. The value is
+      // kept in the local record (`recoveredRegion`) only when the stored pair
+      // is unknown at this install (it could not be read, or the story was
+      // never saved), so that a later restore on its own base can still judge
+      // it. With the pair known it has no remaining use: on its own base the
+      // rule above was just applied (an outstanding stored region never
+      // matches, a differing one will not match later either), and against a
+      // newer version the rebase adopts the stored region. Keeping it then
+      // would only mark the form unfinished with nothing to finish. Text,
+      // number and date inputs can simply be re-typed.
       function installDetails(shared, unfinished, { local = false, stored = null, storedIsBase = false, neverSaved = false } = {}) {
         const outstanding = local ? [] : outstandingDetails(shared);
-        placeholderCodeLoaded = !local && isPlaceholderCountryCode(shared.countryCode);
+        placeholderCodeLoaded = !local && isPlaceholderCountryCode(shared.countryCode) && !isProvenance(shared.coordinates?.generated);
         const value = (detail) => outstanding.includes(detail) ? undefined : shared[detail] ?? unfinished?.details?.[detail];
         $('fmDate').value = value('date') || '';
         $('fmCountryCode').value = value('countryCode') || '';
@@ -1576,15 +1606,23 @@
         $('fmLat').value = coords.lat ?? '';
         $('fmLng').value = coords.lng ?? '';
         const confirmed = local && Array.isArray(shared.confirmedDetails) ? shared.confirmedDetails : null;
-        const storedOutstanding = local && !confirmed && stored ? outstandingDetails(stored) : [];
-        const sameAsStored = (detail) => detail === 'coordinates' ? samePoint(shared.coordinates, stored.coordinates)
-          : String(shared[detail]).toUpperCase() === String(stored[detail]).toUpperCase();
+        const storedOutstanding = local && stored ? outstandingDetails(stored) : [];
+        // The value now in the detail's inputs, not `shared`: a copy with a list
+        // keeps its unaffirmed values in `unfinished`.
+        const sameAsStored = (detail) => detail === 'coordinates'
+          ? samePoint({ lat: parseFloat($('fmLat').value), lng: parseFloat($('fmLng').value) }, stored.coordinates)
+          : $(DETAIL_INPUTS[detail][0]).value.trim().toUpperCase() === String(stored[detail]).toUpperCase();
         const legacyAuthored = (detail) => stored ? storedIsBase && !(storedOutstanding.includes(detail) && sameAsStored(detail)) : neverSaved;
+        const holdsStoredAuthored = (detail) => storedIsBase && !storedOutstanding.includes(detail) && sameAsStored(detail);
         affirmed.clear();
         for (const detail of EXPEDITION_DETAILS) {
           if (!detailComplete(detail)) continue;
-          if (confirmed ? confirmed.includes(detail) : !local || legacyAuthored(detail)) affirmed.add(detail);
+          const byCopy = confirmed ? confirmed.includes(detail) : !local || legacyAuthored(detail);
+          if (byCopy || holdsStoredAuthored(detail)) affirmed.add(detail);
         }
+        const unaffirmedRegion = local && !affirmed.has('region');
+        recoveredRegion = unaffirmedRegion && !stored ? $('fmRegion').value : '';
+        if (unaffirmedRegion) $('fmRegion').value = '';
       }
       // "Use my copy" onto a newer stored pair: a detail the author affirmed
       // keeps its local value; every other one adopts the stored value and
@@ -1604,6 +1642,7 @@
           else affirmed.delete(detail);
         }
         placeholderCodeLoaded = false;
+        recoveredRegion = '';
         storedShared = stored;
         // Describe the adopted values; never fills, never affirms.
         countryCoords.refresh();
@@ -2309,12 +2348,13 @@
         // #705: only an affirmed, complete detail is sent. Any other visible
         // value (a recovered copy not yet affirmed, `xx`, half a point) stays in
         // this browser's `unfinished` record, so the server keeps or makes the
-        // detail outstanding instead of authoring it.
+        // detail outstanding instead of authoring it. So does a recovered
+        // region, which its select shows blank.
         const sendable = (detail) => affirmed.has(detail) && detailComplete(detail);
         if (unfinished && (lat || lng) && !sendable('coordinates')) unfinished.coordinates = { lat, lng };
         if (unfinished) {
           for (const detail of ['date', 'countryCode', 'region']) {
-            const typed = $(DETAIL_INPUTS[detail][0]).value;
+            const typed = $(DETAIL_INPUTS[detail][0]).value || (detail === 'region' ? recoveredRegion : '');
             if (typed.trim() && !sendable(detail)) (unfinished.details ||= {})[detail] = typed;
           }
         }
@@ -2789,8 +2829,9 @@
         snapshot: draftSnapshot,
         // Candidates only, each exactly as it would be sent; the stops'
         // coordinates stay in routeSummary(). Only an affirmed date or region
-        // is the author's (#705); a placeholder XX code, typed or loaded,
-        // still offers no date.
+        // is the author's (#705); a typed placeholder XX code, or a loaded
+        // pre-change XX row without a marker (`placeholderCodeLoaded`), still
+        // offers no date.
         details: (locale) => {
           const untouched = placeholderCodeLoaded || isPlaceholderCountryCode($('fmCountryCode').value.trim());
           const date = affirmed.has('date') ? $('fmDate').value : '';

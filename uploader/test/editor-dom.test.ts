@@ -9145,6 +9145,22 @@ describe('Draft with AI in the real editor (#579)', () => {
     expect(h.el('draftContextEmpty').textContent).toBe(copy['editor.chrome.draftContextEmpty']);
   });
 
+  it('offers the authored date of a story saved with the XX placeholder: its provenance marker puts it under the shared rule', async () => {
+    const draft = vi.fn(async (_request: DraftRequest) => drafted);
+    const h = await editor({ draft });
+    const pair = emptyStory();
+    // What the server stores for a draft whose code was never chosen: the marker names what is outstanding, the date is the author's.
+    pair.shared = { ...pair.shared, countryCode: 'XX', region: 'europe', stops: [lisbon],
+      coordinates: { lat: 0, lng: 0, generated: { v: 1, details: ['countryCode', 'region', 'coordinates'] } } };
+    h.api.populateForm(pair);
+    await openDraft(h);
+    expect(detailRows(h).map((row) => row.textContent)).toEqual(['Date: 3 Oct 2024', 'Country: Portugal']);
+    setChecked(detailBox(h, 'Date:'), true);
+    typeEvents(h, 'Arrived in Lisbon');
+    await generate(h);
+    expect(draft.mock.calls[0]![0].context).toEqual({ date: '2024-10-03' });
+  });
+
   it('uses picked photos for their captions only: no coordinates, image addresses or Media fields leave, and nothing enters the story', async () => {
     const providerCalls: ProviderBody[] = [];
     const h = await editor({ fetch: draftNetwork({ provider: (body) => { providerCalls.push(body); return providerReply(JSON.stringify(drafted)); } }) });
@@ -9466,9 +9482,13 @@ describe('expedition details stay outstanding until the author affirms them (#70
   const flush = async () => { for (let i = 0; i < 12; i++) await settle(); };
   const inputs = (h: { el(id: string): Element }) => ['fmDate', 'fmCountryCode', 'fmRegion', 'fmLat', 'fmLng'].map((id) => h.el(id).value);
   const summary = (h: { el(id: string): Element }) => h.el('expeditionSummary').textContent;
-  /** An author's edit: the value changes, then `input` and `change` fire. */
+  /**
+   * An author's edit: the value changes, then `input` and `change` fire. A
+   * <select> that is shown the option chosen again fires neither, as in a browser.
+   */
   const enter = (h: { el(id: string): Element }, id: string, value: string) => {
     const field = h.el(id);
+    if (field.tagName === 'SELECT' && field.value === value) return;
     field.value = value;
     field.fire('input');
     field.fire('change');
@@ -9572,20 +9592,26 @@ describe('expedition details stay outstanding until the author affirms them (#70
       shared: { date: saved.shared.date, countryCode: 'JP', region: 'europe', coordinates: { lat: 35.68, lng: 139.69 }, categories: [], tags: [], featured: false, commentsEnabled: true } };
     const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: old, recovery: { baseUpdatedAt: saved.updatedAt.toISOString() } } });
     expect(h.el('deTitle').value).toBe('Lokaler Titel');
-    expect(inputs(h)).toEqual([saved.shared.date, 'JP', 'europe', '35.68', '139.69']);
+    // The Region select is blank, not showing the default nobody chose: choosing the
+    // option it shows fires no event, so such a value could never be affirmed.
+    expect(inputs(h)).toEqual([saved.shared.date, 'JP', '', '35.68', '139.69']);
     expect(summary(h)).toBe('Missing date, region');
-    // Unaffirmed values are never sent: they stay in the local record and the save is incomplete.
+    // Unaffirmed values are never sent: the date stays in the local record and the save is incomplete. The stored
+    // pair reports the region outstanding too, so nothing could match a kept Europe later: none is kept.
     expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['countryCode', 'coordinates'] });
     expect(h.api.buildPayload().shared).not.toHaveProperty('date');
     expect(h.api.buildPayload().shared).not.toHaveProperty('region');
-    expect(collectDraft(h).unfinished).toMatchObject({ details: { date: saved.shared.date, region: 'europe' } });
+    expect(collectDraft(h).unfinished).toEqual({ details: { date: saved.shared.date } });
     expect(await h.api.doSaveDraft()).toBe(false);
+    expect(JSON.parse(String(writes(h)[0]!.options.body)).shared).not.toHaveProperty('region');
     expect((await posts.get('tk1'))!.de.title).toBe('Lokaler Titel');
     expect(marker(await posts.get('tk1'))).toEqual({ v: 1, details: ['date', 'region'] });
     await expect(posts.publish('tk1', await publishTokens(posts, 'tk1'))).rejects.toThrow('date required: choose the story\'s date');
-    // Re-entering a visible value affirms it.
+    // Re-typing the date affirms it; choosing the region fires `change` from the blank select and affirms that.
     enter(h, 'fmDate', saved.shared.date);
+    expect(summary(h)).toBe('Missing region');
     enter(h, 'fmRegion', 'europe');
+    expect(h.api.buildPayload().shared).toMatchObject({ region: 'europe', confirmedDetails: DETAILS });
     expect(h.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
     expect(await h.api.doSaveDraft()).toBe(true);
     await posts.publish('tk1', await publishTokens(posts, 'tk1'));
@@ -9600,7 +9626,7 @@ describe('expedition details stay outstanding until the author affirms them (#70
       fetch: async (url) => response(url === '/posts/tk1' ? preChange : url.endsWith('/revisions') ? [] : { images: [] }),
       stash: { key: 'swl:draft:tk1', payload: old, recovery: { baseUpdatedAt: preChange.updatedAt } } });
     await flush();
-    expect(inputs(h)).toEqual(['2019-06-01', 'PT', 'europe', '0', '0']);
+    expect(inputs(h)).toEqual(['2019-06-01', 'PT', '', '0', '0']);
     expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['date', 'countryCode'] });
     expect(summary(h)).toBe('Missing region, coordinates');
   });
@@ -9729,12 +9755,13 @@ describe('expedition details stay outstanding until the author affirms them (#70
       shared: { categories: [], tags: [], featured: false, commentsEnabled: true, confirmedDetails: [] },
       unfinished: { details: { date: '2024-10-03', region: 'europe' }, coordinates: { lat: '0', lng: '0' } } };
     const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: local, recovery: { baseUpdatedAt: saved.updatedAt.toISOString() } } });
-    expect(inputs(h)).toEqual(['2024-10-03', '', 'europe', '0', '0']);
+    expect(inputs(h)).toEqual(['2024-10-03', '', '', '0', '0']);
     expect(summary(h)).toBe(ALL_MISSING);
     const restash = collectDraft(h);
     expect(restash.shared).toMatchObject({ confirmedDetails: [] });
     for (const detail of DETAILS) expect(restash.shared).not.toHaveProperty(detail);
-    expect(restash.unfinished).toEqual({ details: { date: '2024-10-03', region: 'europe' }, coordinates: { lat: '0', lng: '0' } });
+    // The stored pair is known, so the Europe the stash held unaffirmed is not kept: nothing could match it later.
+    expect(restash.unfinished).toEqual({ details: { date: '2024-10-03' }, coordinates: { lat: '0', lng: '0' } });
     expect(await h.api.doSaveDraft()).toBe(false);
     expect((await posts.get('tk1'))!.shared).toMatchObject({ date: saved.shared.date, coordinates: { generated: { v: 1, details: DETAILS } } });
     enter(h, 'fmLat', '0');
@@ -9838,7 +9865,7 @@ describe('expedition details stay outstanding until the author affirms them (#70
       const stash = { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } };
       if (order === 'before') await authoredElsewhere(posts);
       const h = await open(posts, { fetch: editorFetch(posts), confirm: true, stash });
-      expect(inputs(h)).toEqual(['2019-06-01', 'XX', 'europe', '0', '0']);
+      expect(inputs(h)).toEqual(['2019-06-01', 'XX', '', '0', '0']);
       // Against its own base only the generated values are unaffirmed; against a newer
       // version authorship cannot be told, so nothing of the copy goes on the wire.
       expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: order === 'before' ? [] : ['date'] });
@@ -9863,6 +9890,8 @@ describe('expedition details stay outstanding until the author affirms them (#70
       // A current record lists what its author confirmed: the date, Europe and 0/0, never XX.
       const explicit = ['date', 'region', 'coordinates'];
       const payload = kind === 'pre-change' ? legacy : { ...legacy, shared: { ...legacy.shared, confirmedDetails: explicit } };
+      // Only a current record affirmed its Europe; a pre-change copy's Region select shows blank.
+      const region = kind === 'pre-change' ? '' : 'europe';
       await authoredElsewhere(posts);
       const storage = new Map<string, string>();
       const read = editorFetch(posts);
@@ -9872,13 +9901,13 @@ describe('expedition details stay outstanding until the author affirms them (#70
           if (unavailable && url === '/posts/tk1' && !init?.method) { unavailable = false; return response({ error: 'unavailable' }, 503); }
           return read(url, init);
         } });
-      expect(inputs(first)).toEqual(['2019-06-01', 'XX', 'europe', '0', '0']);
+      expect(inputs(first)).toEqual(['2019-06-01', 'XX', region, '0', '0']);
       // An existing story whose stored pair could not be read is not a new one.
       expect(collectDraft(first).shared).toMatchObject({ confirmedDetails: kind === 'pre-change' ? [] : explicit });
       first.document.body!.fire('pagehide');
       expect(writes(first)).toEqual([]);
       const second = await open(posts, { storage, confirm: true, fetch: read });
-      expect(inputs(second)).toEqual(['2019-06-01', 'XX', 'europe', '0', '0']);
+      expect(inputs(second)).toEqual(['2019-06-01', 'XX', region, '0', '0']);
       expect(collectDraft(second).shared).toMatchObject({ confirmedDetails: kind === 'pre-change' ? [] : explicit });
       await useMyCopy(second);
       expect(inputs(second)).toEqual(kind === 'pre-change' ? ['2019-06-01', 'JP', 'asia', '35', '139'] : ['2019-06-01', 'JP', 'europe', '0', '0']);
@@ -9917,8 +9946,10 @@ describe('expedition details stay outstanding until the author affirms them (#70
     const current = (await posts.get('tk1'))!;
     await posts.upsertDraft({ ...current, shared: { ...current.shared, coordinates: { lat: 44.4, lng: 26.1 } } }, current.updatedAt);
     const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } } });
-    expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '0', '0']);
+    expect(inputs(h)).toEqual(['2024-10-03', 'RO', '', '0', '0']);
     expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: [] });
+    // The newer pair is known and the rebase below adopts its region, so the copy's Europe is not kept.
+    expect(collectDraft(h).unfinished).toEqual({ details: { date: '2024-10-03', countryCode: 'RO' }, coordinates: { lat: '0', lng: '0' } });
     await useMyCopy(h);
     expect(inputs(h)).toEqual(['2024-10-03', 'RO', 'europe', '44.4', '26.1']);
     expect(await h.api.doSaveDraft()).toBe(true);
@@ -9977,4 +10008,259 @@ describe('expedition details stay outstanding until the author affirms them (#70
       expect(writes(h).filter(({ options }) => options.method === 'PUT')).toHaveLength(1); // the conflicted save only
     });
   }
+
+  // ---- pre-merge review of PR #742 ----
+  const BLOCKED = 'Fill the missing fields before publishing.';
+  const NOT_READY = 'Not ready to publish. Use the bar above to jump to the missing fields.';
+  const AUTHORED = { date: '2024-10-03', countryCode: 'RO', region: 'europe', coordinates: { lat: 44.4, lng: 26.1 } };
+  /** The Publish control as the author meets it: whether it is disabled, and the reason it gives. */
+  const publishControl = (h: { el(id: string): Element }) => [h.el('publishBtn').disabled, h.el('publishBtn').title];
+
+  it('keeps Publish disabled until the last expedition detail is entered, then publishes with all four confirmed', async () => {
+    const posts = memoryPostStore();
+    await stored(posts);
+    const h = await open(posts);
+    // Both languages are complete: only the expedition details stand between the story and Publish.
+    expect(h.el('localeChip').textContent).toMatch(/^German ready.*English ready.*Expedition details missing date, country code, region, coordinates$/);
+    expect(publishControl(h)).toEqual([true, BLOCKED]);
+    // Three of the four. The point is typed out before the code: a code typed first would fill and affirm the country centre.
+    enter(h, 'fmDate', AUTHORED.date);
+    enter(h, 'fmRegion', AUTHORED.region);
+    enter(h, 'fmLat', String(AUTHORED.coordinates.lat));
+    expect(publishControl(h)).toEqual([true, BLOCKED]); // half a point is still outstanding
+    enter(h, 'fmLng', String(AUTHORED.coordinates.lng));
+    expect(summary(h)).toBe('Missing country code');
+    expect(publishControl(h)).toEqual([true, BLOCKED]);
+    enter(h, 'fmCountryCode', AUTHORED.countryCode);
+    expect(h.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+    expect(publishControl(h)).toEqual([false, '']);
+    publishThroughDialog(h.el);
+    await flush();
+    // The save that precedes the publication carries every detail, each one confirmed.
+    expect(writes(h).map(({ url }) => url)).toEqual(['/posts/tk1', '/posts/tk1/publish']);
+    expect(JSON.parse(String(writes(h)[0]!.options.body)).shared).toMatchObject({ ...AUTHORED, confirmedDetails: DETAILS });
+    const published = (await posts.get('tk1'))!;
+    expect(published.status).toBe('published');
+    expect(published.shared).toMatchObject(AUTHORED);
+    expect(marker(published)).toBeUndefined();
+  });
+
+  it('refuses a Publish click that outruns the button after an edit made without an input event, sending nothing', async () => {
+    const posts = memoryPostStore();
+    await stored(posts, AUTHORED);
+    const h = await open(posts);
+    expect(publishControl(h)).toEqual([false, '']);
+    // Autofill or a form reset changes a value silently: the button has not caught up, only the click guard has.
+    h.el('fmDate').value = '';
+    expect(publishControl(h)).toEqual([false, '']);
+    h.el('publishBtn').click();
+    expect(h.el('publishDialog').open).toBe(false);
+    expect(h.el('actionError').textContent).toBe(NOT_READY);
+    // The refusal brings the control up to date.
+    expect(publishControl(h)).toEqual([true, BLOCKED]);
+    expect(summary(h)).toBe('Missing date');
+    await flush();
+    expect(writes(h)).toEqual([]);
+  });
+
+  it('refuses the handler of the disabled Publish button while details are outstanding, sending nothing', async () => {
+    const posts = memoryPostStore();
+    await stored(posts);
+    const h = await open(posts);
+    expect(publishControl(h)).toEqual([true, BLOCKED]);
+    // A disabled button receives no click at all.
+    h.el('publishBtn').click();
+    expect([h.el('publishDialog').open, h.el('actionError').textContent]).toEqual([false, '']);
+    // The handler itself still refuses a click that reaches it.
+    h.el('publishBtn').fire('click');
+    expect(h.el('publishDialog').open).toBe(false);
+    expect(h.el('actionError').textContent).toBe(NOT_READY);
+    expect(publishControl(h)).toEqual([true, BLOCKED]);
+    await flush();
+    expect(writes(h)).toEqual([]);
+  });
+
+  it('shows a recovered region blank, so choosing it fires change and affirms it, through "use my copy" as well', async () => {
+    const posts = memoryPostStore();
+    const { region: _generated, ...others } = AUTHORED;
+    const base = await stored(posts, others);
+    expect(marker(base)).toEqual({ v: 1, details: ['region'] });
+    // What the editor before #705 stashed: every stored value, the generated Europe included.
+    const h = await open(posts, { confirm: true, stash: { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } } });
+    expect(inputs(h)).toEqual([AUTHORED.date, 'RO', '', '44.4', '26.1']);
+    expect(summary(h)).toBe('Missing region');
+    expect(h.api.buildPayload().shared).toMatchObject({ confirmedDetails: ['date', 'countryCode', 'coordinates'] });
+    expect(h.api.buildPayload().shared).not.toHaveProperty('region');
+    // The pair is known and says nobody chose its region: nothing is kept for the blank select, so nothing is left to finish.
+    expect(collectDraft(h).unfinished).toBeUndefined();
+    // Another writer saves meanwhile; the stored pair still lacks a region, so the rebase keeps it blank.
+    const other = (await posts.get('tk1'))!;
+    await posts.upsertDraft({ ...other, en: { ...other.en, title: 'Elsewhere' } }, other.updatedAt);
+    await useMyCopy(h);
+    expect(JSON.parse(String(writes(h)[0]!.options.body)).shared).not.toHaveProperty('region');
+    expect(inputs(h)).toEqual([AUTHORED.date, 'RO', '', '44.4', '26.1']);
+    expect(summary(h)).toBe('Missing region');
+    // The rebase leaves every detail affirmed or blank.
+    expect(collectDraft(h).unfinished).toBeUndefined();
+    // The pick is a change from blank, so the select fires and the choice is the author's.
+    enter(h, 'fmRegion', AUTHORED.region);
+    expect(h.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+    expect(h.api.buildPayload().shared).toMatchObject({ region: 'europe', confirmedDetails: DETAILS });
+    expect(await h.api.doSaveDraft()).toBe(true);
+    await posts.publish('tk1', await publishTokens(posts, 'tk1'));
+    expect((await posts.get('tk1'))!.shared).toMatchObject(AUTHORED);
+  });
+
+  /** A story saved with everything but its region, which the server generated as Europe: nobody has chosen one. */
+  const regionOutstanding = async (posts: PostStore) => {
+    const { region: _generated, ...others } = AUTHORED;
+    const base = await stored(posts, others);
+    expect(marker(base)).toEqual({ v: 1, details: ['region'] });
+    return base;
+  };
+
+  it('does not mark a recovered Europe nobody chose as unfinished: the save is complete, leaving is not blocked, nothing is offered again', async () => {
+    const posts = memoryPostStore();
+    const base = await regionOutstanding(posts);
+    const storage = new Map<string, string>();
+    // What the editor before #705 stashed on its own base: every stored value, the generated Europe included.
+    const h = await open(posts, { storage, confirm: true, stash: { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } } });
+    expect(inputs(h)).toEqual([AUTHORED.date, 'RO', '', '44.4', '26.1']);
+    expect(summary(h)).toBe('Missing region');
+    // The pair is known and no one ever chose its region: the blank select has nothing to finish.
+    expect(collectDraft(h).unfinished).toBeUndefined();
+    expect(await h.api.doSaveDraft()).toBe(true);
+    expect(h.el('draftSaveState').textContent).toBe(copy['editor.chrome.saveSaved']);
+    const leaving = new EditorEvent('beforeunload', { cancelable: true });
+    h.document.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(false);
+    h.document.body!.fire('pagehide');
+    const reopened = await open(posts, { storage, confirm: true });
+    expect(reopened.prompts).toEqual([]);
+    expect(reopened.el('draftSaveState').textContent).toBe(copy['editor.chrome.saveSaved']);
+  });
+
+  it('opens Preview for a recovered Europe nobody chose instead of refusing an unfinished record', async () => {
+    const posts = memoryPostStore();
+    const base = await regionOutstanding(posts);
+    const tab = { opener: {} as unknown, closed: false, location: { href: '' }, close() { this.closed = true; } };
+    const h = await open(posts, { confirm: true, open: () => tab, stash: { key: 'swl:draft:tk1', payload: legacyCopyOf(base), recovery: { baseUpdatedAt: base.updatedAt.toISOString() } } });
+    h.el('previewBtn').click();
+    await flush();
+    expect(tab.location.href).toBe('/posts/tk1/preview?locale=de');
+    expect(tab.closed).toBe(false);
+  });
+
+  // ---- a copy frozen as "nothing affirmed" while its story could not be read ----
+  /**
+   * A pre-change copy restored on its own base while the first read of the stored pair fails: every value is
+   * shown, none is affirmed, and the story stays blocked until it is read again.
+   */
+  async function openFrozen(posts: PostStore, base: { updatedAt: Date }, copy: unknown) {
+    const storage = new Map<string, string>();
+    const read = storeFetch(posts);
+    let unavailable = true;
+    const h = await open(posts, { storage, confirm: true, stash: { key: 'swl:draft:tk1', payload: copy, recovery: { baseUpdatedAt: base.updatedAt.toISOString() } },
+      fetch: async (url, init) => {
+        if (unavailable && url === '/posts/tk1' && !init?.method) { unavailable = false; return response({ error: 'unavailable' }, 503); }
+        return read(url, init);
+      } });
+    expect(collectDraft(h).shared).toMatchObject({ confirmedDetails: [] });
+    return { h, storage };
+  }
+  /** The storage such a copy leaves behind once the page backs it up as it closes: what the next opening restores. */
+  async function freeze(posts: PostStore, base: { updatedAt: Date }, copy: unknown) {
+    const { h, storage } = await openFrozen(posts, base, copy);
+    h.document.body!.fire('pagehide');
+    expect(writes(h)).toEqual([]);
+    return storage;
+  }
+
+  for (const region of ['europe', 'asia'] as const) {
+    it(`keeps a story's authored details when its frozen copy is reopened on its own base, with ${region} as the region`, async () => {
+      const posts = memoryPostStore();
+      const authored = { ...AUTHORED, region };
+      const base = await stored(posts, authored);
+      expect(marker(base)).toBeUndefined();
+      const second = await open(posts, { storage: await freeze(posts, base, legacyCopyOf(base)), confirm: true });
+      // The copy holds exactly what the stored pair reports as authored: affirmed, so the save sends it back unchanged.
+      expect(inputs(second)).toEqual([authored.date, 'RO', region, '44.4', '26.1']);
+      expect(second.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+      expect(second.el('localeChip').textContent).toContain('Expedition details ready');
+      expect(await second.api.doSaveDraft()).toBe(true);
+      const saved = (await posts.get('tk1'))!;
+      expect(saved.de.title).toBe('Offline geschrieben');
+      expect(saved.shared).toMatchObject(authored);
+      expect(marker(saved)).toBeUndefined();
+    });
+  }
+
+  it('leaves the one detail a frozen copy changed unaffirmed, and affirms only the three the stored pair authored', async () => {
+    const posts = memoryPostStore();
+    const base = await stored(posts, AUTHORED);
+    const edited = legacyCopyOf({ ...base, shared: { ...base.shared, date: '2024-11-20' } });
+    const second = await open(posts, { storage: await freeze(posts, base, edited), confirm: true });
+    expect(inputs(second)).toEqual(['2024-11-20', 'RO', 'europe', '44.4', '26.1']);
+    expect(summary(second)).toBe('Missing date');
+    const kept = { countryCode: 'RO', region: 'europe', coordinates: { lat: 44.4, lng: 26.1 }, confirmedDetails: ['countryCode', 'region', 'coordinates'] };
+    expect(second.api.buildPayload().shared).toMatchObject(kept);
+    expect(second.api.buildPayload().shared).not.toHaveProperty('date');
+    // The changed date stays in the local record, so the save is an incomplete one.
+    expect(await second.api.doSaveDraft()).toBe(false);
+    const sent = JSON.parse(String(writes(second)[0]!.options.body)).shared;
+    expect(sent).toMatchObject(kept);
+    expect(sent).not.toHaveProperty('date');
+    expect((await posts.get('tk1'))!.shared).toMatchObject({ countryCode: 'RO', region: 'europe', coordinates: { lat: 44.4, lng: 26.1 } });
+  });
+
+  it('affirms nothing for a frozen copy once another writer has saved, and the rebase then adopts the authored details', async () => {
+    const posts = memoryPostStore();
+    const base = await stored(posts, AUTHORED);
+    const storage = await freeze(posts, base, legacyCopyOf(base));
+    // The details are untouched, but the stored version is now newer than the copy's own base.
+    const other = (await posts.get('tk1'))!;
+    await posts.upsertDraft({ ...other, en: { ...other.en, title: 'Elsewhere' } }, other.updatedAt);
+    const second = await open(posts, { storage, confirm: true });
+    expect(inputs(second)).toEqual([AUTHORED.date, 'RO', '', '44.4', '26.1']);
+    expect(summary(second)).toBe(ALL_MISSING);
+    expect(second.api.buildPayload().shared).toMatchObject({ confirmedDetails: [] });
+    // The frozen open kept its Europe; the newer pair is known now, so nothing is kept for the region any more.
+    expect(collectDraft(second).unfinished).toEqual({ details: { date: AUTHORED.date, countryCode: 'RO' }, coordinates: { lat: '44.4', lng: '26.1' } });
+    await useMyCopy(second);
+    expect(inputs(second)).toEqual([AUTHORED.date, 'RO', 'europe', '44.4', '26.1']);
+    expect(second.el('expeditionSummary').classList.contains('is-incomplete')).toBe(false);
+    expect(await second.api.doSaveDraft()).toBe(true);
+    expect((await posts.get('tk1'))!.shared).toMatchObject(AUTHORED);
+    expect(marker((await posts.get('tk1'))!)).toBeUndefined();
+  });
+
+  it('forgets a region a frozen open kept once the author chooses or clears the select, so it cannot resurface unseen', async () => {
+    const posts = memoryPostStore();
+    const base = await regionOutstanding(posts);
+    const { h } = await openFrozen(posts, base, legacyCopyOf(base));
+    // The pair could not be read: the Europe the copy held is kept for a later judgement though the select shows nothing.
+    expect(h.el('fmRegion').value).toBe('');
+    expect(collectDraft(h).unfinished).toMatchObject({ details: { region: 'europe' } });
+    enter(h, 'fmRegion', 'asia');
+    enter(h, 'fmRegion', '');
+    // Cleared on purpose: nothing of the earlier Europe is left to be kept, saved or matched later.
+    expect(collectDraft(h).unfinished).toEqual({ details: { date: AUTHORED.date, countryCode: 'RO' }, coordinates: { lat: '44.4', lng: '26.1' } });
+  });
+
+  it('drops a region a frozen open kept when "use stored version" installs the pair in the same session', async () => {
+    const posts = memoryPostStore();
+    const base = await regionOutstanding(posts);
+    // Another writer saves meanwhile, so the check that follows the restore finds a newer version and offers it.
+    const other = (await posts.get('tk1'))!;
+    await posts.upsertDraft({ ...other, en: { ...other.en, title: 'Elsewhere' } }, other.updatedAt);
+    const { h } = await openFrozen(posts, base, legacyCopyOf(base));
+    expect(collectDraft(h).unfinished).toMatchObject({ details: { region: 'europe' } });
+    storedComparison(h).useStored.click();
+    await flush();
+    // The pair that could not be read is the form now; its region is nobody's choice, and the Europe kept before is gone.
+    expect(h.el('enTitle').value).toBe('Elsewhere');
+    expect(inputs(h)).toEqual([AUTHORED.date, 'RO', '', '44.4', '26.1']);
+    expect(summary(h)).toBe('Missing region');
+    expect(collectDraft(h).unfinished).toBeUndefined();
+  });
 });

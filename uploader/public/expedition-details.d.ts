@@ -3,7 +3,11 @@ export type ExpeditionDetail = 'date' | 'countryCode' | 'region' | 'coordinates'
 /** Server-owned provenance in the working `coordinates` JSON (#705). */
 export interface ExpeditionProvenance {
   v: 1;
-  /** Outstanding details, a non-empty subset in `EXPEDITION_DETAILS` order. */
+  /**
+   * Outstanding details, a subset of the four names. The server writes it
+   * non-empty and in `EXPEDITION_DETAILS` order; the guard (`isProvenance`)
+   * accepts any distinct subset, `[]` included.
+   */
   details: ExpeditionDetail[];
 }
 
