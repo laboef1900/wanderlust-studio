@@ -6,6 +6,26 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.29.1 — publishing, editing and photo safety** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.29.1`).
+
+- Studio preserves pending edits, rechecks destructive actions and protects photos
+  referenced by saved content or live pages (#736–#738). Publishing reports the
+  actual release state (#735). Story validation, translation and export preserve
+  authored details (#742). Builds and backup listings repeat less work (#741).
+- **Upgrade:** No schema, constraint, data or settings migrations; no Compose,
+  bootstrap or proxy changes. After publication set `IMAGE_TAG=0.29.1` and follow
+  the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
+  Rebuild explicitly to generate the live photo-reference manifest and publish
+  updated pages. Deployment alone does neither. Keep the same Postgres major;
+  [major upgrades are separate](../ARCHITECTURE.md#upgrading-a-postgres-major-eg-17--18).
+- **Recovery:** Writer v15; readers accept v1–v15. Older dumps lack later fields:
+  v1–v9 cannot recover private routes and pre-v15 dumps lack stop routes. Freeze
+  writes and capture a matched v15 dump, settings, bootstrap secrets and keys,
+  full image chain and private route companions. Reserve space for capture,
+  restore staging and undo, and new full archives. No version-pair recovery
+  rehearsal claimed; **roll-forward only; no supported downgrade.**
+
 **v0.29.0 — appearance, story images, and build information**
 
 - Readers and editors can follow the system appearance or choose light or dark mode (#688).
