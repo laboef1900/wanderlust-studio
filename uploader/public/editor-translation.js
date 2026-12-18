@@ -167,18 +167,17 @@ window.EditorTranslation = (function () {
       });
       runLabel.textContent = text('translationStart', { target: localeName(request.snapshot.targetLocale) });
     }
-    // `requested` is true only once a provider request was actually issued; a message that says nothing
-    // was sent is shown only while it is false and the stage is before `inference`.
+    // Copy that says nothing was sent is shown only for `prepare`, which ends before the first
+    // provider request, and only while `requested` (set at the transport's fetch) is still false.
     const INPUT_CLASS = ['translation_invalid_input', 'translation_links_invalid', 'translation_input_limit',
       'translation_details_invalid', 'translation_unsupported_source'];
     function errorMessage(error, stage, requested) {
       if (error.name === 'TimeoutError') return copy.translationTimedOut;
       if (error.name === 'AbortError') return copy.translationCancelled;
-      const unsent = !requested && ['flush', 'links', 'prepare', 'config'].includes(stage);
       if (stage === 'flush') return copy.translationSourceFailed;
       if (stage === 'links') return copy.translationLinksFailed;
       if (stage === 'validate' && INPUT_CLASS.includes(error.code)) return copy.translationResultUnchecked;
-      if (unsent && stage === 'prepare') {
+      if (stage === 'prepare' && !requested) {
         if (error.code === 'translation_links_invalid') return copy.translationLinksInvalid;
         if (error.code === 'translation_invalid_input') return copy.translationSourceInvalid;
         if (error.code === 'translation_details_invalid') return copy.translationDetailsInvalid;

@@ -417,7 +417,8 @@ export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_
   optStringArray(shared, 'tags', 'shared');
   if (shared.scheduledAt !== undefined && shared.scheduledAt !== null && shared.scheduledAt !== '') {
     if (typeof shared.scheduledAt !== 'string' || Number.isNaN(Date.parse(shared.scheduledAt))) throw new PostError('shared.scheduledAt must be an ISO date-time or null');
-    // `new Date('2026-02-30T…')` silently rolls forward; the stored value must name the day it says.
+    // `new Date('2026-02-30T…')` silently rolls forward. Only a value that starts with an ISO
+    // `YYYY-MM-DD` is checked; any other form `Date.parse` accepts keeps its leniency.
     const datePart = /^(\d{4}-\d{2}-\d{2})/.exec(shared.scheduledAt)?.[1];
     if (datePart !== undefined && !isCalendarDate(datePart)) throw new PostError('shared.scheduledAt must be a real calendar date (YYYY-MM-DD…)');
   }

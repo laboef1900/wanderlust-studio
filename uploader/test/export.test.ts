@@ -411,6 +411,19 @@ describe('renderPostToMdx front matter is YAML-safe', () => {
     expect(block).toContain('\\u2028');
   });
 
+  it('escapes every character q() escapes inside the JSON-valued stops line', async () => {
+    const name = 'del\u007F c1\u0080\u009F bom\uFEFF non\uFFFE\uFFFF tab\t nl\n lone\uD800 pair\u{1F600}';
+    const stops = [{ name, lat: 1, lng: 2 }];
+    const mdx = await renderPostToMdx({ ...pair, shared: { ...pair.shared, stops } }, 'de');
+    const { data, block } = splitFrontMatter(mdx);
+    expect(data.stops).toEqual(stops);
+    const line = block.split('\n').find((l) => l.startsWith('stops: '))!;
+    expect(line).not.toMatch(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\uFEFF\uFFFE\uFFFF]/);
+    expect(line).toContain('\\u007F');
+    expect(line).toContain('\\uFEFF');
+    expect(line).toContain('\u{1F600}');
+  });
+
   describe('key-fact labels at the 1024-character emitted-key boundary', () => {
     const labelOf = (emitted: number) => 'a'.repeat(emitted - 2); // plain label: quotes add 2
     for (const emitted of [1023, 1024, 1025, 1026]) {

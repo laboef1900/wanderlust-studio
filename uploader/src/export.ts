@@ -38,9 +38,11 @@ function keyFactYaml(label: string, value: string): string[] {
   return key.length > MAX_IMPLICIT_KEY ? [`  ? ${key}`, `  : ${q(value)}`] : [`  ${key}: ${q(value)}`];
 }
 
-// JSON leaves U+0085, U+2028 and U+2029 raw inside strings; escape them so every line
-// break in the front matter is one this exporter wrote.
-const json = (value: unknown) => JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${hex(c.charCodeAt(0), 4)}`);
+// JSON.stringify escapes C0 controls and unpaired surrogates but leaves the rest of what `q`
+// escapes raw inside strings (DEL, C1 controls including U+0085, U+2028, U+2029, U+FEFF,
+// U+FFFE/U+FFFF); escape them so every line break in the front matter is one this exporter
+// wrote and no reader meets a character it may reject.
+const json = (value: unknown) => JSON.stringify(value).replace(/[\u007F-\u009F\u2028\u2029\uFEFF\uFFFE\uFFFF]/g, (c) => `\\u${hex(c.charCodeAt(0), 4)}`);
 
 function imageYaml(name: string, image: HeroImage): string[] {
   return [
