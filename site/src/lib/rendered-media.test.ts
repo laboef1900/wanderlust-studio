@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import StoryPage from '../components/pages/StoryPage.astro';
 import type { Trip } from './trips.js';
 import { visitRenderedMedia } from './rendered-media.js';
+import { siteLanguage } from './site-language.js';
+import { buildSiteInventory } from './site-inventory.js';
 
 function sources(html: string): string[] {
   const urls: string[] = [];
@@ -67,7 +69,8 @@ it('finds the hero, title photo and inline image in a real rendered story layout
   content.trips = [trip];
   const container = await AstroContainer.create({ astroConfig: { site: 'https://blog.example' } });
   const html = await container.renderToString(StoryPage, {
-    props: { trip }, request: new Request('https://blog.example/reise/'),
+    props: { trip, layout: buildSiteInventory({ trips: content.trips, pages: [], journeys: [], navigation: undefined }, siteLanguage()).layout },
+    request: new Request('https://blog.example/reise/'),
   });
   expect(sources(html)).toEqual(expect.arrayContaining([
     'https://images.example/hero-1600.webp', 'https://images.example/title-900.webp', 'https://images.example/inline-500.webp',

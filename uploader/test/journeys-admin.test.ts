@@ -191,3 +191,46 @@ describe('journey admin boundary and ownership', () => {
     barrier.resolve(successfulBuild); await publishing; await quiescing; expect(drained).toBe(true);
   });
 });
+
+describe('journey admin list lookups', () => {
+  async function counts(f: Awaited<ReturnType<typeof fixture>>) {
+    const modeReads = vi.spyOn(f.posts.language, 'get');
+    const batch = vi.spyOn(f.posts, 'getPublishedLocalesBatch').mockImplementation(async keys => new Map(keys.map(key => [key, ['de' as const, 'en' as const]]))); const single = vi.spyOn(f.posts, 'getPublishedLocales').mockResolvedValue(['de', 'en']);
+    const res = await f.app.inject({ method: 'GET', url: '/journey-admin', cookies: f.cookies.author });
+    expect(res.statusCode).toBe(200);
+    return { body: res.json().journeys as { id: string; status: string; live: { de: boolean; en: boolean } }[], modeReads: modeReads.mock.calls.length, batch, single };
+  }
+  it('reads the language mode once and published locales once for the whole listing', async () => {
+    const f = await fixture(); const [a, b, c] = f.draft.members as [string, string, string];
+    const loc = (n: number) => ({ ...f.draft.de, slug: 'journey-' + n });
+    const first = await f.journeys.create({ de: loc(1), en: loc(1), members: [a] });
+    const second = await f.journeys.create({ de: loc(2), en: loc(2), members: [b] });
+    await f.journeys.create({ de: loc(3), en: loc(3), members: [c] });
+    await f.journeys.publish(first.id, first.updatedAt); await f.journeys.publish(second.id, second.updatedAt);
+    const seen = await counts(f);
+    expect(seen.body).toHaveLength(3);
+    expect(seen.body.filter(row => row.status === 'published').every(row => row.live.de)).toBe(true);
+    expect(seen.modeReads).toBe(1);
+    expect(seen.batch).toHaveBeenCalledTimes(1);
+    expect([...seen.batch.mock.calls[0]![0]].sort()).toEqual([a, b].sort());
+    expect(seen.single).not.toHaveBeenCalled();
+  });
+  it('reads no published locales for an empty or draft-only listing', async () => {
+    const f = await fixture();
+    const empty = await counts(f);
+    expect(empty.body).toEqual([]); expect(empty.modeReads).toBe(0); expect(empty.batch).not.toHaveBeenCalled(); expect(empty.single).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    const [a, b] = f.draft.members as [string, string];
+    await f.journeys.create({ ...f.draft, members: [a] }); await f.journeys.create({ de: { ...f.draft.de, slug: 'other' }, en: { ...f.draft.en, slug: 'other' }, members: [b] });
+    const drafts = await counts(f);
+    expect(drafts.body).toHaveLength(2); expect(drafts.modeReads).toBe(1); expect(drafts.batch).not.toHaveBeenCalled(); expect(drafts.single).not.toHaveBeenCalled();
+  });
+  it('uses the per-key fallback when the store has no batch method', async () => {
+    const f = await fixture(); const [a, b] = f.draft.members as [string, string];
+    const row = await f.journeys.create({ ...f.draft, members: [a, b] }); await f.journeys.publish(row.id, row.updatedAt);
+    Object.defineProperty(f.posts, 'getPublishedLocalesBatch', { value: undefined });
+    const single = vi.spyOn(f.posts, 'getPublishedLocales').mockResolvedValue(['de', 'en']);
+    const res = await f.app.inject({ method: 'GET', url: '/journey-admin', cookies: f.cookies.author });
+    expect(res.json().journeys[0].live).toEqual({ de: true, en: true }); expect(single).toHaveBeenCalledTimes(2);
+  });
+});

@@ -247,6 +247,8 @@ export interface PostStore {
   routingCountries(): Promise<string[]>;
   /** Internal consistent mode/row facts; digests must never reach author responses. */
   publicationFacts(): Promise<PublicationFact[]>;
+  /** One story's `publicationFacts()` entry from the same consistent read; null is confirmed absence. */
+  publicationFactFor(translationKey: string): Promise<PublicationFact | null>;
   /** Story-only impact corpus, with mode/coverage and both versions from one consistent read. */
   mediaImpactCorpus(): Promise<MediaImpactStory[]>;
   get(translationKey: string): Promise<StoredPostPair | null>;
@@ -889,6 +891,12 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
     async publicationFacts() {
       return language.runExclusive(async (mode) => [...byKey.values()].map((p) => facts(p, mode)));
     },
+    async publicationFactFor(translationKey) {
+      return language.runExclusive(async (mode) => {
+        const p = byKey.get(translationKey);
+        return p ? facts(p, mode) : null;
+      });
+    },
     async mediaImpactCorpus() {
       return language.runExclusive(async (mode) => structuredClone([...byKey.values()].map((p) => {
         const fact = facts(p, mode);
@@ -1514,6 +1522,13 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
         pairs.set(row.translation_key, pair);
       }
       return [...pairs].map(([tk, pair]) => publicationFact(tk, pair, language));
+    }),
+    publicationFactFor: (translationKey) => consistentRead(async (client, language) => {
+      const { rows } = await client.query<PublicationRow>(
+        `SELECT locale, status, omitted, ${PUBLICATION_COLUMNS_SQL} FROM posts WHERE translation_key = $1 ORDER BY locale`,
+        [translationKey],
+      );
+      return rows.length ? publicationFact(translationKey, rows, language) : null;
     }),
     mediaImpactCorpus: () => consistentRead(async (client, language) => {
       const { rows } = await client.query<PostRow>(`SELECT *, ${DATE_TEXT_SQL}, ${PUBLICATION_COLUMNS_SQL} FROM posts ORDER BY translation_key, locale`);

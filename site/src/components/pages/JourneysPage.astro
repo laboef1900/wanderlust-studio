@@ -1,19 +1,20 @@
 ---
 import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import type { PageLayout } from '../../lib/site-inventory';
 import RemoteImage from '../RemoteImage.astro';
 import { liveJourneys, type LiveJourney } from '../../lib/journeys';
 import { journeysIndexPath } from '../../lib/paths';
 import { useTranslations, type Locale } from '../../i18n/ui';
-interface Props { locale: Locale; journeys: LiveJourney[] }
-const { locale, journeys } = Astro.props;
+interface Props { locale: Locale; journeys: LiveJourney[]; layout: PageLayout }
+const { locale, journeys, layout } = Astro.props;
 const t = useTranslations(locale);
 const entries = await getCollection('journeys');
 const trips = await getCollection('trips');
 const alternates = liveJourneys(entries, trips, 'de').length && liveJourneys(entries, trips, 'en').length
   ? { de: journeysIndexPath('de'), en: journeysIndexPath('en') } : undefined;
 ---
-<Base title={t('journey.index')} description={t('journey.indexIntro')} locale={locale} alternates={alternates}>
+<Base title={t('journey.index')} description={t('journey.indexIntro')} locale={locale} alternates={alternates} layout={layout}>
   <section class="mx-auto max-w-6xl px-5 py-10 sm:py-14">
     <h1 class="text-3xl font-extrabold text-heading sm:text-4xl">{t('journey.index')}</h1>
     <p class="mt-4 max-w-prose text-lg leading-relaxed">{t('journey.indexIntro')}</p>

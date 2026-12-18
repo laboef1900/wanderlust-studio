@@ -210,3 +210,69 @@ describe('strict journey boundaries', () => {
     expect(parseJourneySnapshot({ ...snapshot, members: [] }).members).toEqual([]);
   });
 });
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('pg journey list hydration', () => {
+  let owner: pg.Pool; let pool: DbPool; let schema: string; let statements = 0;
+  let language: LanguageStore; let posts: PostStore; let journeys: JourneyStore; let counted: JourneyStore; let media: MediaStore;
+  beforeEach(async () => {
+    media = memoryMediaStore({ baseUrl: imageBase });
+    await media.upsert({ key: 'photo', width: 800, height: 600, origBytes: 1, status: 'ready', exif: emptyMediaExif(), uploadedBy: null });
+    owner = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    schema = `journey_${randomUUID().replaceAll('-', '')}`;
+    await owner.query(`CREATE SCHEMA ${schema}`);
+    const real = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}` });
+    pool = real as unknown as DbPool;
+    await ensureSchema(pool); language = pgLanguageStore(pool); posts = pgPostStore(pool); journeys = pgJourneyStore(pool, media, imageBase);
+    const counting = { connect: async () => {
+      const client = await real.connect();
+      return new Proxy(client, { get: (target, key) => key === 'query'
+        ? (...args: unknown[]) => { statements++; return (target.query as (...rest: unknown[]) => unknown)(...args); }
+        : Reflect.get(target, key, target) });
+    } } as unknown as DbPool;
+    counted = pgJourneyStore(counting, media, imageBase);
+  });
+  afterEach(async () => { await pool.end(); await owner.query(`DROP SCHEMA ${schema} CASCADE`); await owner.end(); });
+  async function keys(count: number): Promise<string[]> { const result: string[] = []; for (let i = 0; i < count; i++) result.push((await posts.upsertDraft(story())).translationKey); return result; }
+  async function populate(count: number): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      const members = await keys(1 + (i % 3));
+      const base = draft(members); const row = await journeys.create(i % 4 === 3 ? { ...base, en: { ...base.en, omitted: true } } : base);
+      if (i % 2 === 0) {
+        const published = await journeys.publish(row.id, row.updatedAt);
+        if (i % 4 === 0) await journeys.save(row.id, { ...input(published), members: [...members].reverse(), de: { ...input(published).de, title: 'Changed' } }, published.updatedAt);
+      }
+    }
+    // A member whose story no longer exists and a journey without any members.
+    const lone = await journeys.create(draft([]));
+    await owner.query(`INSERT INTO ${schema}.journey_members(journey_id,translation_key,position) VALUES($1,$2,0)`, [lone.id, `vanished-${randomUUID()}`]);
+  }
+  it('matches per-id get() including drafts, published snapshots, missing members and omitted locales', async () => {
+    await populate(9);
+    const listed = await journeys.list();
+    expect(listed).toHaveLength(10);
+    expect(listed.some((row) => row.status === 'published')).toBe(true);
+    expect(listed.some((row) => row.status === 'draft' && row.publishedSnapshot === null)).toBe(true);
+    expect(listed.some((row) => row.hasUnpublishedChanges)).toBe(true);
+    expect(listed.some((row) => row.en.omitted)).toBe(true);
+    expect(listed.some((row) => row.members.some((key) => key.startsWith('vanished-')))).toBe(true);
+    const individually = await Promise.all(listed.map((row) => journeys.get(row.id)));
+    expect(listed).toEqual(individually);
+    const order = listed.map((row) => [row.updatedAt.getTime(), row.id] as const);
+    expect(order).toEqual([...order].sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)));
+  });
+  it('sends the same number of statements for a small and a larger journey set', async () => {
+    await populate(2);
+    statements = 0; const small = await counted.list(); const smallStatements = statements;
+    await populate(12);
+    statements = 0; const large = await counted.list(); const largeStatements = statements;
+    expect(small.length).toBeLessThan(large.length);
+    expect(largeStatements).toBe(smallStatements);
+    expect(largeStatements).toBeLessThanOrEqual(7);
+  });
+  it('fails closed on a journey without both locale rows', async () => {
+    await populate(1);
+    const [row] = await journeys.list();
+    await owner.query(`DELETE FROM ${schema}.journey_locales WHERE journey_id=$1 AND locale='en'`, [row!.id]);
+    await expect(journeys.list()).rejects.toMatchObject({ message: 'Invalid stored journey locale coverage.' });
+  });
+});

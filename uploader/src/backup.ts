@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  closeSync, constants, createWriteStream, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
+  closeSync, constants, createWriteStream, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type BigIntStats,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -15,7 +15,7 @@ import { storedProcessOptions } from './pipeline.js';
 import { exposureValue, type MediaExposure } from './exif.js';
 import type { GpxFiles } from './gpx-files.js';
 import {
-  createRouteArchive, ROUTE_ARCHIVE_RE, routeRecoverySummary, stageRouteRestore,
+  createRouteArchive, ROUTE_ARCHIVE_RE, RouteBackupError, routeRecoverySummary, stageRouteRestore,
   validateRouteDumpRows, validateRouteManifest, type RouteArchiveManifest,
   type RouteDumpRow, type RouteRecoverySummary, type StagedRouteRestore,
 } from './gpx-backup.js';
@@ -662,12 +662,123 @@ export function listImageArchives(dir: string): BackupFileInfo[] {
   return listByPattern(dir, IMAGES_ARCHIVE_RE);
 }
 
-export function listRouteArchives(dir: string): BackupFileInfo[] {
+/** What a retained dump contributes to listing and cleanup; never dump content. */
+export interface RetainedManifestFacts {
+  readonly routeArchive: string | null;
+  /** Sources the manifest declares unarchived (unreadable/oversized); their originals stay pinned. */
+  readonly pins: readonly string[];
+}
+
+function manifestFactsOf(dump: Dump): RetainedManifestFacts {
+  return Object.freeze({
+    routeArchive: dump.routeArchive?.name ?? null,
+    pins: Object.freeze((dump.routeArchive?.originals ?? [])
+      .filter((source) => source.state === 'unreadable' || source.state === 'oversized').map((source) => source.sourceId)),
+  });
+}
+
+/**
+ * In-memory, never persisted: retained dump name → file identity plus validated
+ * minimal facts, or the remembered byte-determined decode failure for that
+ * identity. Restore and the CLI never consult it; they keep the authoritative `readDump`.
+ */
+export interface RetainedManifestIndex {
+  /** The backup directory this index describes; consumers refuse any other. */
+  readonly dir: string;
+  /** Number of remembered dumps. */
+  readonly size: number;
+  /** Facts of retained dump `name`; throws BackupError when it cannot be trusted. */
+  facts(name: string): RetainedManifestFacts;
+  /** Drop the entries of dumps that are no longer retained. */
+  retain(names: readonly string[]): void;
+}
+
+type ManifestEntry = { identity: string } & ({ facts: RetainedManifestFacts } | { untrusted: string });
+
+/** The path is not a regular, single-link, non-symlink file. */
+class NotPlainDumpFileError extends BackupError {
+  constructor() { super('Cannot read backup dump.'); }
+}
+/** The bytes themselves fail decoding: a damaged stream, invalid JSON or a rejected dump. */
+class UntrustedDumpError extends BackupError {}
+
+const isRetainedDumpFile = (stat: BigIntStats): boolean => stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n;
+const fileIdentity = (stat: BigIntStats): string => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+/** Timestamps may be too coarse to show a same-size rewrite in place; remember
+ * only reads observed at least this long after the file's last change. */
+const SETTLED_AFTER_CHANGE_NS = 2_000_000_000n;
+
+/**
+ * A hit needs a path `lstat` of a regular single-link file with exactly the
+ * identity taken by `fstat` before its bytes were read. Only reads observed at
+ * least two seconds after that change time are remembered; anything else is read
+ * and fully validated again. I/O and transient failures are never remembered.
+ */
+export function createRetainedManifestIndex(dir: string, now: () => number = Date.now): RetainedManifestIndex {
+  const entries = new Map<string, ManifestEntry>();
+  return {
+    dir,
+    get size() { return entries.size; },
+    facts(name) {
+      const path = join(dir, name);
+      let stat: BigIntStats;
+      try { stat = lstatSync(path, { bigint: true }); } catch {
+        entries.delete(name);
+        throw new BackupError('Cannot read backup dump.');
+      }
+      if (!isRetainedDumpFile(stat)) { entries.delete(name); throw new NotPlainDumpFileError(); }
+      const cached = entries.get(name);
+      if (cached?.identity === fileIdentity(stat)) {
+        if ('facts' in cached) return cached.facts;
+        throw new UntrustedDumpError(cached.untrusted);
+      }
+      entries.delete(name);
+      const file = readDumpFile(path, now);
+      const identity = fileIdentity(file.stat);
+      const settled = BigInt(Math.floor(file.observedAtMs)) * 1_000_000n - file.stat.ctimeNs >= SETTLED_AFTER_CHANGE_NS;
+      let dump: Dump;
+      try {
+        const parsed = parseDump(file.bytes);
+        // Validation is a function of the parsed bytes; only a RangeError (allocation,
+        // stack depth) may be transient. Other messages could quote dump content.
+        try { dump = validateDump(parsed); } catch (error) {
+          if (error instanceof RangeError) throw error;
+          throw new UntrustedDumpError(error instanceof BackupError || error instanceof RouteBackupError ? error.message : 'Cannot read backup dump.');
+        }
+      } catch (error) {
+        if (error instanceof UntrustedDumpError && settled) entries.set(name, { identity, untrusted: error.message });
+        throw error instanceof BackupError ? error : new BackupError('Cannot read backup dump.');
+      }
+      const facts = manifestFactsOf(dump);
+      if (settled) entries.set(name, { identity, facts });
+      return facts;
+    },
+    retain(names) {
+      const retained = new Set(names);
+      for (const name of entries.keys()) if (!retained.has(name)) entries.delete(name);
+    },
+  };
+}
+
+/** Runs before anything is read or deleted: another directory's facts must never decide cleanup. */
+function assertIndexFor(dir: string, index: RetainedManifestIndex | undefined): void {
+  if (index && resolve(index.dir) !== resolve(dir)) throw new BackupError('Retained manifest index belongs to another backup directory.');
+}
+
+/** Without an index every call reads and validates the dump, as restore does. */
+function retainedManifestFacts(dir: string, name: string, index?: RetainedManifestIndex): RetainedManifestFacts {
+  return index ? index.facts(name) : manifestFactsOf(readDump(join(dir, name)));
+}
+
+export function listRouteArchives(dir: string, index?: RetainedManifestIndex): BackupFileInfo[] {
+  assertIndexFor(dir, index);
+  const backups = listBackups(dir);
+  index?.retain(backups.map((file) => file.name));
   const referenced = new Set<string>();
-  for (const file of listBackups(dir)) {
+  for (const file of backups) {
     try {
-      const manifest = readDump(join(dir, file.name)).routeArchive;
-      if (manifest) referenced.add(manifest.name);
+      const archive = retainedManifestFacts(dir, file.name, index).routeArchive;
+      if (archive) referenced.add(archive);
     } catch {
       // Do not advertise an incomplete set. The manifest pin reader reports
       // the blocked cleanup state independently; valid sets stay downloadable.
@@ -678,17 +789,19 @@ export function listRouteArchives(dir: string): BackupFileInfo[] {
 
 /** Only the dump is a completion marker. Preserve all archives if even one
  * retained manifest cannot be trusted; never sweep during a live backup. */
-export function sweepOrphanRouteArchives(dir: string, nowMs = Date.now()): string[] {
+export function sweepOrphanRouteArchives(dir: string, nowMs = Date.now(), index?: RetainedManifestIndex): string[] {
+  assertIndexFor(dir, index);
   let names: string[];
   try { names = readdirSync(dir); } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
     throw new BackupError('Private route backup manifests are unreadable.');
   }
+  const dumps = names.filter((name) => BACKUP_FILE_RE.test(name));
+  index?.retain(dumps);
   const referenced = new Set<string>();
-  for (const name of names) {
-    if (!BACKUP_FILE_RE.test(name)) continue;
-    const manifest = readDump(join(dir, name)).routeArchive;
-    if (manifest) referenced.add(manifest.name);
+  for (const name of dumps) {
+    const archive = retainedManifestFacts(dir, name, index).routeArchive;
+    if (archive) referenced.add(archive);
   }
   const swept: string[] = [];
   for (const name of names) {
@@ -703,9 +816,12 @@ export function sweepOrphanRouteArchives(dir: string, nowMs = Date.now()): strin
 }
 
 /** Retained dump manifests pin only originals that could not be archived.
- * Immutable dump identities are cached; a changed/unreadable file fails closed. */
-export function createRouteManifestPinReader(dir: string): () => Promise<ReadonlySet<string>> {
-  const cache = new Map<string, { fingerprint: string; pins: string[] }>();
+ * Facts are reused by file identity (a private index unless one is shared);
+ * a changed file is read again and an unreadable or untrusted one fails closed. */
+export function createRouteManifestPinReader(
+  dir: string, index: RetainedManifestIndex = createRetainedManifestIndex(dir),
+): () => Promise<ReadonlySet<string>> {
+  assertIndexFor(dir, index);
   return async () => {
     let names: string[];
     try { names = readdirSync(dir).filter((name) => BACKUP_FILE_RE.test(name)); }
@@ -713,39 +829,35 @@ export function createRouteManifestPinReader(dir: string): () => Promise<Readonl
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set<string>();
       throw new BackupError('Private route backup manifests are unreadable.');
     }
+    index.retain(names);
     const pins = new Set<string>();
     for (const name of names) {
-      const path = join(dir, name);
-      const stat = lstatSync(path, { bigint: true });
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n) throw new BackupError('Invalid private route backup manifest.');
-      const fingerprint = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-      let entry = cache.get(name);
-      if (entry?.fingerprint !== fingerprint) {
-        const dump = readDump(path);
-        entry = { fingerprint, pins: (dump.routeArchive?.originals ?? [])
-          .filter((source) => source.state === 'unreadable' || source.state === 'oversized').map((source) => source.sourceId) };
-        cache.set(name, entry);
+      let facts: RetainedManifestFacts;
+      try { facts = index.facts(name); } catch (error) {
+        throw error instanceof NotPlainDumpFileError ? new BackupError('Invalid private route backup manifest.') : error;
       }
-      for (const sourceId of entry.pins) pins.add(sourceId);
+      for (const sourceId of facts.pins) pins.add(sourceId);
     }
-    const retained = new Set(names);
-    for (const name of cache.keys()) if (!retained.has(name)) cache.delete(name);
     return pins;
   };
 }
 
-export function pruneBackups(dir: string, keep: number): string[] {
+export function pruneBackups(dir: string, keep: number, index?: RetainedManifestIndex): string[] {
+  assertIndexFor(dir, index);
   const backups = listBackups(dir);
+  index?.retain(backups.map((file) => file.name));
+  const kept = backups.slice(0, keep).map((f) => f.name);
   const doomed = backups.slice(keep).map((f) => f.name);
   // Resolve every manifest before deleting anything: a malformed retained dump
   // must not make a shared archive look unreferenced.
-  const manifests = new Map(backups.map((file) => [file.name, readDump(join(dir, file.name)).routeArchive?.name]));
-  const retainedArchives = new Set(backups.slice(0, keep).map((file) => manifests.get(file.name)).filter(Boolean));
+  const manifests = new Map(backups.map((file) => [file.name, retainedManifestFacts(dir, file.name, index).routeArchive]));
+  const retainedArchives = new Set(kept.map((name) => manifests.get(name)).filter(Boolean));
   for (const name of doomed) {
     rmSync(join(dir, name), { force: true });
     const archive = manifests.get(name);
     if (archive && !retainedArchives.has(archive)) rmSync(join(dir, archive), { force: true });
   }
+  index?.retain(kept);
   return doomed;
 }
 
@@ -835,9 +947,14 @@ export interface DbBackup {
   state(): BackupState;
 }
 
+/** `manifests`, when given, must index `opts.dir`; main.ts shares it with the pin reader. */
 export function createDbBackup(
-  opts: { db: Connectable; dir: string; retention: () => number; storageDir?: string; routeFiles?: GpxFiles; isWritable?: () => boolean; signal?: AbortSignal },
+  opts: {
+    db: Connectable; dir: string; retention: () => number; storageDir?: string; routeFiles?: GpxFiles; isWritable?: () => boolean; signal?: AbortSignal;
+    manifests?: RetainedManifestIndex;
+  },
 ): DbBackup {
+  assertIndexFor(opts.dir, opts.manifests);
   let running = false;
   let stopped = false;
   let settled = Promise.resolve();
@@ -845,7 +962,7 @@ export function createDbBackup(
   const sweep = (): string[] => {
     if (running || !writable()) return [];
     const swept = sweepTempFiles(opts.dir);
-    try { swept.push(...sweepOrphanRouteArchives(opts.dir)); }
+    try { swept.push(...sweepOrphanRouteArchives(opts.dir, Date.now(), opts.manifests)); }
     catch { console.error('Private route archive cleanup deferred; backup manifests require attention.'); }
     if (swept.length) console.error(`removed ${swept.length} stale backup file(s): ${swept.join(', ')}`);
     return swept;
@@ -856,7 +973,7 @@ export function createDbBackup(
     sweepTempFiles: sweep,
     list: () => listBackups(opts.dir),
     listImageArchives: () => listImageArchives(opts.dir),
-    listRouteArchives: () => listRouteArchives(opts.dir),
+    listRouteArchives: () => listRouteArchives(opts.dir, opts.manifests),
     async quiesce() { stopped = true; await settled; },
     state: () => readState(opts.dir),
     async runNow() {
@@ -907,7 +1024,7 @@ export function createDbBackup(
         }
         try {
           if (!writable()) throw new BackupError('storage_read_only');
-          pruneBackups(opts.dir, opts.retention());
+          pruneBackups(opts.dir, opts.retention(), opts.manifests);
         } catch (e) {
           const msg = `prune failed: ${(e as Error).message}`;
           state.lastError = state.lastError ? `${state.lastError}; ${msg}` : msg;
@@ -1188,18 +1305,45 @@ const MEDIA_EXPOSURE_COLUMNS = [
  * @ai-warning An ALLOW-LIST, not a minimum. Every DUMP_VERSION bump must be
  * added here or dumps written by the new code are unrestorable. */
 export function readDump(filePath: string): Dump {
-  let dump: Dump;
+  return decodeDump(readDumpFile(filePath).bytes);
+}
+
+interface DumpFile { stat: BigIntStats; observedAtMs: number; bytes: Buffer }
+
+/** I/O stage: identity and bytes come from one descriptor opened without
+ * following links; the clock is read at the `fstat`, before the bytes. */
+function readDumpFile(filePath: string, now: () => number = Date.now): DumpFile {
   try {
     const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1) throw new BackupError('Invalid backup dump file.');
-      dump = JSON.parse(gunzipSync(readFileSync(fd)).toString('utf8')) as Dump;
+      const stat = fstatSync(fd, { bigint: true });
+      const observedAtMs = now();
+      if (!isRetainedDumpFile(stat)) throw new BackupError('Invalid backup dump file.');
+      return { stat, observedAtMs, bytes: readFileSync(fd) };
     } finally { closeSync(fd); }
   } catch {
-    // JSON errors may quote secret-bearing file contents.
     throw new BackupError('Cannot read backup dump.');
   }
+}
+
+/** Decode stage: gunzip, parse and validate bytes read by `readDumpFile`. */
+function decodeDump(bytes: Buffer): Dump {
+  return validateDump(parseDump(bytes));
+}
+
+/** A damaged stream or invalid JSON is a property of the bytes; any other failure may be transient. */
+function parseDump(bytes: Buffer): Dump {
+  try {
+    return JSON.parse(gunzipSync(bytes).toString('utf8')) as Dump;
+  } catch (error) {
+    // JSON errors may quote secret-bearing file contents.
+    const damaged = error instanceof SyntaxError
+      || (error instanceof Error && 'code' in error && (error.code === 'Z_DATA_ERROR' || error.code === 'Z_BUF_ERROR'));
+    throw damaged ? new UntrustedDumpError('Cannot read backup dump.') : new BackupError('Cannot read backup dump.');
+  }
+}
+
+function validateDump(dump: Dump): Dump {
   if (!dump || !SUPPORTED_DUMP_VERSIONS.includes(dump.version)) {
     throw new BackupError(`unsupported dump version ${typeof dump?.version === 'number' ? dump.version : '(invalid)'}`);
   }

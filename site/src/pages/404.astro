@@ -1,18 +1,26 @@
 ---
+import { getCollection, getEntry } from 'astro:content';
 import Base from '../layouts/Base.astro';
 import { useTranslations } from '../i18n/ui';
 
 import { siteLanguage } from '../lib/site-language';
 import { homePath } from '../lib/paths';
+import { buildSiteInventory } from '../lib/site-inventory';
 
 const language = siteLanguage();
 const title = language.locales.map((locale) => useTranslations(locale)('notFound.title')).join(' / ');
+// Outside the dispatcher, so it builds its own inventory, once, for its single render.
+const [trips, pages, journeys, navigation] = await Promise.all([
+  getCollection('trips'), getCollection('pages'), getCollection('journeys'), getEntry('navigation', 'site'),
+]);
+const { layout } = buildSiteInventory({ trips, pages, journeys, navigation: navigation?.data }, language);
 ---
 
 <Base
   title={title}
   description={title}
   locale={language.primary}
+  layout={layout}
 >
   <section class="mx-auto max-w-3xl px-5 py-24 text-center">
     <p class="text-6xl font-extrabold text-heading">404</p>

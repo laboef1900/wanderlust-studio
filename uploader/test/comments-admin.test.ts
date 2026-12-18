@@ -15,6 +15,7 @@ import { memoryMediaStore } from '../src/media-store.js';
 import type { EncodeQueue } from '../src/encode-queue.js';
 import type { DbBackup } from '../src/backup.js';
 import { memorySecretsStore } from '../src/secrets.js';
+import { publishedLocalesFor } from '../src/published-locales.js';
 import { memoryCommentAdminStore, pgCommentAdminStore, withPublicLocaleMetadata, type AdminComment, type CommentAdminStore } from '../src/comments-admin.js';
 import { createPool, ensureSchema, type DbPool } from '../src/db.js';
 import { pgCommentStore } from '../src/comments.js';
@@ -411,6 +412,17 @@ describe('withPublicLocaleMetadata batching', () => {
     expect(batch).toHaveBeenCalledTimes(1);
     expect(single).not.toHaveBeenCalled();
     expect(out.map((r) => r.publicLocale)).toEqual([true, false]);
+  });
+  it('looks each unique key up once, in the batch or per key, and skips empty input', async () => {
+    const keys = ['tk1', 'tk1', 'tk2'];
+    const batch = vi.fn(async (list: readonly string[]) => new Map(list.map((key) => [key, ['de' as const]])));
+    expect([...(await publishedLocalesFor({ getPublishedLocales: vi.fn(async () => []), getPublishedLocalesBatch: batch }, keys)).keys()]).toEqual(['tk1', 'tk2']);
+    expect(batch).toHaveBeenCalledExactlyOnceWith(['tk1', 'tk2']);
+    const single = vi.fn(async () => ['en' as const]);
+    const viaSingle = await publishedLocalesFor({ getPublishedLocales: single }, keys);
+    expect(single).toHaveBeenCalledTimes(2); expect(viaSingle.get('tk2')).toEqual(['en']);
+    await publishedLocalesFor({ getPublishedLocales: single, getPublishedLocalesBatch: batch }, []);
+    expect(batch).toHaveBeenCalledTimes(1);
   });
 });
 describe('site identity administration', () => {

@@ -223,7 +223,17 @@ is not permission to resend, and age never grants takeover. `GET /upload/receipt
 is authenticated, owner-scoped, no-store and read-only. The selected-key folder probe
 (`POST /media/lookup`, 1–100 unique validated keys) is also authenticated/no-store and
 returns only key plus folder or an explicit missing marker, independently of listing
-pagination; existing GPS/uploader redaction remains unchanged.
+pagination; existing GPS/uploader redaction remains unchanged. The Media encoding poll
+(`POST /media/status`, 1–100 distinct keys of at most 200 characters and no NUL, 32 KiB body) is
+authenticated, no-store and read-only in the same way. One store read answers it with
+only key, status, error, thumbnail and full variant URLs and variant bytes, or the
+explicit missing marker for a key with no row. It carries no EXIF, GPS, uploader, usage
+or impact, so authors and admins get the same answer. Both routes are reads sent as
+POST: `READ_ONLY_POST_ROUTES` (`server-context.ts`) exempts exactly these two POST
+routes from write admission, so they still answer while storage is read-only. A
+handler added to that list must never write (#723). Neither route is rate-limited:
+each needs a session and does one bounded, indexed read (32 KiB body, at most 100
+keys), which is less work than the Media listing the same user may request.
 
 `data-owner.ts` holds the owned Node-API filesystem lock **before** acquiring the
 existing PostgreSQL owner. The stable lock file is `.storage-owner.lock` in the
@@ -2075,6 +2085,15 @@ the journeys spec §21; this documentation records no production migration or re
   companion route archives** referenced by v10 database dump manifests, not image tars.
   Protect offsite copies and retain separate key escrow as described in
   [Backups & disaster recovery](ARCHITECTURE.md#backups--disaster-recovery).
+- Listing and cleanup read retained dump manifests through one in-memory **retained
+  manifest index** per process (#728). It holds only a dump's name, file identity
+  (`dev:ino:size:mtimeNs:ctimeNs`), route archive name and pinned source IDs, or a fixed
+  failure message. It never holds dump tables and is never persisted. An entry is reused
+  only when a path `lstat` shows the same regular, singly linked file and the entry was
+  read at least two seconds after the file's change time. Decode failures are remembered
+  per identity; I/O failures are not. `GET /backups` leaves out the archive of a dump it
+  cannot trust. The orphan sweep, pruning and the pin reader throw before deleting
+  anything. Restore and the CLI always perform the full `readDump`.
 - The download route (`GET /backups/:name`) is **admin-only** and validates the filename against a
   strict pattern (`^db-\d{8}-\d{6}\.json\.gz$`, `^images-\d{8}-\d{6}\.tar$` or
   `^routes-\d{8}-\d{6}-[0-9a-f]{32}\.tar$`) before touching the filesystem. The accepted name is

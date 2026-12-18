@@ -22,6 +22,13 @@ function release(posts: ReleaseManifestV1['posts'] = [
 function observation(facts: PublicationFact[], current: ReleaseObservation): PublicationObservation {
   return { facts, release: current, publications: new Map(facts.map((row) => [row.translationKey, projectPublication(row, current)])) };
 }
+/** Both store reads answer from one fact source; the point read sees only the requested story. */
+function factStore(read: () => Promise<PublicationFact[]>) {
+  return {
+    publicationFacts: vi.fn(read),
+    publicationFactFor: vi.fn(async (key: string) => (await read()).find((row) => row.translationKey === key) ?? null),
+  };
+}
 
 describe('publication observations, not timestamp or action inference', () => {
   it('distinguishes confirmed absence, unreadable legacy releases and matching versions', () => {
@@ -56,7 +63,7 @@ describe('publication observations, not timestamp or action inference', () => {
     const events: string[] = [];
     let current: ReleaseObservation = release([]);
     const projector = createPublicationProjection({
-      posts: { publicationFacts: async () => { events.push('db'); current = release(); return [fact()]; } },
+      posts: factStore(async () => { events.push('db'); current = release(); return [fact()]; }),
       readRelease: async () => { events.push('disk'); return current; },
       media: memoryMediaStore({ baseUrl: ORIGIN }), imageBase: ORIGIN,
     });
@@ -67,7 +74,7 @@ describe('publication observations, not timestamp or action inference', () => {
 
   it('separates failed DB reads from confirmed missing rows and contains diagnostic failure', async () => {
     let fail = true;
-    const projector = createPublicationProjection({ posts: { publicationFacts: async () => { if (fail) throw new Error('database'); return []; } },
+    const projector = createPublicationProjection({ posts: factStore(async () => { if (fail) throw new Error('database'); return []; }),
       readRelease: async () => release(), media: memoryMediaStore({ baseUrl: ORIGIN }), imageBase: ORIGIN,
       onUnavailable: () => { throw new Error('logger unavailable'); } });
     expect(await projector.one('story')).toEqual({ availability: 'unavailable' });
@@ -80,11 +87,64 @@ describe('publication observations, not timestamp or action inference', () => {
   it('keeps link inspection failure unknown and summaries null without querying Media', async () => {
     const media = memoryMediaStore({ baseUrl: ORIGIN });
     const read = vi.spyOn(media, 'descriptions');
-    const projector = createPublicationProjection({ posts: { publicationFacts: async () => [fact()] },
+    const projector = createPublicationProjection({ posts: factStore(async () => [fact()]),
       readRelease: async () => { throw new Error('EACCES'); }, media, imageBase: ORIGIN });
     expect(await projector.one('story')).toMatchObject({ live: { de: 'unknown', en: 'unknown' } });
     expect(await projector.summary()).toEqual({ availability: 'available', release: 'unknown', posts: null, galleryDescriptions: null });
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['none', async (): Promise<ReleaseObservation> => ({ release: 'none' })],
+    ['unknown', async (): Promise<ReleaseObservation> => ({ release: 'unknown' })],
+    ['unreadable', async (): Promise<ReleaseObservation> => { throw new Error('EACCES'); }],
+    ['known', async (): Promise<ReleaseObservation> => release([
+      { translationKey: 'story', locale: 'de', slug: 'reise', digest: A, gallery: [] },
+      { translationKey: 'story', locale: 'en', slug: 'trip', digest: B, gallery: [] },
+      { translationKey: 'older', locale: 'de', slug: 'alt', digest: B, gallery: [] },
+      { translationKey: 'draft', locale: 'en', slug: 'entwurf', digest: A, gallery: [] },
+      { translationKey: 'single', locale: 'en', slug: 'single', digest: B, gallery: [] },
+      { translationKey: 'invalid', locale: 'de', slug: 'kaputt', digest: A, gallery: [] },
+      { translationKey: 'gone', locale: 'de', slug: 'weg', digest: A, gallery: [] },
+    ])],
+  ] as const)('answers one story exactly as the full observation does under a %s release, without the full fact read', async (_name, readRelease) => {
+    const facts = [
+      fact(),
+      fact({ translationKey: 'older' }),
+      fact({ translationKey: 'draft', status: 'draft', committedLocales: [], rowDigest: { de: null, en: null } }),
+      fact({ translationKey: 'single', requestedLocales: ['de'], committedLocales: ['de'], rowDigest: { de: A, en: null } }),
+      fact({ translationKey: 'invalid', requestedLocales: ['en', 'de'] }),
+      fact({ translationKey: 'uncommitted', committedLocales: [] }),
+    ];
+    const keys = [...facts.map((row) => row.translationKey), 'gone', 'nowhere'];
+    for (const [source, read] of [['present', async () => facts], ['failing', async (): Promise<PublicationFact[]> => { throw new Error('database'); }]] as const) {
+      const posts = factStore(read);
+      let diagnostics = 0;
+      const projector = createPublicationProjection({ posts, readRelease, media: memoryMediaStore({ baseUrl: ORIGIN }),
+        imageBase: ORIGIN, onUnavailable: () => { diagnostics++; } });
+      const points = [];
+      for (const key of keys) points.push(await projector.one(key));
+      const pointDiagnostics = diagnostics;
+      expect(posts.publicationFacts, source).not.toHaveBeenCalled();
+      expect(posts.publicationFactFor.mock.calls, source).toEqual(keys.map((key) => [key]));
+      diagnostics = 0;
+      const aggregate = [];
+      for (const key of keys) aggregate.push(projector.from(await projector.read(), key));
+      expect(points, source).toEqual(aggregate);
+      expect(pointDiagnostics, source).toBe(diagnostics);
+      if (source === 'failing') expect(points).toEqual(keys.map(() => ({ availability: 'unavailable' })));
+    }
+  });
+
+  it('projects one story from its own manifest entries and confirms absence only from an answered read', async () => {
+    const posts = factStore(async () => [fact(), fact({ translationKey: 'other', rowDigest: { de: B, en: A } })]);
+    const projector = createPublicationProjection({ posts, readRelease: async () => release(), media: memoryMediaStore({ baseUrl: ORIGIN }), imageBase: ORIGIN });
+    expect(await projector.one('story')).toMatchObject({ live: { de: 'live', en: 'live' } });
+    expect(await projector.one('other')).toMatchObject({ live: { de: 'not-live', en: 'not-live' } });
+    expect(await projector.one('nowhere')).toEqual({ availability: 'missing' });
+    posts.publicationFactFor.mockRejectedValueOnce(new Error('database'));
+    expect(await projector.one('nowhere')).toEqual({ availability: 'unavailable' });
+    expect(posts.publicationFacts).not.toHaveBeenCalled();
   });
 });
 

@@ -1,20 +1,21 @@
 ---
 import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import type { PageLayout } from '../../lib/site-inventory';
 import RemoteImage from '../RemoteImage.astro';
 import StoryCard from '../StoryCard.astro';
 import JourneyMap from '../JourneyMap.astro';
 import { journeyAlternates, type LiveJourney } from '../../lib/journeys';
 import { journeysIndexPath } from '../../lib/paths';
 import { useTranslations } from '../../i18n/ui';
-interface Props { journey: LiveJourney }
-const { journey } = Astro.props;
+interface Props { journey: LiveJourney; layout: PageLayout }
+const { journey, layout } = Astro.props;
 const { title, intro, heroImage } = journey.entry.data;
 const t = useTranslations(journey.locale);
 const alternates = journeyAlternates(journey, await getCollection('journeys'), await getCollection('trips'));
 const paragraphs = intro.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
 ---
-<Base title={title} description={intro} locale={journey.locale} image={heroImage} alternates={alternates}>
+<Base title={title} description={intro} locale={journey.locale} image={heroImage} alternates={alternates} layout={layout}>
   <div class="mx-auto max-w-6xl px-5 pt-6 pb-14 sm:pt-10">
     <a href={journeysIndexPath(journey.locale)} class="inline-flex min-h-[44px] items-center text-sm text-heading underline underline-offset-4 hover:text-accent active:text-accent">{t('journey.index')}</a>
     <header class="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:items-center lg:gap-12">

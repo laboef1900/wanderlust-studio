@@ -254,10 +254,10 @@ export function registerPostsRoutes(ctx: ServerContext): void {
 
   app.get<{ Params: { tk: string } }>('/posts/:tk', { preHandler: requireAuth }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const observation = await publication.read();
+    const projected = await publication.one(req.params.tk);
     const read = await posts.getForSave(req.params.tk, req.authUser!.id);
     if (!read) return reply.code(404).send({ error: 'post not found' });
-    return reply.send({ ...read.content, publication: publication.from(observation, read.content.translationKey),
+    return reply.send({ ...read.content, publication: projected,
       ownerUserId: req.authUser!.id, lastSaveId: read.lastSaveId });
   });
 

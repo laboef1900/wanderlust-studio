@@ -1,6 +1,7 @@
 ---
 import { getCollection, render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import type { PageLayout } from '../../lib/site-inventory';
 import KeyFacts from '../KeyFacts.astro';
 import RouteDivider from '../RouteDivider.astro';
 import StoryHero from '../StoryHero.astro';
@@ -20,9 +21,10 @@ import { resizeBodyImages, STORY_BODY_SIZES, STORY_OPENING_SIZES } from '../../l
 interface Props {
   trip: Trip;
   journeyPosition?: JourneyPosition;
+  layout: PageLayout;
 }
 
-const { trip, journeyPosition } = Astro.props;
+const { trip, journeyPosition, layout } = Astro.props;
 const locale = localeOf(trip);
 const { headings } = await render(trip);
 // The body is one rendered HTML string (postgres-loader.ts renders and
@@ -67,6 +69,7 @@ const jsonLd = serializeJsonLd(
   title={trip.data.title}
   description={trip.data.excerpt}
   locale={locale}
+  layout={layout}
   alternates={alternates}
   image={trip.data.heroImage}
   ogType="article"

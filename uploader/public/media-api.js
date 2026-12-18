@@ -14,6 +14,10 @@ window.MediaApi = (function () {
   /** The server's multipart `fileSize` cap (src/server.ts). The server stays
    *  authoritative; this only spares a phone a 25 MB transfer it would refuse. */
   var MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+  /** POSTs that only read, sent even while the queue is paused so a 401 still
+   *  arrives. The server keeps the same list (READ_ONLY_POST_ROUTES in
+   *  src/server-context.ts; pinned equal in media-api.test.ts). */
+  var READ_ONLY_POST_ROUTES = Object.freeze(['/media/lookup', '/media/status']);
 
   /**
    * Why a picked file is not sent at all, or null to send it. Only what the
@@ -390,7 +394,8 @@ window.MediaApi = (function () {
     var XHR = (opts && opts.XMLHttpRequest) || window.XMLHttpRequest;
 
     async function request(method, url, body, bounded, scope) {
-      if (method !== 'GET' && url !== '/media/lookup' && opts && opts.canWrite && !opts.canWrite()) {
+      var readOnlyPost = method === 'POST' && READ_ONLY_POST_ROUTES.indexOf(url) !== -1;
+      if (method !== 'GET' && !readOnlyPost && opts && opts.canWrite && !opts.canWrite()) {
         throw Object.assign(new Error('session_ended'), { notSent: true });
       }
       var controller = bounded ? new AbortController() : null;
@@ -498,6 +503,7 @@ window.MediaApi = (function () {
       remove: function (key) { return request('DELETE', '/media/items/' + key); },
       move: function (keys, folder) { return request('POST', '/media/move', { keys: keys, folder: folder }); },
       lookup: function (keys) { return request('POST', '/media/lookup', { keys: keys }, true); },
+      status: function (keys) { return request('POST', '/media/status', { keys: keys }, true); },
       me: function () { return request('GET', '/auth/me', undefined, true); },
       receipt: function (id) { return request('GET', '/upload/receipts/' + encodeURIComponent(id), undefined, true); },
       retry: function (keys) { return request('POST', '/media/retry', { keys: keys }); },
@@ -765,6 +771,7 @@ window.MediaApi = (function () {
     usageLine: usageLine,
     UPLOAD_CONCURRENCY: UPLOAD_CONCURRENCY,
     MAX_UPLOAD_BYTES: MAX_UPLOAD_BYTES,
+    READ_ONLY_POST_ROUTES: READ_ONLY_POST_ROUTES,
     uploadRefusal: uploadRefusal,
     uploadRejection: uploadRejection,
     formatBytes: formatBytes,

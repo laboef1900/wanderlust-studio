@@ -119,6 +119,9 @@ Story URLs, shared stops and the free-text `route` label are unchanged.
   missing, corrupt, unreadable or oversized; they never promise to recover unavailable
   bytes. Retained degraded manifests pin unreadable/oversized local sources against
   automatic reclamation, but explicit replacement/post deletion override those pins.
+  Listing, pruning, the orphan sweep and the pin reader share one in-memory index of
+  retained dump manifests keyed by file identity, so an unchanged dump is decoded once
+  rather than on every Settings read (#728, [design](docs/superpowers/specs/2026-12-17-issue-734-reduce-repeated-work.md)).
   Offline restore validates the set and both public snapshot projections, stages new
   identities, then commits database state transactionally. Legacy dumps restore without routes.
 - The admin's self-hosted MapLibre 6.4.1 / PMTiles 4.4.1 preview is context only. Distance,
@@ -457,7 +460,15 @@ The resolved value is re-exported as `SITE_LANGUAGE_JSON` and drives `i18n.defau
 trips and pages loaders re-assert the mode inside their own snapshot (`assertLoaderLanguage`)
 and additionally drop rows whose locale is not enabled. Route generation is one dynamic route,
 `site/src/pages/[...path].astro`, fed by `publicRoutes` (`site/src/lib/public-routes.ts`) for the
-enabled locales only; the hand-placed `src/pages/en/*` twins are gone. Standalone `npm run dev`,
+enabled locales only; the hand-placed `src/pages/en/*` twins are gone. Its `getStaticPaths`
+builds one validated route inventory and one prepared navigation lookup per content snapshot
+(`site/src/lib/site-inventory.ts`) and passes the navigation to `Base.astro` through the
+`layout` prop. `Base.astro` only marks the current link, and `404.astro` builds its own
+inventory once, so route validation and navigation warnings run about twice per build
+instead of once per page (#714). Nothing is memoized at module level. The uploader runs
+each build in a fresh child process, but under `astro dev` and in any rebuild inside one
+process Astro keeps the module and clears only its route cache, so a module-level value
+would outlive its snapshot there. Standalone `npm run dev`,
 `astro check` and CI read the same Postgres truth without a snapshot. `site/test/built/routes.test.ts`
 compares the real four-mode build inventory against independently specified expected routes
 and checks single-language output for disabled-row markers. `npm run test:built-contracts`
