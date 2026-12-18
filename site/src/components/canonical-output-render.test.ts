@@ -6,7 +6,8 @@ import { identity, buildSiteOrigin } from '../lib/build-identity';
 import { parseIdentitySnapshot } from '../lib/site-identity';
 import { pathOf, type Trip } from '../lib/trips';
 import { homePath } from '../lib/paths';
-import type { SiteLanguage } from '../lib/site-language';
+import { siteLanguage, type SiteLanguage } from '../lib/site-language';
+import { buildSiteInventory } from '../lib/site-inventory';
 import { GET as robots } from '../pages/robots.txt';
 import { GET as feed } from '../pages/[...locale]/rss.xml';
 
@@ -52,11 +53,13 @@ for (const language of modes) {
       const origin = canonicalOrigin ?? 'https://unconfigured.invalid';
       expect(buildSiteOrigin()).toBe(origin);
       const container = await AstroContainer.create({ astroConfig: { site: origin } });
+      // The layout data the dispatcher prepares from the same mocked snapshot.
+      const { layout } = buildSiteInventory({ trips: content.trips, pages: [], journeys: [], navigation: undefined }, siteLanguage());
       for (const trip of content.trips) {
         const locale = trip.id.startsWith('de/') ? 'de' : 'en';
         const path = pathOf(trip);
         const document = documentOf(await container.renderToString(StoryPage, {
-          props: { trip }, request: new Request(`https://request-host.example${path}`),
+          props: { trip, layout }, request: new Request(`https://request-host.example${path}`),
         }));
         expect(document.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(origin + path);
         expect(document.querySelector('meta[property="og:url"]')?.getAttribute('content')).toBe(origin + path);

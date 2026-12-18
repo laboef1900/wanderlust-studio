@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as MediaConditional from '../public/media-conditional.js';
+import { READ_ONLY_POST_ROUTES, isReadOnlyPost } from '../src/server-context.js';
 
 // media-api.js is a plain browser IIFE (window.MediaApi) holding the library
 // client's pure parts — selection math, formatting, query building and the
@@ -18,6 +19,7 @@ interface QueueSnapshot {
 }
 interface Api {
   UPLOAD_CONCURRENCY: number;
+  READ_ONLY_POST_ROUTES: readonly string[];
   formatBytes(n: unknown): string;
   sentence(text: unknown): string;
   folderNameRefusal(name: unknown, parent?: string): string;
@@ -681,6 +683,45 @@ describe('MediaApi fetch client', () => {
     // The status rides along so a caller can tell "no such row" from a failure
     // without parsing the server's message (gallery-library.js relies on 404).
     await expect(client.deleteFolder!('x' as never)).rejects.toMatchObject({ message: 'folder is not empty', status: 409 });
+  });
+
+  // The write-admission exemption is one method on exact route patterns: no
+  // other method, no prefix or suffix match, no inherited object member.
+  it('exempts only POST on the exact read-only routes from write admission', () => {
+    for (const url of ['/media/lookup', '/media/status']) {
+      expect(isReadOnlyPost('POST', url)).toBe(true);
+      for (const method of ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE', 'post']) expect(isReadOnlyPost(method, url)).toBe(false);
+    }
+    for (const url of ['/media/status/', '/media/status?x=1', '/media/statusx', '/MEDIA/STATUS', '/media', '/media/move', 'constructor', '__proto__', 'toString', '', undefined]) {
+      expect(isReadOnlyPost('POST', url)).toBe(false);
+    }
+  });
+
+  // #723: the status poll and the lookup are reads sent as POST. Like a GET,
+  // they are still sent while the queue is paused, so their 401 still arrives;
+  // a real write is refused locally. The server admits the same two routes
+  // while storage is read-only (server.ts), so the lists must not drift.
+  it('sends the read-only POSTs the server admits while writes are paused, and refuses a write unsent', async () => {
+    const api = load();
+    expect([...api.READ_ONLY_POST_ROUTES].sort()).toEqual(Object.keys(READ_ONLY_POST_ROUTES).sort());
+    const sent: { url: string; method?: string; body?: string }[] = [];
+    let unauthed = 0;
+    const client = api.makeClient({
+      canWrite: () => false,
+      onUnauthed: () => { unauthed++; },
+      fetch: async (url: string, init: { method?: string; body?: string }) => {
+        sent.push({ url, method: init.method, body: init.body });
+        return { status: 401, ok: false, json: async () => ({}) };
+      },
+    });
+    await expect(client.status!(['a', 'b'] as never)).rejects.toMatchObject({ status: 401 });
+    await expect(client.lookup!(['a'] as never)).rejects.toMatchObject({ status: 401 });
+    await expect(client.move!(['a'] as never, 'Elsewhere' as never)).rejects.toMatchObject({ notSent: true });
+    expect(sent).toEqual([
+      { url: '/media/status', method: 'POST', body: JSON.stringify({ keys: ['a', 'b'] }) },
+      { url: '/media/lookup', method: 'POST', body: JSON.stringify({ keys: ['a'] }) },
+    ]);
+    expect(unauthed).toBe(2);
   });
 
 });

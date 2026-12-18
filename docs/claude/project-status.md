@@ -4,6 +4,20 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Less repeated work (#734; #711, #712, #713, #723, #714, #715, #728):** a bulk Posts
+  response redraws the table once. The Journeys list reads all journeys in three statements
+  and their published locales in one batch. A single story's publication status reads only
+  that story's rows. Media polls encoding state through one status-only request per round
+  (`POST /media/status`). A site build computes its route and navigation inventory once per
+  content snapshot. Overview pins are numbered in one ordering pass. Backup listing and
+  cleanup reuse validated manifests of unchanged dumps. Results, ordering, language modes,
+  access rules and fail-closed cleanup are unchanged. No public route or slug changes; the
+  one new route is authenticated and read-only.
+  [Design, review record and rollback](../superpowers/specs/2026-12-17-issue-734-reduce-repeated-work.md).
+  **Rollback:** revert the affected child's merge; no schema, dump-format or persisted-state
+  change. Owner approval is required before merge: #712, #713, #714, #723 and #728 are high
+  risk.
+
 - **Media deletion (#730, #700, #702, #703):** saved content, About portraits and the active
   release protect hosted photos across rebuild failures and image-host changes. Legacy releases
   need a successful rebuild to establish live usage. [Design and recovery](../superpowers/specs/2026-12-16-issue-730-media-protection.md).

@@ -8,7 +8,7 @@ import {
   type MediaError, type MediaItem, type MediaQuery, type MediaStatus,
 } from './media-store.js';
 import { galleryPending, type DescriptionPending } from './publication.js';
-import { assertSafeKey } from './storage.js';
+import { assertSafeKey, MAX_KEY_LEN } from './storage.js';
 import { UPLOAD_UUID_RE } from './upload-receipts.js';
 import { assertWorkWritable } from './work-cancellation.js';
 import { canonicalizeConditional } from '../public/media-conditional.js';
@@ -180,6 +180,24 @@ export function registerMediaRoutes(ctx: ServerContext): void {
       keys.push(key);
     }
     return reply.send({ items: await cfg.media.lookup(keys) });
+  });
+
+  // The Media page's encoding poll: encoding facts only, from one store read.
+  // No usage, impact, publication, gallery-pending or variant listing, and no
+  // write (it is admitted while storage is read-only: READ_ONLY_POST_ROUTES).
+  // Keys are matched exactly and never reach the filesystem, so a stored row
+  // whose key fails assertSafeKey still reports its real status. U+0000 is
+  // refused: PostgreSQL text cannot hold it and would fail the whole batch.
+  app.post('/media/status', { preHandler: requireAuth, bodyLimit: 32 * 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const body = req.body;
+    if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Array.isArray(body.keys)
+      || body.keys.length < 1 || body.keys.length > 100
+      || !body.keys.every((key): key is string => typeof key === 'string' && key.length <= MAX_KEY_LEN && !key.includes('\0'))
+      || new Set(body.keys).size !== body.keys.length) {
+      return reply.code(400).send({ error: 'expected 1–100 distinct media keys' });
+    }
+    return reply.send({ items: await cfg.media.encodingStatus(body.keys) });
   });
 
   app.get('/media', { preHandler: requireAuth }, async (req, reply) => {

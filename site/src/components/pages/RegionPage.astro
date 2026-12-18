@@ -1,6 +1,7 @@
 ---
 import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
+import type { PageLayout } from '../../lib/site-inventory';
 import RegionFilter from '../RegionFilter.astro';
 import StoryGrid from '../StoryGrid.astro';
 import { useTranslations, type Locale, type UIKey } from '../../i18n/ui';
@@ -14,9 +15,10 @@ interface Props {
   locale: Locale;
   /** undefined = regions index page (all stories) */
   region?: Region;
+  layout: PageLayout;
 }
 
-const { locale, region } = Astro.props;
+const { locale, region, layout } = Astro.props;
 const t = useTranslations(locale);
 const collection = await getCollection('trips');
 const all = byLocale(collection, locale);
@@ -33,7 +35,7 @@ const alternates = !region
     : undefined;
 ---
 
-<Base title={title} description={`${title} – ${identityTagline(locale)}`} locale={locale} alternates={alternates}>
+<Base title={title} description={`${title} – ${identityTagline(locale)}`} locale={locale} alternates={alternates} layout={layout}>
   <section class="border-b border-heading/10 bg-canvas py-10">
     <div class="mx-auto max-w-6xl px-5">
       <div class="flex flex-wrap items-end justify-between gap-4">

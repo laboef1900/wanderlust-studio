@@ -12,10 +12,8 @@ import { SHIKI_CSS } from '../lib/shiki-classes';
 import { identity, identitySiteName, buildSiteOrigin } from '../lib/build-identity';
 import { rssPath } from '../lib/paths';
 import { siteLanguage } from '../lib/site-language';
-import { getCollection, getEntry } from 'astro:content';
-import { publicRoutes } from '../lib/public-routes';
-import { resolveNavigation } from '../lib/resolve-navigation';
-import { DEFAULT_NAVIGATION } from '../lib/navigation';
+import { markCurrentNavigation } from '../lib/resolve-navigation';
+import type { PageLayout } from '../lib/site-inventory';
 
 interface Props {
   title: string;
@@ -26,9 +24,11 @@ interface Props {
   /** Social-sharing image (og:image); `src` must be an absolute URL (trips Zod schema guarantees it). */
   image?: SeoImage;
   ogType?: 'website' | 'article';
+  /** Navigation prepared once per content snapshot (`buildSiteInventory`), never read here per page. */
+  layout: PageLayout;
 }
 
-const { title, description, locale, alternates: requestedAlternates, image, ogType = 'website' } = Astro.props;
+const { title, description, locale, alternates: requestedAlternates, image, ogType = 'website', layout } = Astro.props;
 const language = siteLanguage();
 const alternates = language.locales.length === 2 ? requestedAlternates : undefined;
 const t = useTranslations(locale);
@@ -36,11 +36,7 @@ const site = Astro.site ?? buildSiteOrigin();
 const canonical = new URL(Astro.url.pathname, site);
 const ogLocale: Record<Locale, string> = { de: 'de_DE', en: 'en_US' };
 const otherLocale: Locale = locale === 'de' ? 'en' : 'de';
-const [trips, pages, journeys, navEntry] = await Promise.all([
-  getCollection('trips'), getCollection('pages'), getCollection('journeys'), getEntry('navigation', 'site'),
-]);
-const routes = publicRoutes(trips, language, { pages, journeys });
-const navigation = resolveNavigation(navEntry?.data ?? DEFAULT_NAVIGATION, routes, language, locale, Astro.url.pathname);
+const navigation = markCurrentNavigation(layout.navigation[locale], Astro.url.pathname);
 
 // @ai-warning Preconnect to the IMAGE host, never to `site.origin`: the document's
 // own origin is already connected before <head> is parsed, so that hint is a

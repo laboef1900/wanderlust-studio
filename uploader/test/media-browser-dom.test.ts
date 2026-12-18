@@ -210,6 +210,12 @@ function item(key: string, altDe = ''): Item {
 }
 /** An item URL without the panel observation's `?versions=1`, for stubs that answer both kinds of read alike. */
 const itemPath = (url: string): string => url.replace(/\?versions=1$/, '');
+/** What POST /media/status answers for a stored row: its encoding facts only. */
+const encodingOf = (row: Item) => ({
+  key: row.key, status: row.status, error: row.error ?? null,
+  thumbSrc: row.status === 'ready' ? row.thumbSrc : null, fullSrc: row.status === 'ready' ? row.fullSrc : null,
+  variantBytes: row.variantBytes,
+});
 
 interface Details { title: string; altEn: string; altDe: string; captionEn: string; captionDe: string; tags: string[] }
 const DETAILS: Details = {
@@ -253,6 +259,8 @@ interface Page {
   versions: Map<string, Versions>;
   /** Every item GET the page sent, with its query string. */
   itemReads: string[];
+  /** The keys of every POST /media/status the page sent, one entry per request. */
+  statusReads: string[][];
   described: string[];
   selectMenus: { enhanced: string[]; syncs: string[]; closes: string[] };
   confirms: string[];
@@ -308,6 +316,7 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   const rows = new Map<string, Item>();
   const versions = new Map<string, Versions>();
   const itemReads: string[] = [];
+  const statusReads: string[][] = [];
   const described: string[] = [];
   const prompts: Prompt[] = [];
   const promptAnswer = { value: opts.prompt === undefined ? null : opts.prompt };
@@ -317,6 +326,8 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   const ok = (body: unknown) => Promise.resolve({ status: 200, ok: true, json: async () => body });
   const fetch = (url: string, init?: { method?: string; body?: string }): Promise<unknown> => {
     if (url.startsWith('/media/items/') && (init?.method ?? 'GET') === 'GET') itemReads.push(url);
+    const statusKeys = url === '/media/status' && init?.method === 'POST' ? (JSON.parse(init.body ?? '{}') as { keys: string[] }).keys : null;
+    if (statusKeys) statusReads.push(statusKeys);
     const override = opts.request?.(url, init);
     if (override) return override;
     if (url === '/auth/me') return ok({ authenticated: true, userId: ownerId, username: 'simon', isAdmin: opts.isAdmin ?? true });
@@ -344,6 +355,10 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
         de: { alt: base.alt.de !== saved.alt.de, caption: base.caption.de !== saved.caption.de },
         en: { alt: base.alt.en !== saved.alt.en, caption: base.caption.en !== saved.caption.en },
       } });
+    }
+    if (statusKeys) {
+      // Like the route: each key's encoding facts from `rows`, or the absence marker.
+      return ok({ items: statusKeys.map((key) => { const row = rows.get(key); return row ? encodingOf(row) : { key, missing: true }; }) });
     }
     if (url.startsWith('/media/items/')) {
       // Like the route: only `?versions=1` adds the variant listing.
@@ -479,7 +494,7 @@ function loadPage(opts: { describe?: Describe; isAdmin?: boolean; locale?: 'de' 
   vm.runInContext(impactSrc, ctx);
   vm.runInContext(browserSrc, ctx);
   const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await setImmediate(); };
-  return { el, activeElement: () => focusState.activeElement, win: ctx, timers, listRequests, uploadRequests, patches, deletions, rows, versions, itemReads, described, selectMenus, confirms, confirmAnswer, prompts, promptAnswer, flush,
+  return { el, activeElement: () => focusState.activeElement, win: ctx, timers, listRequests, uploadRequests, patches, deletions, rows, versions, itemReads, statusReads, described, selectMenus, confirms, confirmAnswer, prompts, promptAnswer, flush,
     urlState: () => { const last = urlWrites.at(-1) ?? ''; return last.includes('?') ? last.slice(last.indexOf('?')) : ''; },
     focus: () => windowEvents.dispatch('focus'),
     beforeUnload: () => {
@@ -5144,7 +5159,7 @@ describe('media-browser encoding poll', () => {
 
   it.each(['poll', 'list'])('does not roll back a newer status or usage when the older %s finishes', async older => {
     const poll = Promise.withResolvers<unknown>();
-    const page = loadPage({ request: url => url === '/media/items/a' ? poll.promise : undefined });
+    const page = loadPage({ request: url => url === '/media/status' ? poll.promise : undefined });
     await showLibrary(page, [processing('a')]);
     tiles(page)[0]!.click();
     await page.flush();
@@ -5155,10 +5170,10 @@ describe('media-browser encoding poll', () => {
     await runPoll(page);
     if (older === 'poll') {
       await relist(page, [{ ...processing('a'), usedIn: ready.usedIn }]);
-      poll.resolve(await reply(item('a')));
+      poll.resolve(await reply({ items: [encodingOf(item('a'))] }));
     } else {
       page.rows.set('a', ready);
-      poll.resolve(await reply(ready));
+      poll.resolve(await reply({ items: [encodingOf(ready)] }));
       await page.flush();
       page.listRequests.shift()!.resolve({ items: [processing('a')], total: 1 });
     }
@@ -5294,7 +5309,7 @@ describe('media-browser encoding poll', () => {
 
   it('pauses while the tab is hidden, resumes when it returns, and a failed read says nothing', async () => {
     let fail = true;
-    const page = loadPage({ request: (url) => url === '/media/items/a' && fail ? reply({ error: 'unavailable' }, 503) : undefined });
+    const page = loadPage({ request: (url) => url === '/media/status' && fail ? reply({ error: 'unavailable' }, 503) : undefined });
     await listed(page, [processing('a')]);
     const before = page.el('out').textContent;
     page.visibility(true);
@@ -5461,6 +5476,166 @@ describe('media-browser encoding poll', () => {
     expect(page.el('dRetry')).toBeDefined();
     expect(page.el('dDelete').disabled).toBe(false);
     expect(page.el('out').textContent).toBe('1 photo failed.');
+  });
+
+  // #723: one status-only request per round instead of one full item read per tile.
+  describe('status-only rounds (#723)', () => {
+    const usedLine = (page: Page, index: number): string | undefined => tiles(page)[index]!.querySelector('.media-cell__used')?.textContent;
+
+    it('asks for every processing tile in one request per round and updates tiles in place, without item reads', async () => {
+      const page = loadPage();
+      const live = [{ kind: 'release' }];
+      await showLibrary(page, [processing('a'), { ...processing('b'), usedIn: live }, item('c'), processing('d'), processing('e')]);
+      const cells = tiles(page);
+      const before = page.el('out').textContent;
+      const usage = usedLine(page, 1);
+      expect(usage).toBeTruthy();
+
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b', 'd', 'e']]);
+      expect(badges(page)).toEqual(['processing', 'processing', '', 'processing', 'processing']);
+      expect(page.el('out').textContent).toBe(before);
+
+      // One tile turns ready (its status answer carries no usage), one is gone, the rest keep encoding.
+      page.rows.set('b', { ...item('b'), usedIn: [] });
+      page.rows.delete('d');
+      await runPoll(page);
+      expect(page.statusReads).toHaveLength(2);
+      expect(tiles(page).every((cell, index) => cell === cells[index])).toBe(true);
+      expect(badges(page)).toEqual(['processing', '', '', 'processing', 'processing']);
+      expect(tiles(page)[1]!.querySelectorAll('img')).toHaveLength(1);
+      expect(usedLine(page, 1)).toBe(usage);
+      // The absent photo changes nothing and is neither ready nor failed, like the item read's 404.
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+      expect(pollPending(page)).toBe(1);
+
+      page.rows.set('a', item('a'));
+      page.rows.set('e', { ...processing('e'), status: 'failed', error: 'encode_failed' });
+      await runPoll(page);
+      expect(page.statusReads.at(-1)).toEqual(['a', 'd', 'e']);
+      expect(badges(page)).toEqual(['', '', '', 'processing', 'failed: encode_failed']);
+      expect(page.el('out').textContent).toBe('1 photo ready, 1 failed.');
+      expect(page.itemReads).toEqual([]);
+      expect(page.listRequests).toHaveLength(0);
+      expect(pollPending(page)).toBe(1); // d is still listed as processing
+    });
+
+    it('splits a round into requests of at most 100 keys and stops sending while the tab is hidden', async () => {
+      const first = Promise.withResolvers<unknown>();
+      let rounds = 0;
+      const page = loadPage({ request: (url) => url === '/media/status' && rounds++ === 2 ? first.promise : undefined });
+      const keys = Array.from({ length: 105 }, (_, i) => 'p' + i);
+      await showLibrary(page, keys.map(processing));
+      await runPoll(page);
+      expect(page.statusReads.map((batch) => batch.length)).toEqual([100, 5]);
+      expect(page.statusReads.flat()).toEqual(keys);
+      // A tab hidden during a round sends no further request in it, and schedules nothing.
+      await runPoll(page);
+      page.visibility(true);
+      first.resolve(await reply({ items: keys.slice(0, 100).map((key) => encodingOf(processing(key))) }));
+      await page.flush();
+      expect(page.statusReads.map((batch) => batch.length)).toEqual([100, 5, 100]);
+      expect(pollPending(page)).toBe(0);
+      page.visibility(false);
+      expect(pollPending(page)).toBe(1);
+      expect(page.itemReads).toEqual([]);
+    });
+
+    it('never lets an older status answer undo a newer listing', async () => {
+      const round = Promise.withResolvers<unknown>();
+      let held = true;
+      const page = loadPage({ request: (url) => url === '/media/status' && held ? round.promise : undefined });
+      await showLibrary(page, [processing('a'), processing('b')]);
+      await runPoll(page);
+      await relist(page, [item('a'), processing('b')]);
+      const listed = page.el('out').textContent;
+      expect(badges(page)).toEqual(['', 'processing']);
+      const failed = (row: Item) => ({ ...encodingOf(row), status: 'failed', error: 'decode_failed' });
+      round.resolve(await reply({ items: [failed(processing('a')), failed(processing('b'))] }));
+      await page.flush();
+      // Both answers predate the listing: neither tile changes and nothing is announced.
+      expect(badges(page)).toEqual(['', 'processing']);
+      expect(page.el('out').textContent).toBe(listed);
+      held = false;
+      page.rows.set('b', item('b'));
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b'], ['b']]);
+      expect(badges(page)).toEqual(['', '']);
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+    });
+
+    it('keeps the open panel’s usage and impact, and reads its versions once when it leaves processing', async () => {
+      const page = loadPage();
+      const live = [{ kind: 'release' }];
+      await showLibrary(page, [{ ...processing('a'), usedIn: live }, processing('b')]);
+      tiles(page)[0]!.click();
+      await page.flush();
+      const title = page.el('dTitle');
+      title.focus();
+      title.value = 'Typed while encoding';
+      title.dispatchBubbling('input');
+      const usage = page.el('dUsage').textContent;
+      const impact = page.el('dImpact').textContent;
+      expect(usage).toContain('Live site');
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+
+      page.rows.set('a', { ...processing('a'), usedIn: [] });
+      page.rows.set('b', item('b'));
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b']]);
+      expect(badges(page)).toEqual(['processing', '']);
+      expect(page.el('dUsage').textContent).toBe(usage);
+      expect(page.el('dImpact').textContent).toBe(impact);
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+
+      page.rows.set('a', { ...item('a'), usedIn: live });
+      page.versions.set('a', { availability: 'available', items: [version('a', 'webp', 640, 480, 1536)] });
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b'], ['a']]);
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
+      expect(page.el('dVersions').querySelector('a')!.href).toContain('640.webp');
+      expect(page.el('dDelete').disabled).toBe(true);
+      expect(page.el('dDelete').getAttribute('aria-describedby')).toBe('dUsage');
+      expect(page.activeElement()).toBe(title);
+      expect(title.value).toBe('Typed while encoding');
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+      expect(pollPending(page)).toBe(0);
+    });
+
+    it('reports an open photo that is gone through the panel’s own read, as the item 404 did', async () => {
+      let gone = false;
+      const page = loadPage({ request: (url) => gone && itemPath(url) === '/media/items/a' ? reply({ error: 'image not found' }, 404) : undefined });
+      await showLibrary(page, [processing('a'), processing('b')]);
+      tiles(page)[0]!.click();
+      await page.flush();
+      gone = true;
+      page.rows.delete('a');
+      page.rows.set('b', item('b'));
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a', 'b']]);
+      expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
+      expect(page.el('dImpact').textContent).toContain('Impact unavailable or stale');
+      // Never a status: the tile and the panel still say processing, and only b is announced.
+      expect(badges(page)).toEqual(['processing', '']);
+      expect(page.el('detail').dataset.status).toBe('processing');
+      expect(page.el('out').textContent).toBe('1 photo ready.');
+      expect(pollPending(page)).toBe(1);
+    });
+
+    it('stops on a 401, and a later round is still sent while the queue is paused', async () => {
+      const page = loadPage({ request: (url) => url === '/media/status' ? reply({ error: 'unauthorized' }, 401) : undefined });
+      await showLibrary(page, [processing('a')]);
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a']]);
+      expect(page.el('out').textContent).toContain(ui.en['editor.chrome.uploadNeedsAuth']);
+      expect(pollPending(page)).toBe(0);
+      // A relist schedules the next round; like a GET, the status read is not held back by the paused queue.
+      await relist(page, [processing('a')]);
+      await runPoll(page);
+      expect(page.statusReads).toEqual([['a'], ['a']]);
+      expect(pollPending(page)).toBe(0);
+      expect(page.itemReads).toEqual([]);
+    });
   });
 });
 
@@ -6227,57 +6402,57 @@ describe('media-browser Versions section (#570)', () => {
     page.versions.set('a', stored);
     await runPoll(page);
     expect(links(page)).toHaveLength(4);
-    // One poll read without the listing, then exactly one more observation read with it.
-    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a', '/media/items/a?versions=1']);
+    // The poll reads status only; exactly one more observation read asks for the listing.
+    expect(page.statusReads).toEqual([['a']]);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
   });
 
-  it('still lists them when that read lands while another photo is being polled', async () => {
-    const other = Promise.withResolvers<unknown>();
-    const page = loadPage({ request: (url) => url === '/media/items/b' ? other.promise : undefined });
-    page.versions.set('a', { availability: 'processing' });
+  it('still lists them when an older processing read of the panel lands after the poll saw the photo ready', async () => {
+    const older = Promise.withResolvers<unknown>();
+    let versionReads = 0;
+    const page = loadPage({ request: (url) => url === '/media/items/a?versions=1' && versionReads++ === 0 ? older.promise : undefined });
     await showLibrary(page, [processing('a'), processing('b')]);
     tiles(page)[0]!.click();
     await page.flush();
     page.rows.set('a', item('a'));
     page.versions.set('a', stored);
     await runPoll(page);
-    // The listing was asked for the moment a flipped, without waiting for b's read …
-    expect(page.itemReads.toSorted()).toEqual(['/media/items/a', '/media/items/a?versions=1', '/media/items/a?versions=1', '/media/items/b']);
-    // … but that read settled during b's read and was dropped. The photo
-    // is already ready; don't keep telling the author it's still encoding.
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsLoading']);
-    other.resolve({ status: 200, ok: true, json: async () => processing('b') });
+    expect(page.statusReads).toEqual([['a', 'b']]);
+    expect(badges(page)).toEqual(['', 'processing']);
+    // The fresh listing waits for the panel's older read instead of fencing it …
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+    older.resolve({ status: 200, ok: true, json: async () => ({ ...processing('a'), versions: { availability: 'processing' } }) });
     await page.flush();
+    // … which cannot bring back "still encoding" or the old status, and is followed by exactly one listing read.
+    expect(badges(page)).toEqual(['', 'processing']);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/a?versions=1']);
     expect(links(page)).toHaveLength(4);
   });
 
-  it('lists a ready photo opened while the poll is reading other photos', async () => {
-    const b = Promise.withResolvers<unknown>();
-    const c = Promise.withResolvers<unknown>();
-    const page = loadPage({ request: (url) => url === '/media/items/b' ? b.promise : url === '/media/items/c' ? c.promise : undefined });
+  it('lists a ready photo opened while a status round is in flight', async () => {
+    const round = Promise.withResolvers<unknown>();
+    const page = loadPage({ request: (url) => url === '/media/status' ? round.promise : undefined });
     page.versions.set('a', stored);
     await showLibrary(page, [item('a'), processing('b'), processing('c')]);
-    await runPoll(page); // b's read stays in flight: the round is open
+    await runPoll(page); // the status read stays in flight: the round is open
     tiles(page)[0]!.click();
     await page.flush();
-    // The panel's read goes out between b and c, and settles while c is being read.
-    b.resolve({ status: 200, ok: true, json: async () => processing('b') });
+    // A status read is no detail action: the panel's own read is applied at once.
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+    expect(links(page)).toHaveLength(4);
+    round.resolve({ status: 200, ok: true, json: async () => ({ items: [encodingOf(processing('b')), encodingOf(processing('c'))] }) });
     await page.flush();
-    expect(page.itemReads).toEqual(['/media/items/b', '/media/items/a?versions=1', '/media/items/c']);
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsLoading']);
-    c.resolve({ status: 200, ok: true, json: async () => processing('c') });
-    await page.flush();
-    // The round's end asks again, without waiting for the 30 s cycle.
+    expect(page.statusReads).toEqual([['b', 'c']]);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
     expect(links(page)).toHaveLength(4);
   });
 
-  it('lists a ready photo whose first read lands inside a poll round that started after it', async () => {
+  it('lists a ready photo whose first read lands inside a status round that started after it', async () => {
     const first = Promise.withResolvers<unknown>();
-    const other = Promise.withResolvers<unknown>();
-    let versionReads = 0;
+    const round = Promise.withResolvers<unknown>();
     const page = loadPage({ request: (url) => {
-      if (url === '/media/items/b') return other.promise;
-      if (url === '/media/items/a?versions=1' && versionReads++ === 0) return first.promise;
+      if (url === '/media/status') return round.promise;
+      if (url === '/media/items/a?versions=1') return first.promise;
       return undefined;
     } });
     page.versions.set('a', stored);
@@ -6285,13 +6460,15 @@ describe('media-browser Versions section (#570)', () => {
     tiles(page)[0]!.click();
     await page.flush();
     await runPoll(page);
-    expect(page.itemReads).toEqual(['/media/items/a?versions=1', '/media/items/b']);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
+    expect(page.statusReads).toEqual([['b']]);
     first.resolve({ status: 200, ok: true, json: async () => ({ ...item('a'), versions: stored }) });
     await page.flush();
-    expect(page.el('dVersions').textContent).toBe(ui.en['editor.chrome.mediaVersionsLoading']);
-    other.resolve({ status: 200, ok: true, json: async () => processing('b') });
+    expect(links(page)).toHaveLength(4);
+    round.resolve({ status: 200, ok: true, json: async () => ({ items: [encodingOf(processing('b'))] }) });
     await page.flush();
     expect(links(page)).toHaveLength(4);
+    expect(page.itemReads).toEqual(['/media/items/a?versions=1']);
   });
 });
 

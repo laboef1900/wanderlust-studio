@@ -86,6 +86,14 @@ export interface MediaDescriptions {
   caption: { de: string; en: string };
 }
 
+/** One photo's encoding facts, as the Media page's status poll needs them. */
+export interface EncodingStatus {
+  key: string; status: MediaStatus; error: MediaError | null;
+  thumbSrc: string | null; fullSrc: string | null; variantBytes: number;
+}
+/** No row under this key. Not the stored status `missing` (media-sync's "files are gone"). */
+export interface EncodingAbsent { key: string; missing: true }
+
 export interface MediaQuery {
   folder?: string; recursive?: boolean;
   q?: string; tag?: string; status?: MediaStatus;
@@ -108,6 +116,12 @@ export interface MediaStore {
   remove(key: string, client?: Pick<DbClient, 'query'>): Promise<void>;
   /** One snapshot, independent of filters; every requested key appears explicitly. */
   lookup(keys: string[]): Promise<Array<{ key: string; folder: string } | { key: string; missing: true }>>;
+  /**
+   * Encoding facts of exactly these keys in one read, in request order; a key
+   * with no row is `{ key, missing: true }`. Reads no text, EXIF, GPS or
+   * uploader column, so the answer is the same for every signed-in user.
+   */
+  encodingStatus(keys: string[]): Promise<Array<EncodingStatus | EncodingAbsent>>;
   /** Publish gate: unknown keys are NOT returned. Reuse the caller's transaction when supplied. */
   notReadyKeys(keys: string[], client?: Pick<DbClient, 'query'>): Promise<Set<string>>;
   /**
@@ -383,6 +397,17 @@ export function memoryMediaStore(opts: MediaStoreOptions): MediaStore {
       return keys.map((key) => {
         const item = rows.get(key);
         return item ? { key, folder: item.folder } : { key, missing: true as const };
+      });
+    },
+    async encodingStatus(keys) {
+      return keys.map((key) => {
+        const r = rows.get(key);
+        return r ? {
+          key, status: r.status, error: r.error,
+          thumbSrc: thumbSrcFor(baseUrl, key, r.width, r.status, r.format),
+          fullSrc: fullSrcFor(baseUrl, key, r.width, r.status, r.format),
+          variantBytes: r.variantBytes,
+        } : { key, missing: true as const };
       });
     },
     async upsert(item) {
@@ -718,6 +743,24 @@ export function pgMediaStore(pool: DbPool, opts: MediaStoreOptions): MediaStore 
       const folders = new Map(rows.map((row) => [row.key, row.folder]));
       return keys.map((key) => folders.has(key)
         ? { key, folder: folders.get(key)! } : { key, missing: true as const });
+    },
+    async encodingStatus(keys) {
+      const { rows } = await pool.query<Pick<MediaRow, 'key' | 'status' | 'error' | 'width' | 'variant_bytes' | 'format'>>(
+        `SELECT key, status, error, width, variant_bytes, format FROM media WHERE key = ANY($1::text[])`, [keys],
+      );
+      const byKey = new Map(rows.map((row) => [row.key, row]));
+      return keys.map((key): EncodingStatus | EncodingAbsent => {
+        const r = byKey.get(key);
+        if (!r) return { key, missing: true };
+        const format = imageFormat(r.format);
+        return {
+          key, status: r.status, error: r.error,
+          thumbSrc: thumbSrcFor(baseUrl, key, r.width, r.status, format),
+          fullSrc: fullSrcFor(baseUrl, key, r.width, r.status, format),
+          // bigint comes back as a string from node-postgres.
+          variantBytes: Number(r.variant_bytes),
+        };
+      });
     },
     async upsert(item) {
       const folder = item.folder ?? '';

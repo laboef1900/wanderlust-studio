@@ -180,10 +180,9 @@
   });
   // Reuse item responses for observation only, never for form values or write
   // acknowledgement. savePatch alone owns validation and the one recovery GET.
-  var pollItem = observeRequest(client.get, true);
   client.get = observeRequest(client.get);
   client.patch = observeRequest(client.patch);
-  function observeRequest(request, polling) {
+  function observeRequest(request) {
     return async function (key) {
       var version = detailRefresh.beginAction(key === state.detailKey);
       var order = ++usageSequence;
@@ -201,12 +200,11 @@
           detailRefresh.accept({ item: item }, version);
           refreshVersions = !!transition && transition !== 'processing';
         }
-        return transition;
       }
       try {
         var item = await request.apply(client, arguments);
-        var transition = observe(item);
-        return polling ? transition : item;
+        observe(item);
+        return item;
       } catch (error) {
         observe(error.current);
         throw error;
@@ -1078,9 +1076,11 @@
   // Keep two clocks: DELETE 409s, failed reads and partial item responses do
   // not contain an encoding observation. A still-pending read may therefore
   // supply the newest status even when its usage is already out of date.
-  function usageFor(key, item, order) {
+  // A status poll answer (`encodingOnly`) carries no usage: it advances the
+  // encoding clock only and leaves usage, impact and pending facts alone.
+  function usageFor(key, item, order, encodingOnly) {
     var facts = state.usage.get(key) || { order: 0, encodingOrder: 0 };
-    if (order > facts.order) {
+    if (!encodingOnly && order > facts.order) {
       facts.order = order;
       facts.usedIn = item?.usedIn || facts.usedIn || [];
       facts.usageUnavailable = !!item?.usageUnavailable;
@@ -1094,13 +1094,14 @@
     return facts;
   }
 
-  function observeUsage(key, item, order) {
-    var facts = usageFor(key, item, order);
+  function observeUsage(key, item, order, encodingOnly) {
+    var facts = usageFor(key, item, order, encodingOnly);
     if (facts.order !== order && facts.encodingOrder !== order) return;
     state.usage.set(key, facts);
     var index = state.items.findIndex(function (row) { return row.key === key; });
     var row = state.items[index] || (key === state.detailKey && state.detailItem);
     var changed = row && facts.encodingOrder === order && row.status !== facts.status;
+    if (!changed && encodingOnly) return;
     if (changed) copyEncoding(row, facts);
     if (index !== -1) {
       var cell = $('grid').querySelectorAll('.media-cell')[index];
@@ -1226,12 +1227,14 @@
   // ---- encoding poll ------------------------------------------------------
   // A tile shows `processing` the moment its upload lands; the encoder finishes
   // later with no event back to this page. While any photo on the page is still
-  // processing, re-read those photos every few seconds and update their tiles
-  // (and an open panel) in place — no reload, so selection, focus, scroll,
-  // filters and page stay put. Paused while the tab is hidden; a failed round
-  // says nothing and the next one still runs.
+  // processing, ask for the encoding status of all of them every few seconds —
+  // one POST /media/status per round, 100 keys at most per request — and update
+  // their tiles (and an open panel) in place: no reload, so selection, focus,
+  // scroll, filters and page stay put. Paused while the tab is hidden; a failed
+  // round says nothing and the next one still runs.
 
   var POLL_MS = 3000;
+  var STATUS_BATCH = 100; // the route's per-request key limit
   var poll = { timer: null, running: false };
 
   function processingKeys() {
@@ -1256,6 +1259,16 @@
     if (poll.timer === null) poll.timer = setTimeout(runPoll, POLL_MS);
   }
 
+  /**
+   * Asks the open panel for a fresh observation after any read or action still
+   * in flight, without fencing them: a status answer carries no impact, usage
+   * or versions, so the existing detail refresh fetches those (`?versions=1`).
+   */
+  function refreshDetailAfterStatus() {
+    detailRefresh.beginAction(false);
+    detailRefresh.endAction();
+  }
+
   async function runPoll() {
     poll.timer = null;
     if (document.hidden || poll.running) return;
@@ -1263,22 +1276,37 @@
     var ready = 0;
     var failed = 0;
     var stop = false;
-    var flipped = false; // the open panel's photo finished encoding in this round
     try {
       var keys = processingKeys();
-      for (var i = 0; i < keys.length && !document.hidden; i += 1) {
-        if (state.usage.get(keys[i])?.status !== 'processing') continue;
-        var outcome;
-        try { outcome = await pollItem(keys[i]); }
+      for (var i = 0; i < keys.length && !document.hidden; i += STATUS_BATCH) {
+        // A relist or item read may have settled a photo since the round began.
+        var pending = new Set(keys.slice(i, i + STATUS_BATCH).filter(function (key) {
+          return state.usage.get(key)?.status === 'processing';
+        }));
+        if (!pending.size) continue;
+        var order = ++usageSequence;
+        var answer;
+        try { answer = await client.status(Array.from(pending)); }
         catch (e) {
           // The 401 path has already paused the queue and said so; keep polling
           // through anything else and let the next round try again.
           if (e && (e.status === 401 || e.code === 'owner_changed')) { stop = true; break; }
           continue;
         }
-        if (outcome && keys[i] === state.detailKey) flipped = true;
-        if (outcome === 'ready') ready += 1;
-        else if (outcome === 'failed' || outcome === 'missing') failed += 1;
+        (Array.isArray(answer?.items) ? answer.items : []).forEach(function (entry) {
+          var key = entry?.key;
+          if (!pending.delete(key) || !state.usage.has(key)) return;
+          // No such photo here: like the item read's 404, it changes no tile and
+          // counts as nothing; the open panel's own read reports it unavailable.
+          if (entry.missing === true) {
+            if (key === state.detailKey) refreshDetailAfterStatus();
+            return;
+          }
+          var outcome = observeUsage(key, entry, order, true);
+          if (outcome && outcome !== 'processing' && key === state.detailKey) refreshDetailAfterStatus();
+          if (outcome === 'ready') ready += 1;
+          else if (outcome === 'failed' || outcome === 'missing') failed += 1;
+        });
       }
     } finally {
       poll.running = false;
@@ -1286,14 +1314,6 @@
         say([ready ? photos(ready) + ' ready' : '', failed ? (ready ? String(failed) : photos(failed)) + ' failed' : '']
           .filter(Boolean).join(', ') + '.');
       }
-      // The item observation asked for the open photo's versions at once, but a background
-      // read that lands while a later photo is still being read is dropped
-      // (PublicationRefresh), and so is the panel's first read when it settles
-      // during a round about OTHER photos: ask again now that the round's reads
-      // have settled, whenever the open panel still has no versions listing.
-      // A read still in flight is reused, never doubled.
-      var unlisted = state.detailKey && !(state.detailObservation && state.detailObservation.versions);
-      if (flipped || unlisted) detailRefresh.refresh();
       if (!stop) schedulePoll();
     }
   }

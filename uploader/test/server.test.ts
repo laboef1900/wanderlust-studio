@@ -4905,7 +4905,8 @@ describe('posts editor', () => {
       const tk = (await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie, payload: sample() })).json().translationKey;
       if (action.includes('unpublish')) await b.posts.publish(tk, await publishTokens(b.posts, tk));
       const original = (await b.posts.get(tk))!.updatedAt.toISOString();
-      vi.spyOn(b.posts, 'publicationFacts').mockRejectedValue(new Error('projection DB read failed'));
+      // Single-story responses use the point read; bulk responses use the full observation.
+      vi.spyOn(b.posts, action.startsWith('bulk-') ? 'publicationFacts' : 'publicationFactFor').mockRejectedValue(new Error('projection DB read failed'));
       const response = action === 'save'
         ? await injectAuthoring(b.app, { method: 'PUT', url: `/posts/${tk}`, cookies: cookie,
             payload: { ...sample(), de: { ...sample().de, title: 'Acknowledged change' } } })
@@ -4926,6 +4927,33 @@ describe('posts editor', () => {
         expect(acknowledged.updatedAt).toBe((await b.posts.get(tk))!.updatedAt.toISOString());
       }
     });
+
+  it('projects the editor read and a save from the one story, not the full fact read', async () => {
+    const b = build(); const { cookie } = await authed(b);
+    const tk = (await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie, payload: sample() })).json().translationKey;
+    await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie,
+      payload: { ...sample(), de: { ...sample().de, slug: 'de-other' }, en: { ...sample().en, slug: 'en-other' } } });
+    await b.posts.publish(tk, await publishTokens(b.posts, tk));
+    await installManifest(b.posts, '1793000000000-1-0001');
+    const full = vi.spyOn(b.posts, 'publicationFacts');
+    const point = vi.spyOn(b.posts, 'publicationFactFor');
+    const read = await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().publication).toEqual({ availability: 'available', status: 'published',
+      requestedLocales: ['de', 'en'], committedLocales: ['de', 'en'], draftDiffers: false, live: { de: 'live', en: 'live' } });
+    const saved = await injectAuthoring(b.app, { method: 'PUT', url: `/posts/${tk}`, cookies: cookie,
+      payload: { ...sample(), de: { ...sample().de, bodyMarkdown: 'Changed saved body' } } });
+    expect(saved.json().publication).toMatchObject({ status: 'published', draftDiffers: true, live: { de: 'live', en: 'live' } });
+    expect(full).not.toHaveBeenCalled();
+    expect(point.mock.calls).toEqual([[tk], [tk]]);
+    expect((await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie })).body).not.toContain('digest');
+    point.mockRejectedValueOnce(new Error('projection DB read failed'));
+    const degraded = await b.app.inject({ method: 'GET', url: `/posts/${tk}`, cookies: cookie });
+    expect(degraded.statusCode).toBe(200);
+    expect(degraded.json()).toMatchObject({ translationKey: tk, publication: { availability: 'unavailable' } });
+    expect((await b.app.inject({ method: 'GET', url: `/posts/${randomUUID()}`, cookies: cookie })).statusCode).toBe(404);
+    expect(full).not.toHaveBeenCalled();
+  });
 
   it('gives authors only enumerated post facts and refuses site-wide summary access', async () => {
     const b = build(); const { cookie } = await authed(b, { isAdmin: false });

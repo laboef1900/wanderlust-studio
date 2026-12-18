@@ -32,7 +32,7 @@ import { legacyRedirectForRelease } from './redirects.js';
 import { createReleaseManifestReader } from './release-manifest.js';
 import { readReleaseMedia } from './release-media.js';
 import { escapeRegExp } from './request-guards.js';
-import { createPublishHelpers, type AppServer, type ServerConfig, type ServerContext } from './server-context.js';
+import { createPublishHelpers, isReadOnlyPost, type AppServer, type ServerConfig, type ServerContext } from './server-context.js';
 import { registerSettingsRoutes } from './settings-routes.js';
 import { StorageReadOnlyError } from './storage-owner.js';
 
@@ -75,7 +75,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
     if (!methods.some(isMutation)) return;
     const handler = route.handler;
     route.handler = async function (request, reply) {
-      if (!isMutation(request.method) || route.url === '/media/lookup') return handler.call(this, request, reply);
+      if (!isMutation(request.method) || isReadOnlyPost(request.method, route.url)) return handler.call(this, request, reply);
       if (!isWritable()) return readOnly(reply);
       const completion = Promise.withResolvers<void>();
       activeMutations.add(completion.promise);
@@ -102,7 +102,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
       return reply.code(503).header('cache-control', 'no-store')
         .send({ ok: false, db: false, release: cfg.builder.hasRelease(), storageWritable: false });
     }
-    if (isMutation(request.method) && request.routeOptions.url !== '/media/lookup') return readOnly(reply);
+    if (isMutation(request.method) && !isReadOnlyPost(request.method, request.routeOptions.url)) return readOnly(reply);
   });
 
   const cleanupDeletedRoutes = async (): Promise<boolean> => {

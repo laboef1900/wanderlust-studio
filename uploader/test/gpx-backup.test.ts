@@ -1,16 +1,47 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { openSync } from 'node:fs';
+import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { Header } from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDbBackup, createRouteManifestPinReader, listBackups, listRouteArchives, pruneBackups, readDump, sweepOrphanRouteArchives, type Connectable, type Dump } from '../src/backup.js';
-import { createRouteArchive, routeRecoverySummary, verifyRouteArchive, type RouteArchiveManifest, type RouteDumpRow } from '../src/gpx-backup.js';
+import {
+  BackupError, createDbBackup, createRetainedManifestIndex, createRouteManifestPinReader, dumpDatabase, listBackups, listRouteArchives, pruneBackups, readDump,
+  sweepOrphanRouteArchives, type Connectable, type Dump,
+} from '../src/backup.js';
+import {
+  createRouteArchive, routeRecoverySummary, validateRouteDumpRows, verifyRouteArchive, type RouteArchiveManifest, type RouteDumpRow,
+} from '../src/gpx-backup.js';
 import { createGpxFiles, safePairHash, sourceDigest, type GpxFiles } from '../src/gpx-files.js';
 import { GPX_LIMITS } from '../public/gpx-geometry.js';
 import { identityDumpRow } from './site-identity-fixture.js';
 import { DEFAULT_NAVIGATION } from '../../site/src/lib/navigation.js';
+import type * as FsModule from 'node:fs';
+import type * as ZlibModule from 'node:zlib';
+import type * as GpxBackupModule from '../src/gpx-backup.js';
+
+// Pass-through spies on the real decode and open paths of backup.ts.
+vi.mock('node:zlib', async (importOriginal) => {
+  const actual = await importOriginal<typeof ZlibModule>();
+  return { ...actual, gunzipSync: vi.fn(actual.gunzipSync) };
+});
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsModule>();
+  return { ...actual, openSync: vi.fn(actual.openSync) };
+});
+// A validator backup.ts calls on every v10+ dump, to inject a validator RangeError.
+vi.mock('../src/gpx-backup.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof GpxBackupModule>();
+  return { ...actual, validateRouteDumpRows: vi.fn(actual.validateRouteDumpRows) };
+});
+const realGunzip = vi.mocked(gunzipSync).getMockImplementation()!;
+const realOpen = vi.mocked(openSync).getMockImplementation()!;
+const realValidateRoutes = vi.mocked(validateRouteDumpRows).getMockImplementation()!;
+const decodes = () => vi.mocked(gunzipSync).mock.calls.length;
+// Real files carry real change times; these readings sit far after or before them.
+const settled = () => Date.now() + 60_000;
+const unsettled = () => Date.now() - 60_000;
 
 const original = Buffer.from('<gpx><trk><trkseg><trkpt lat="1.123456789" lon="2.987654321"/></trkseg></trk></gpx>');
 const now = new Date('2026-10-24T12:34:56.789Z');
@@ -47,6 +78,9 @@ let root: string;
 let files: GpxFiles;
 let dir: string;
 beforeEach(async () => {
+  vi.mocked(gunzipSync).mockImplementation(realGunzip).mockClear();
+  vi.mocked(openSync).mockImplementation(realOpen).mockClear();
+  vi.mocked(validateRouteDumpRows).mockImplementation(realValidateRoutes);
   root = await mkdtemp(join(await realpath(tmpdir()), 'gpx-backup-unit-'));
   files = createGpxFiles({ storageDir: join(root, 'images') });
   dir = join(root, 'backups');
@@ -270,12 +304,330 @@ describe('private route recovery archives and retained-manifest pins', () => {
 
   it('fails closed on a changed cached manifest without pruning any recovery artifacts', async () => {
     const { manifest, path } = await recoverySet();
-    const pins = createRouteManifestPinReader(dir);
+    const index = createRetainedManifestIndex(dir, settled);
+    const pins = createRouteManifestPinReader(dir, index);
     expect(await pins()).toEqual(new Set());
+    expect(await pins()).toEqual(new Set());
+    // The second read was a cache hit.
+    expect(decodes()).toBe(1);
+    expect(index.size).toBe(1);
     await writeFile(path, 'not a gzip recovery set');
     await expect(pins()).rejects.toThrow();
+    expect(() => pruneBackups(dir, 0, index)).toThrow();
     expect(() => pruneBackups(dir, 0)).toThrow();
     expect(listBackups(dir)).toHaveLength(1);
     expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+  });
+});
+
+describe('retained manifest index', () => {
+  const plain = (name: string) => saveDump(name, dump([]));
+  const names = () => listBackups(dir).map((file) => file.name);
+  async function oldArchive(row: RouteDumpRow) {
+    const archive = (await createRouteArchive(files, dir, [row], now))!;
+    const old = new Date(Date.now() - 3_600_001);
+    await utimes(join(dir, archive.name), old, old);
+    return archive;
+  }
+
+  it('decodes an unchanged set once after the two-second rule and returns the uncached listing', async () => {
+    const { manifest } = await recoverySet();
+    await plain('db-20261024-123457.json.gz');
+    await plain('db-20261024-123458.json.gz');
+    const index = createRetainedManifestIndex(dir, settled);
+    const backup = createDbBackup({ db: database([]), dir, retention: () => 5, manifests: index });
+    expect(backup.listRouteArchives()).toEqual(listRouteArchives(dir));
+    expect(decodes()).toBe(6);
+    vi.mocked(gunzipSync).mockClear();
+    expect(backup.listRouteArchives().map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(0);
+    expect(await createRouteManifestPinReader(dir, index)()).toEqual(new Set());
+    expect(decodes()).toBe(0);
+  });
+
+  it('reads again inside the two-second window, timed from the fstat however long decoding takes', async () => {
+    const { manifest } = await recoverySet();
+    let clock = Date.now() - 60_000;
+    // Decoding takes two minutes on this clock.
+    vi.mocked(gunzipSync).mockImplementation((...args) => { clock += 120_000; return realGunzip(...args); });
+    const index = createRetainedManifestIndex(dir, () => clock);
+    listRouteArchives(dir, index);
+    expect(decodes()).toBe(1);
+    expect(index.size).toBe(0);
+    // The reading taken at the fstat was before the change time plus two seconds.
+    listRouteArchives(dir, index);
+    expect(decodes()).toBe(2);
+    // The re-read observed the file well after its change time.
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(2);
+    expect(index.size).toBe(1);
+    await plain('db-20261024-123457.json.gz');
+    const inside = createRetainedManifestIndex(dir, unsettled);
+    vi.mocked(gunzipSync).mockImplementation(realGunzip).mockClear();
+    for (let call = 0; call < 3; call++) listRouteArchives(dir, inside);
+    expect(decodes()).toBe(6);
+    expect(inside.size).toBe(0);
+  });
+
+  it('reads only an added, replaced or touched dump, drops removed and pruned ones, and never serves older facts', async () => {
+    const { manifest, path } = await recoverySet();
+    await plain('db-20261024-123457.json.gz');
+    const index = createRetainedManifestIndex(dir, settled);
+    const list = () => listRouteArchives(dir, index).map((file) => file.name);
+    const delta = (run: () => unknown) => { vi.mocked(gunzipSync).mockClear(); run(); return decodes(); };
+    expect(delta(list)).toBe(2);
+    await plain('db-20261024-123458.json.gz');
+    expect(delta(list)).toBe(1);
+    // Replaced by rename: same bytes, new inode.
+    const staged = join(root, 'staged.json.gz');
+    await writeFile(staged, await readFile(path));
+    await rename(staged, path);
+    expect(delta(list)).toBe(1);
+    expect(list()).toEqual([manifest.name]);
+    // Rewritten in place with a different size: the archive is no longer referenced.
+    await writeFile(path, gzipSync(JSON.stringify(dump([]))));
+    expect(delta(list)).toBe(1);
+    expect(list()).toEqual([]);
+    // Touched only.
+    await utimes(join(dir, 'db-20261024-123457.json.gz'), new Date(), new Date());
+    expect(delta(list)).toBe(1);
+    expect(index.size).toBe(3);
+    await rm(join(dir, 'db-20261024-123458.json.gz'));
+    expect(delta(list)).toBe(0);
+    expect(names()).toEqual(['db-20261024-123457.json.gz', 'db-20261024-123456.json.gz']);
+    expect(index.size).toBe(2);
+    expect(pruneBackups(dir, 1, index)).toEqual(['db-20261024-123456.json.gz']);
+    expect(index.size).toBe(1);
+  });
+
+  it('remembers byte-determined decode failures and retries transient ones', async () => {
+    const { manifest } = await recoverySet();
+    const valid = gzipSync(JSON.stringify(dump([])));
+    await writeFile(join(dir, 'db-20261024-123457.json.gz'), valid.subarray(0, valid.length - 8));
+    await writeFile(join(dir, 'db-20261024-123458.json.gz'), gzipSync('{"version":'));
+    await saveDump('db-20261024-123459.json.gz', { ...dump([]), version: 999 });
+    const index = createRetainedManifestIndex(dir, settled);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(4);
+    expect(index.size).toBe(4);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('unsupported dump version 999'));
+    expect(decodes()).toBe(4);
+    for (const name of ['db-20261024-123457.json.gz', 'db-20261024-123458.json.gz', 'db-20261024-123459.json.gz']) await rm(join(dir, name));
+    // An allocation failure says nothing about the bytes.
+    vi.mocked(gunzipSync).mockClear();
+    await rename(join(dir, 'db-20261024-123456.json.gz'), join(dir, 'db-20261024-123500.json.gz'));
+    vi.mocked(gunzipSync).mockImplementationOnce(() => { throw new RangeError('Array buffer allocation failed'); });
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(index.size).toBe(0);
+    expect(names()).toEqual(['db-20261024-123500.json.gz']);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(2);
+    expect(index.size).toBe(1);
+  });
+
+  it('remembers a dump whose validator throws a non-BackupError, without quoting it', async () => {
+    const { row, manifest } = await recoverySet();
+    const orphan = await oldArchive(row);
+    const name = await dumpDatabase(database([]), dir, new Date('2026-10-24T12:35:00.000Z'));
+    const path = join(dir, name);
+    const value = JSON.parse(realGunzip(await readFile(path)).toString('utf8')) as Dump;
+    value.tables.site_nav = [null as unknown as Record<string, unknown>];
+    await writeFile(path, gzipSync(JSON.stringify(value)));
+    // Restore and the CLI keep the authoritative read and still refuse this dump.
+    expect(() => readDump(path)).toThrow();
+    vi.mocked(gunzipSync).mockClear();
+    const index = createRetainedManifestIndex(dir, settled);
+    expect(() => index.facts(name)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(index.size).toBe(1);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    await expect(createRouteManifestPinReader(dir, index)()).rejects.toThrow(new BackupError('Cannot read backup dump.'));
+    expect(() => sweepOrphanRouteArchives(dir, Date.now(), index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(decodes()).toBe(2);
+    expect(names()).toEqual([name, 'db-20261024-123456.json.gz']);
+    expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+  });
+
+  it('retries a dump whose validator throws a RangeError', async () => {
+    const { manifest } = await recoverySet();
+    const index = createRetainedManifestIndex(dir, settled);
+    vi.mocked(validateRouteDumpRows).mockImplementationOnce(() => { throw new RangeError('Maximum call stack size exceeded'); });
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(index.size).toBe(0);
+    expect(names()).toEqual(['db-20261024-123456.json.gz']);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(2);
+    expect(index.size).toBe(1);
+  });
+
+  it('refuses an index built for another directory before reading or deleting anything', async () => {
+    const { row, manifest } = await recoverySet();
+    const orphan = await oldArchive(row);
+    await plain('db-20261024-123457.json.gz');
+    const other = createRetainedManifestIndex(join(root, 'elsewhere'), settled);
+    const refusal = new BackupError('Retained manifest index belongs to another backup directory.');
+    expect(() => sweepOrphanRouteArchives(dir, Date.now(), other)).toThrow(refusal);
+    expect(() => pruneBackups(dir, 0, other)).toThrow(refusal);
+    expect(() => listRouteArchives(dir, other)).toThrow(refusal);
+    expect(() => createRouteManifestPinReader(dir, other)).toThrow(refusal);
+    expect(() => createDbBackup({ db: database([]), dir, retention: () => 0, manifests: other })).toThrow(refusal);
+    expect(decodes()).toBe(0);
+    expect(names()).toEqual(['db-20261024-123457.json.gz', 'db-20261024-123456.json.gz']);
+    expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+    expect(listRouteArchives(dir, createRetainedManifestIndex(`${dir}/`, settled)).map((file) => file.name)).toEqual([manifest.name]);
+  });
+
+  it.each(['same', 'different'] as const)('fails closed when a cached dump is swapped for undecodable bytes of %s size', async (size) => {
+    const { row, manifest, path } = await recoverySet();
+    const orphan = await oldArchive(row);
+    const index = createRetainedManifestIndex(dir, settled);
+    const pins = createRouteManifestPinReader(dir, index);
+    expect(await pins()).toEqual(new Set());
+    expect(index.size).toBe(1);
+    const length = (await readFile(path)).length;
+    await writeFile(path, size === 'same' ? Buffer.alloc(length, 0x41) : Buffer.from('undecodable'));
+    expect((await readFile(path)).length === length).toBe(size === 'same');
+    await expect(pins()).rejects.toThrow(BackupError);
+    expect(() => sweepOrphanRouteArchives(dir, Date.now(), index)).toThrow(BackupError);
+    expect(() => pruneBackups(dir, 0, index)).toThrow(BackupError);
+    expect(listRouteArchives(dir, index)).toEqual([]);
+    expect(decodes()).toBe(2);
+    expect(names()).toEqual(['db-20261024-123456.json.gz']);
+    expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+  });
+
+  it.each(['hard link', 'symlink'] as const)('distrusts a cached dump that becomes a %s until the link is removed', async (kind) => {
+    const { row, manifest, path } = await recoverySet();
+    const orphan = await oldArchive(row);
+    const index = createRetainedManifestIndex(dir, settled);
+    const pins = createRouteManifestPinReader(dir, index);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(index.size).toBe(1);
+    const elsewhere = join(root, 'elsewhere.json.gz');
+    if (kind === 'hard link') await link(path, elsewhere);
+    else { await rename(path, elsewhere); await symlink(elsewhere, path); }
+    expect(listRouteArchives(dir, index)).toEqual([]);
+    await expect(pins()).rejects.toThrow(new BackupError('Invalid private route backup manifest.'));
+    expect(() => sweepOrphanRouteArchives(dir, Date.now(), index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(decodes()).toBe(1);
+    expect(names()).toEqual(['db-20261024-123456.json.gz']);
+    expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+    if (kind === 'hard link') await rm(elsewhere);
+    else { await rm(path); await rename(elsewhere, path); }
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(await pins()).toEqual(new Set());
+    expect(decodes()).toBe(2);
+  });
+
+  it('retries an unreadable dump on every call without remembering the I/O failure', async () => {
+    const { row, manifest, path } = await recoverySet();
+    const orphan = await oldArchive(row);
+    let failing = true;
+    vi.mocked(openSync).mockImplementation((file, ...args) => {
+      if (failing && file === path) throw Object.assign(new Error('synthetic I/O failure'), { code: 'EIO' });
+      return realOpen(file, ...args);
+    });
+    const opens = () => vi.mocked(openSync).mock.calls.filter(([file]) => file === path).length;
+    const index = createRetainedManifestIndex(dir, settled);
+    const pins = createRouteManifestPinReader(dir, index);
+    for (let call = 1; call <= 3; call++) {
+      expect(listRouteArchives(dir, index)).toEqual([]);
+      await expect(pins()).rejects.toThrow(BackupError);
+      expect(() => sweepOrphanRouteArchives(dir, Date.now(), index)).toThrow(BackupError);
+      expect(() => pruneBackups(dir, 0, index)).toThrow(BackupError);
+      expect(opens()).toBe(4 * call);
+    }
+    expect(decodes()).toBe(0);
+    expect(names()).toEqual([path.slice(dir.length + 1)]);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+    failing = false;
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(1);
+  });
+
+  it('decodes a damaged dump once, never advertises it, and keeps sweep and prune fail-closed', async () => {
+    const { row, manifest } = await recoverySet();
+    const orphan = await oldArchive(row);
+    const damaged = await saveDump('db-20261024-123457.json.gz', dump([]));
+    await writeFile(damaged, 'damaged private dump');
+    const index = createRetainedManifestIndex(dir, settled);
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(decodes()).toBe(2);
+    vi.mocked(gunzipSync).mockClear();
+    expect(listRouteArchives(dir, index).map((file) => file.name)).toEqual([manifest.name]);
+    expect(() => sweepOrphanRouteArchives(dir, Date.now(), index)).toThrow(new BackupError('Cannot read backup dump.'));
+    expect(() => pruneBackups(dir, 0, index)).toThrow(new BackupError('Cannot read backup dump.'));
+    await expect(createRouteManifestPinReader(dir, index)()).rejects.toThrow(new BackupError('Cannot read backup dump.'));
+    const backup = createDbBackup({ db: database([]), dir, retention: () => 5, manifests: index });
+    expect(backup.sweepTempFiles()).toEqual([]);
+    expect(decodes()).toBe(0);
+    expect(names()).toEqual(['db-20261024-123457.json.gz', 'db-20261024-123456.json.gz']);
+    expect(await readFile(join(dir, manifest.name))).toHaveLength(manifest.bytes);
+    expect(await readFile(join(dir, orphan.name))).toHaveLength(orphan.bytes);
+    // A repaired file has a new identity and is trusted again.
+    await writeFile(damaged, gzipSync(JSON.stringify(dump([]))));
+    expect(sweepOrphanRouteArchives(dir, Date.now(), index)).toEqual([orphan.name]);
+    expect(decodes()).toBe(1);
+  });
+
+  it('retains shared archives until the last referring dump is pruned', async () => {
+    const row = route(); await files.writeOriginal(source(row), original);
+    const inspect = vi.spyOn(files, 'inspectOriginal').mockResolvedValue({ state: 'unreadable' });
+    const manifest = (await createRouteArchive(files, dir, [row], now))!;
+    await saveDump('db-20261024-123456.json.gz', dump([row], manifest));
+    await saveDump('db-20261024-123457.json.gz', dump([row], manifest));
+    const index = createRetainedManifestIndex(dir, settled);
+    const pins = createRouteManifestPinReader(dir, index);
+    expect(await pins()).toEqual(new Set([row.source_id]));
+    expect(pruneBackups(dir, 1, index)).toEqual(['db-20261024-123456.json.gz']);
+    expect(listRouteArchives(dir, index).map((entry) => entry.name)).toEqual([manifest.name]);
+    expect(await pins()).toEqual(new Set([row.source_id]));
+    expect(decodes()).toBe(2);
+    inspect.mockRestore();
+    const complete = (await createRouteArchive(files, dir, [row], new Date(now.getTime() + 2000)))!;
+    await saveDump('db-20261024-123458.json.gz', dump([row], complete));
+    expect(pruneBackups(dir, 1, index)).toEqual(['db-20261024-123457.json.gz']);
+    expect(decodes()).toBe(3);
+    expect(listRouteArchives(dir, index).map((entry) => entry.name)).toEqual([complete.name]);
+    await expect(readFile(join(dir, manifest.name))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await pins()).toEqual(new Set());
+    expect(decodes()).toBe(3);
+  });
+
+  it('decodes nothing for a missing or empty directory', async () => {
+    const index = createRetainedManifestIndex(dir, settled);
+    const pins = createRouteManifestPinReader(dir, index);
+    for (const prepare of [async () => {}, () => mkdir(dir)]) {
+      await prepare();
+      expect(listRouteArchives(dir, index)).toEqual([]);
+      expect(sweepOrphanRouteArchives(dir, Date.now(), index)).toEqual([]);
+      expect(pruneBackups(dir, 0, index)).toEqual([]);
+      expect(await pins()).toEqual(new Set());
+    }
+    expect(decodes()).toBe(0);
+  });
+
+  it('holds only the route archive name and pinned source ids, never dump tables', async () => {
+    const row = route(); await files.writeOriginal(source(row), original);
+    vi.spyOn(files, 'inspectOriginal').mockResolvedValue({ state: 'oversized' });
+    const manifest = (await createRouteArchive(files, dir, [row], now))!;
+    const sentinel = `private-${randomUUID()}`;
+    const value = dump([row], manifest);
+    value.tables.users = [{ username: sentinel, password_hash: sentinel }];
+    await saveDump('db-20261024-123456.json.gz', value);
+    const index = createRetainedManifestIndex(dir, settled);
+    const facts = index.facts('db-20261024-123456.json.gz');
+    expect(facts).toStrictEqual({ routeArchive: manifest.name, pins: [row.source_id] });
+    expect(JSON.stringify(facts)).not.toContain(sentinel);
+    expect(Object.isFrozen(facts) && Object.isFrozen(facts.pins)).toBe(true);
+    // The retained entry is this object, not a decoded dump.
+    expect(index.facts('db-20261024-123456.json.gz')).toBe(facts);
+    expect(decodes()).toBe(1);
   });
 });

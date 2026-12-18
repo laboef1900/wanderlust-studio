@@ -515,3 +515,34 @@ describe('memoryMediaStore — folders', () => {
     await expect(s.move(['k1'], '../evil')).rejects.toThrow(MediaStoreError);
   });
 });
+
+// #723: the Media page's encoding poll. Every key is answered in request order;
+// only a key with no row is the absence marker.
+describe('memoryMediaStore — encodingStatus', () => {
+  it('answers the item read’s encoding facts per key, in request order, and marks only an absent key', async () => {
+    const s = store();
+    await add(s, 'ready');
+    await s.setVariantBytes('ready', 2048);
+    await add(s, 'narrow-jpeg', { width: 500, format: 'jpeg', encoding: { convertJpeg: false, webpQuality: 82, avifQuality: 62 } });
+    await add(s, 'encoding', { status: 'processing' });
+    await add(s, 'failed', { status: 'processing' });
+    await s.setStatus('failed', 'failed', 'encode_failed');
+    await add(s, 'gone');
+    await s.setStatus('gone', 'missing');
+    await add(s, 'Odd/../Key', { status: 'processing' });
+    const keys = ['gone', 'absent', 'Odd/../Key', 'failed', 'ready', 'encoding', 'narrow-jpeg'];
+    const answer = await s.encodingStatus(keys);
+    expect(answer.map((entry) => entry.key)).toEqual(keys);
+    expect(answer[1]).toEqual({ key: 'absent', missing: true });
+    for (const entry of answer) {
+      if ('missing' in entry) continue;
+      const item = (await s.get(entry.key))!;
+      expect(entry).toEqual({ key: item.key, status: item.status, error: item.error,
+        thumbSrc: item.thumbSrc, fullSrc: item.fullSrc, variantBytes: item.variantBytes });
+    }
+    expect(answer[4]).toMatchObject({ thumbSrc: `${BASE}/ready-640.webp`, fullSrc: `${BASE}/ready-800.webp`, variantBytes: 2048 });
+    expect(answer[6]).toMatchObject({ thumbSrc: `${BASE}/narrow-jpeg-500.jpeg`, fullSrc: `${BASE}/narrow-jpeg-500.jpeg` });
+    expect(answer[0]).toMatchObject({ status: 'missing', thumbSrc: null });
+    expect(answer[3]).toMatchObject({ status: 'failed', error: 'encode_failed' });
+  });
+});
