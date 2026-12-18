@@ -218,7 +218,7 @@ describe('journey admin list lookups', () => {
   it('reads no published locales for an empty or draft-only listing', async () => {
     const f = await fixture();
     const empty = await counts(f);
-    expect(empty.body).toEqual([]); expect(empty.modeReads).toBeLessThanOrEqual(1); expect(empty.batch).not.toHaveBeenCalled(); expect(empty.single).not.toHaveBeenCalled();
+    expect(empty.body).toEqual([]); expect(empty.modeReads).toBe(0); expect(empty.batch).not.toHaveBeenCalled(); expect(empty.single).not.toHaveBeenCalled();
     vi.restoreAllMocks();
     const [a, b] = f.draft.members as [string, string];
     await f.journeys.create({ ...f.draft, members: [a] }); await f.journeys.create({ de: { ...f.draft.de, slug: 'other' }, en: { ...f.draft.en, slug: 'other' }, members: [b] });

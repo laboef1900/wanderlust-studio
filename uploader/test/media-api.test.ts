@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as MediaConditional from '../public/media-conditional.js';
-import { READ_ONLY_POST_ROUTES } from '../src/server-context.js';
+import { READ_ONLY_POST_ROUTES, isReadOnlyPost } from '../src/server-context.js';
 
 // media-api.js is a plain browser IIFE (window.MediaApi) holding the library
 // client's pure parts — selection math, formatting, query building and the
@@ -683,6 +683,18 @@ describe('MediaApi fetch client', () => {
     // The status rides along so a caller can tell "no such row" from a failure
     // without parsing the server's message (gallery-library.js relies on 404).
     await expect(client.deleteFolder!('x' as never)).rejects.toMatchObject({ message: 'folder is not empty', status: 409 });
+  });
+
+  // The write-admission exemption is one method on exact route patterns: no
+  // other method, no prefix or suffix match, no inherited object member.
+  it('exempts only POST on the exact read-only routes from write admission', () => {
+    for (const url of ['/media/lookup', '/media/status']) {
+      expect(isReadOnlyPost('POST', url)).toBe(true);
+      for (const method of ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE', 'post']) expect(isReadOnlyPost(method, url)).toBe(false);
+    }
+    for (const url of ['/media/status/', '/media/status?x=1', '/media/statusx', '/MEDIA/STATUS', '/media', '/media/move', 'constructor', '__proto__', 'toString', '', undefined]) {
+      expect(isReadOnlyPost('POST', url)).toBe(false);
+    }
   });
 
   // #723: the status poll and the lookup are reads sent as POST. Like a GET,

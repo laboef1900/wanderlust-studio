@@ -312,16 +312,21 @@ test('Media polls encoding in one status request per round and settles tiles and
 
 /**
  * Counts full table-body replacements (a childList record that removes the
- * rows) during one bulk action: from the confirmation, through the response,
- * to the render that ends the action and re-enables Select all. Later renders
- * need another network read, so they land in a later observer batch.
+ * rows) during one bulk action: from the moment the action disables Select
+ * all, through the response, to the render that ends the action and re-enables
+ * it. A background refresh that lands while the confirmation is still open is
+ * not part of the action and is not counted. Later renders need another
+ * network read, so they land in a later observer batch.
  */
 async function observeRows(page: Page) {
   await page.locator('#postsList').evaluate(body => {
     const selectAll = document.querySelector<HTMLInputElement>('#selectAll')!;
-    let replaced = 0, mutating = false;
+    let replaced = 0, started = false, mutating = false;
     const observer = new MutationObserver(records => {
-      for (const record of records) if (record.target === body && record.removedNodes.length) replaced++;
+      for (const record of records) {
+        if (record.target === selectAll) started = true;
+        else if (started && record.removedNodes.length) replaced++;
+      }
       if (selectAll.disabled) mutating = true;
       else if (mutating) {
         observer.disconnect();
@@ -468,6 +473,7 @@ test('stories, bulk results, journeys, backups and the built site keep their obs
   expect(four.body).toMatchObject({ succeeded: 3, failed: 1, build: { ok: true } });
   expect(four.body.results.filter((result: { ok: boolean }) => !result.ok)).toEqual([expect.objectContaining({ key: forest, ok: false })]);
   // The redraw budget does not grow with the batch.
+  expect(one.replaced).toBeGreaterThan(0);
   expect(four.replaced).toBe(one.replaced);
   // The failed story stays selected, so the bar and its trigger keep the focus.
   await expect(page.locator('#bulkPublish')).toBeFocused();
