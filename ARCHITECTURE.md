@@ -164,9 +164,11 @@ numbering, RSS, region statistics or the global story map. No MDX export, previe
    per-locale image metadata before storage. They are not globally registered MDX components;
    public and preview rendering use `site/src/lib/body-images.ts`.
 3. **Publish** — the editor calls `POST /posts/:tk/publish` (admin-only). The app validates the
-   post, flips its status to `published`, exports an MDX backup to `/data/backup` (best-effort),
-   and **awaits the in-process build** (`buildSite()`) before responding — no HTTP hop, no shared
-   secret.
+   post, including the expedition-details gate (#705: a date, country code, region or map
+   position the server generated and the author has not affirmed refuses the publish, directly
+   and in bulk), flips its status to `published`, exports an MDX backup to `/data/backup`
+   (best-effort), and **awaits the in-process build** (`buildSite()`) before responding — no HTTP
+   hop, no shared secret.
 4. **Build** — `createSiteBuilder` (`uploader/src/build.ts`, ported from the retired
    `build-server.mjs`) spawns `astro build` **via plain node**
    (`node node_modules/astro/bin/astro.mjs build`, no npx/npm/shell) with `cwd=/app/site` and
@@ -959,6 +961,10 @@ Created idempotently by `uploader/src/db.ts` (`ensureSchema`):
   per-step completion flags or content payloads. Excluded from native JSON dumps/restores,
   MDX and public builds; full SQL/physical backups can contain it. No dump-version bump.
 - **`posts`** — one row per (`translation_key`, `locale`); `slug`, `title`, `date`, `country`, `country_code`, `region`, `excerpt`, `hero_image` (jsonb), `coordinates` (jsonb), optional `stops`/`route`/`key_facts`, `body_markdown`, `images` (jsonb), `status` (`draft`/`published`), `featured` (boolean, "use as homepage cover" — a SHARED value written to both locale rows, deliberately not unique: the homepage takes the newest flagged story and falls back to the newest story), `comments_enabled` (boolean, SHARED, default `true` — the per-post switch; the site-wide `settings.commentsEnabled`, default `false`, is the real gate). Unique on (`locale`, `slug`) **where `slug <> ''`** — an empty slug means "not set yet" (a DE-first draft without an EN title), so any number of such drafts may coexist; `validateForPublish` requires a real slug per locale (#119).
+  `coordinates` holds `lat`/`lng` and, on a working row only, the server-owned `generated` key
+  (#705): the expedition details the server filled in and the author has not affirmed. It is
+  recomputed on every save and never published; a requested row that carries it cannot be
+  published. Dumps carry it; the site build and MDX export do not.
   Optional **`title_image`** (nullable jsonb) holds an independent per-locale story banner.
   It uses the hero's image shape, including format and focal point. The story header and
   draft preview prefer it; overview, homepage and social images retain `hero_image`.

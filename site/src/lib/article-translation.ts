@@ -16,7 +16,7 @@ import { applyGalleryEdits, galleryLineEdits } from '../../../uploader/public/ga
 import { definitionRanges, labelEnd, linkRanges, markdownTitle } from './markdown-link-selection.js';
 import { detailLeaves, validDetailReplacement, type DetailField } from './translation-detail-text.js';
 
-export type TranslationErrorCode = 'translation_invalid_input' | 'translation_input_limit'
+export type TranslationErrorCode = 'translation_invalid_input' | 'translation_input_limit' | 'translation_links_invalid'
   | 'translation_unsupported_source' | 'translation_invalid_output' | 'translation_structure_mismatch' | 'translation_details_invalid';
 
 /** Source, provider output and parser exceptions never become public error text. */
@@ -108,7 +108,8 @@ function readDetails(raw: unknown, code: TranslationErrorCode): ArticleDetails {
 const LINK_PATH = /^\/(?:[a-z0-9][a-z0-9/-]*)?$/;
 const MAX_LINKS = 5000;
 
-function linkMapOf(value: unknown, code: TranslationErrorCode): TranslationLink[] | undefined {
+function linkMapOf(value: unknown): TranslationLink[] | undefined {
+  const code = 'translation_links_invalid';
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > MAX_LINKS) return fail(code);
   const seen = new Set<string>();
@@ -159,15 +160,19 @@ function inputOf(input: unknown): TranslationInput {
     keys(meta, ['width', 'height'], ['alt', 'caption', 'format'], code);
     if (!Number.isSafeInteger(meta.width) || Number(meta.width) <= 0 || !Number.isSafeInteger(meta.height) || Number(meta.height) <= 0) fail(code);
     if (own(meta, 'format') && meta.format !== 'jpeg') fail(code);
+    // One representation of absent image text (#726): after the allow-list and dimension checks a
+    // nullish alt/caption is dropped, never validated as text, never a slot and never the string
+    // "null". Any other non-string still fails `text()`; `''` stays an authored empty override.
     images[src] = {
       width: meta.width as number, height: meta.height as number,
-      ...(own(meta, 'alt') ? { alt: text(meta.alt, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
-      ...(own(meta, 'caption') ? { caption: text(meta.caption, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
+      ...(own(meta, 'alt') && meta.alt != null ? { alt: text(meta.alt, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
+      ...(own(meta, 'caption') && meta.caption != null ? { caption: text(meta.caption, MAX_GALLERY_TEXT, code, 'translation_input_limit') } : {}),
       ...(meta.format === 'jpeg' ? { format: meta.format } : {}),
     };
   }
-  const links = linkMapOf(value.links, code);
+  // Source-first: the link map is judged only after every source field, so a source rejection is never reported as a map rejection.
   const details = own(source, 'details') ? { details: readDetails(source.details, 'translation_details_invalid') } : {};
+  const links = linkMapOf(value.links);
   return { sourceLocale: value.sourceLocale as 'de' | 'en', targetLocale: value.targetLocale as 'de' | 'en', source: { title, excerpt, bodyMarkdown, images, ...details }, ...(links ? { links } : {}) };
 }
 

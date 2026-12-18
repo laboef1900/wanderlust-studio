@@ -47,11 +47,30 @@ interface MediaDescriptionRow {
  * `new Date('YYYY-MM-DD')` would be UTC midnight, which `dateLabel`
  * (format.ts, toLocaleDateString without an explicit timeZone) renders as the
  * previous day/month on build machines west of UTC.
+ *
+ * `new Date(y, m, d)` remaps years 0–99 to 1900–1999, so the exact year is
+ * set afterwards, in the same call as month and day.
  */
 function parseRowDate(date: Date | string): Date {
   if (date instanceof Date) return date;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(date);
+  if (!m) return new Date(date);
+  const year = Number(m[1]);
+  const local = new Date(2000, 0, 1);
+  local.setFullYear(year, Number(m[2]) - 1, Number(m[3]));
+  return local;
+}
+
+/**
+ * The authored day as `YYYY-MM-DD` text, independent of the build time zone:
+ * snapshot text verbatim, or a driver Date's local components (pg builds it as
+ * local midnight) with a four-digit year. Undefined for any other shape.
+ */
+function rowDateText(date: Date | string): string | undefined {
+  if (typeof date === 'string') return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
+  if (Number.isNaN(date.getTime())) return undefined;
+  const y = String(date.getFullYear()).padStart(4, '0');
+  return `${y}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 /**
@@ -68,6 +87,7 @@ export function rowToEntryInput(row: PostRow, imageHost: string) {
     { heroSrc: row.hero_image?.src ?? '', titleSrc: row.title_image?.src, images: row.images ?? {}, body: row.body_markdown },
     imageHost,
   );
+  const dateText = rowDateText(row.date);
   return {
     id: `${row.locale}/${row.slug}`,
     body: portable.body,
@@ -75,6 +95,9 @@ export function rowToEntryInput(row: PostRow, imageHost: string) {
     data: {
       title: row.title,
       date: parseRowDate(row.date),
+      // The authored day as text; the RSS feed serializes it (feed.ts) so the
+      // output does not depend on the build zone.
+      ...(dateText ? { dateText } : {}),
       country: row.country,
       countryCode: row.country_code,
       region: row.region,

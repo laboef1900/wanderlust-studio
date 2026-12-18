@@ -392,7 +392,7 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     let analysis: { foreign: string[]; keys: string[] };
     try {
       assertPublishTokens(state, tokens);
-      validateForPublish(pair, state.language);
+      validateForPublish(pair, state.language, state.detailRows);
       analysis = await publicationBody(pair, state.language);
     } catch (e) {
       if (e instanceof PostError) return reply.code(e.code === 'conflict' ? 409 : 400).send({ error: e.message, code: e.code });
@@ -455,8 +455,8 @@ export function registerPostsRoutes(ctx: ServerContext): void {
         if (action === 'publish') {
           const state = await posts.getPublishState(tk);
           if (!state) throw new PostError('post not found');
-          const { pair, language, routeVersion } = state;
-          validateForPublish(pair, language);
+          const { pair, language, routeVersion, detailRows } = state;
+          validateForPublish(pair, language, detailRows);
           const analysis = await publicationBody(pair, language);
           if (analysis.foreign.length > 0) throw new PostError(foreignImagesMessage(analysis.foreign.length));
           committed = await posts.publish(tk, { baseUpdatedAt: pair.updatedAt, baseRouteVersion: routeVersion,

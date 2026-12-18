@@ -310,13 +310,21 @@ describe('renderPreviewHtml', () => {
     expect(html).not.toContain('href="https://img.example.com.evil.com');
   });
 
-  it('skips the {0,0} placeholder coordinates and shows real ones', async () => {
+  it('hides outstanding coordinates by the shared rule and shows authored ones, 0/0 included (#705)', async () => {
     const withCoords = await renderPreviewHtml(pair(), 'de', ORIGIN);
     expect(withCoords).toContain('44.4268° N · 26.1025° E');
-    const p = pair();
-    p.shared.coordinates = { lat: 0, lng: 0 };
-    const placeholder = await renderPreviewHtml(p, 'de', ORIGIN);
-    expect(placeholder).not.toContain('0.0000° N');
+    const marked = pair();
+    marked.shared.coordinates = { lat: 0, lng: 0, generated: { v: 1, details: ['coordinates'] } };
+    expect(await renderPreviewHtml(marked, 'de', ORIGIN)).not.toContain('0.0000° N');
+    const markedReal = pair();
+    markedReal.shared.coordinates = { lat: 44.4268, lng: 26.1025, generated: { v: 1, details: ['region', 'coordinates'] } };
+    expect(await renderPreviewHtml(markedReal, 'de', ORIGIN)).not.toContain('44.4268° N');
+    const preChange = pair();
+    preChange.shared = { ...preChange.shared, countryCode: 'xX', coordinates: { lat: 0, lng: 0 } };
+    expect(await renderPreviewHtml(preChange, 'de', ORIGIN)).not.toContain('0.0000° N');
+    const authoredZero = pair();
+    authoredZero.shared.coordinates = { lat: 0, lng: 0 };
+    expect(await renderPreviewHtml(authoredZero, 'de', ORIGIN)).toContain('0.0000° N');
   });
 
   // Issue #124: the schema allows no `style`, so a preview's code block only

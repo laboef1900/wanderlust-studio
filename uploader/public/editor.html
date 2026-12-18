@@ -805,6 +805,7 @@
     <script src="/admin/gallery-metadata-warnings.js"></script>
     <script type="module">
       import './gallery-fence.js';
+      import { EXPEDITION_DETAILS, detailValueMissing, isPlaceholderCountryCode, isProvenance, outstandingDetails, samePoint } from './expedition-details.js';
       'use strict';
       const $ = (id) => document.getElementById(id);
       const editorCopy = EditorCopy.en;
@@ -828,6 +829,32 @@
       let serverDraft = null; // only a complete, uncontended existing-post GET can establish this
       let acknowledgedGeneration = null;
       let saveFeedback = '';
+      // #705: the expedition details whose current input values the author
+      // has affirmed. Only an affirmed, complete value is sent as confirmed,
+      // and readiness reports every other detail as a gap.
+      const affirmed = new Set();
+      // The server pair's shared fields last installed: what a pre-change
+      // local copy (one without `confirmedDetails`) is compared against.
+      let storedShared = null;
+      // A stored XX row without a provenance marker predates #705 for its date
+      // as well: the draft summary keeps not offering that date until the
+      // author touches the (blank) country code, as it did before. A row this
+      // editor saved with XX carries the marker, so its authored date follows
+      // the shared rule and is offered.
+      let placeholderCodeLoaded = false;
+      // The Region a restored copy held without affirming it, kept only while
+      // the stored pair is unknown at that install (it could not be read, or
+      // the story was never saved): a later restore on its own base can still
+      // judge it against that pair. Its select shows blank (see installDetails)
+      // and it goes only into `unfinished.details`, never into a save. Every
+      // later install, a rebase, and the author's own choice or clear of the
+      // select replace it.
+      let recoveredRegion = '';
+      // The server's `detailsRepair` on the loaded pair: nothing shows as
+      // outstanding, yet Publish refuses some requested row (a stray
+      // `generated` key, a secondary row alone outstanding). An explicit Save
+      // is then a real write even on a clean form, until it is acknowledged.
+      let detailsRepair = false;
       function invalidateBaseline() { serverDraft = null; acknowledgedGeneration = null; saveFeedback = ''; }
       function setPostBase(value) {
         if (loadedUpdatedAt !== value) invalidateBaseline();
@@ -1009,17 +1036,20 @@
         rows.push(...describeShared(version?.shared || {}));
         return rows;
       }
-      // The server fills a draft's NOT-NULL shared columns with placeholders the
-      // author never typed (draftWithDefaults: country code XX, region europe,
-      // the save day, coordinates 0/0); the local payload simply omits blanks.
-      // Read both as empty, so only values an author entered can differ.
+      // A stored version reads its outstanding details (#705: generated values
+      // the author never affirmed) as empty, like the local payload's omitted
+      // blanks, so only values an author entered can differ; a pre-change XX
+      // row (no provenance) also hides its date, as it always has. A local
+      // version (it always lists `confirmedDetails`, an empty list included)
+      // is described from its own affirmations, never from stored provenance.
       function describeShared(shared) {
-        const untouched = shared.countryCode === 'XX';
+        const local = Array.isArray(shared.confirmedDetails);
+        const hidden = local ? EXPEDITION_DETAILS.filter((detail) => !shared.confirmedDetails.includes(detail)) : outstandingDetails(shared);
         const point = shared.coordinates;
-        const located = point && Number.isFinite(point.lat) && Number.isFinite(point.lng) && !(point.lat === 0 && point.lng === 0);
+        const located = !hidden.includes('coordinates') && point && Number.isFinite(point.lat) && Number.isFinite(point.lng);
         return [
-          { label: 'Date', value: untouched ? '' : AdminFormat.date(shared.date) },
-          { label: 'Region', value: untouched && shared.region === 'europe' ? '' : AdminFormat.region(shared.region) },
+          { label: 'Date', value: hidden.includes('date') || !local && isPlaceholderCountryCode(shared.countryCode) && !isProvenance(point?.generated) ? '' : AdminFormat.date(shared.date) },
+          { label: 'Region', value: hidden.includes('region') ? '' : AdminFormat.region(shared.region) },
           { label: 'Coordinates', value: located ? point.lat + ', ' + point.lng : '' },
           { label: 'Stops', value: Array.isArray(shared.stops) && shared.stops.length ? AdminFormat.count(shared.stops.length, 'stop') : '' },
         ];
@@ -1071,6 +1101,7 @@
           loadRevisions().catch(() => {});
           refreshAltAudit().catch(() => {});
           setStatus(isPublished ? editorCopy.saveLiveUnchanged : '');
+          detailsRepair = false;
         },
         rebase: (body) => {
           if (needsPostReload || recoveryDraft) throw new Error(editorCopy.reloadFailed);
@@ -1088,6 +1119,7 @@
           url.searchParams.set('tk', currentTk);
           history.replaceState(null, '', url.toString());
           loadBlocked = false;
+          reconcileDetails(body.shared);
           showErr('');
           renderDraftState();
         },
@@ -1507,6 +1539,115 @@
         status: $('countryCoordinatesStatus'), useButton: $('useCountryCenter'),
         copy: editorCopy, lang: 'en',
       });
+
+      // ---- expedition details: affirmation (#705) ----
+      const DETAIL_INPUTS = { date: ['fmDate'], countryCode: ['fmCountryCode'], region: ['fmRegion'], coordinates: ['fmLat', 'fmLng'] };
+      // Complete as an author would mean it: both coordinates, a two-letter
+      // code other than the XX placeholder, a chosen date and region.
+      function detailComplete(detail) {
+        if (detail === 'coordinates') return $('fmLat').value !== '' && $('fmLng').value !== '';
+        const value = $(DETAIL_INPUTS[detail][0]).value.trim();
+        return detail === 'countryCode' ? /^[A-Za-z]{2}$/.test(value) && !isPlaceholderCountryCode(value) : value !== '';
+      }
+      // Typing, choosing or the country lookup's own fill (it dispatches
+      // input) affirms a complete value and withdraws an incomplete one.
+      for (const [detail, ids] of Object.entries(DETAIL_INPUTS)) {
+        for (const id of ids) {
+          for (const type of ['input', 'change']) {
+            $(id).addEventListener(type, () => {
+              if (detailComplete(detail)) affirmed.add(detail);
+              else affirmed.delete(detail);
+              if (detail === 'countryCode') placeholderCodeLoaded = false;
+              if (detail === 'region') recoveredRegion = '';
+            });
+          }
+        }
+      }
+      // A stored version (server pair or revision) installs its authored
+      // details affirmed and its outstanding ones blank. A local copy keeps
+      // every value it holds, sent or kept local in `unfinished`; its own
+      // `confirmedDetails` restores the affirmations exactly, in any order of
+      // events. A copy from before that key is judged only against the stored
+      // version it was based on (`storedIsBase`): a value equal to a detail that
+      // version reports outstanding stays unaffirmed (recovering prose is not
+      // consent to a map point), any other is the author's. Against a newer or
+      // unknown version authorship cannot be told, so every detail stays
+      // unaffirmed and local until entered. Only a story that was never saved
+      // (`neverSaved`) lets such a copy's complete values count as the
+      // author's; an existing story whose stored pair could not be read is
+      // not one, so a later backup never records confirmations nobody made.
+      // Whatever its list says, a copy on its own base that holds the stored
+      // pair's authored value of a detail has that detail affirmed: sending it
+      // back confirmed leaves the pair as it is, while leaving it out would
+      // reset the stored value to a placeholder (a copy frozen as "nothing
+      // affirmed" because the pair could not be read comes back this way).
+      // One exception to "keeps every value it holds" on screen: the Region. A
+      // <select> fires no event when the option it shows is chosen again, so an
+      // unaffirmed region left showing could not be affirmed without first
+      // choosing another one. Its select is blank instead, as a stored
+      // outstanding region's is, and choosing it fires `change`. The value is
+      // kept in the local record (`recoveredRegion`) only when the stored pair
+      // is unknown at this install (it could not be read, or the story was
+      // never saved), so that a later restore on its own base can still judge
+      // it. With the pair known it has no remaining use: on its own base the
+      // rule above was just applied (an outstanding stored region never
+      // matches, a differing one will not match later either), and against a
+      // newer version the rebase adopts the stored region. Keeping it then
+      // would only mark the form unfinished with nothing to finish. Text,
+      // number and date inputs can simply be re-typed.
+      function installDetails(shared, unfinished, { local = false, stored = null, storedIsBase = false, neverSaved = false } = {}) {
+        const outstanding = local ? [] : outstandingDetails(shared);
+        placeholderCodeLoaded = !local && isPlaceholderCountryCode(shared.countryCode) && !isProvenance(shared.coordinates?.generated);
+        const value = (detail) => outstanding.includes(detail) ? undefined : shared[detail] ?? unfinished?.details?.[detail];
+        $('fmDate').value = value('date') || '';
+        $('fmCountryCode').value = value('countryCode') || '';
+        $('fmRegion').value = value('region') || '';
+        const coords = unfinished?.coordinates ?? value('coordinates') ?? {};
+        $('fmLat').value = coords.lat ?? '';
+        $('fmLng').value = coords.lng ?? '';
+        const confirmed = local && Array.isArray(shared.confirmedDetails) ? shared.confirmedDetails : null;
+        const storedOutstanding = local && stored ? outstandingDetails(stored) : [];
+        // The value now in the detail's inputs, not `shared`: a copy with a list
+        // keeps its unaffirmed values in `unfinished`.
+        const sameAsStored = (detail) => detail === 'coordinates'
+          ? samePoint({ lat: parseFloat($('fmLat').value), lng: parseFloat($('fmLng').value) }, stored.coordinates)
+          : $(DETAIL_INPUTS[detail][0]).value.trim().toUpperCase() === String(stored[detail]).toUpperCase();
+        const legacyAuthored = (detail) => stored ? storedIsBase && !(storedOutstanding.includes(detail) && sameAsStored(detail)) : neverSaved;
+        const holdsStoredAuthored = (detail) => storedIsBase && !storedOutstanding.includes(detail) && sameAsStored(detail);
+        affirmed.clear();
+        for (const detail of EXPEDITION_DETAILS) {
+          if (!detailComplete(detail)) continue;
+          const byCopy = confirmed ? confirmed.includes(detail) : !local || legacyAuthored(detail);
+          if (byCopy || holdsStoredAuthored(detail)) affirmed.add(detail);
+        }
+        const unaffirmedRegion = local && !affirmed.has('region');
+        recoveredRegion = unaffirmedRegion && !stored ? $('fmRegion').value : '';
+        if (unaffirmedRegion) $('fmRegion').value = '';
+      }
+      // "Use my copy" onto a newer stored pair: a detail the author affirmed
+      // keeps its local value; every other one adopts the stored value and
+      // status (authored → shown and affirmed, outstanding → blank), so an
+      // unaffirmed recovery value can neither replace another writer's
+      // authored value nor be authored by the next save.
+      function reconcileDetails(stored) {
+        const outstanding = outstandingDetails(stored);
+        for (const detail of EXPEDITION_DETAILS) {
+          if (affirmed.has(detail) && detailComplete(detail)) continue;
+          const value = outstanding.includes(detail) ? undefined : stored[detail];
+          if (detail === 'coordinates') {
+            $('fmLat').value = value?.lat ?? '';
+            $('fmLng').value = value?.lng ?? '';
+          } else $(DETAIL_INPUTS[detail][0]).value = value || '';
+          if (value !== undefined && detailComplete(detail)) affirmed.add(detail);
+          else affirmed.delete(detail);
+        }
+        placeholderCodeLoaded = false;
+        recoveredRegion = '';
+        storedShared = stored;
+        // Describe the adopted values; never fills, never affirms.
+        countryCoords.refresh();
+        updateLocaleChip();
+      }
 
       // ---- key facts (optional rows, per locale) ----
       // A drawn × in the same stroke as the rest of the editor's icons.
@@ -2204,13 +2345,25 @@
         const categories = categoriesRaw ? categoriesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const tags = tagsRaw ? tagsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
         const lat = $('fmLat').value, lng = $('fmLng').value;
-        if (unfinished && Boolean(lat) !== Boolean(lng)) unfinished.coordinates = { lat, lng };
+        // #705: only an affirmed, complete detail is sent. Any other visible
+        // value (a recovered copy not yet affirmed, `xx`, half a point) stays in
+        // this browser's `unfinished` record, so the server keeps or makes the
+        // detail outstanding instead of authoring it. So does a recovered
+        // region, which its select shows blank.
+        const sendable = (detail) => affirmed.has(detail) && detailComplete(detail);
+        if (unfinished && (lat || lng) && !sendable('coordinates')) unfinished.coordinates = { lat, lng };
+        if (unfinished) {
+          for (const detail of ['date', 'countryCode', 'region']) {
+            const typed = $(DETAIL_INPUTS[detail][0]).value || (detail === 'region' ? recoveredRegion : '');
+            if (typed.trim() && !sendable(detail)) (unfinished.details ||= {})[detail] = typed;
+          }
+        }
 
         const shared = {
-          date: $('fmDate').value || undefined,
-          countryCode: $('fmCountryCode').value.trim().toUpperCase() || undefined,
-          region: $('fmRegion').value || undefined,
-          coordinates: lat && lng ? { lat: parseFloat(lat), lng: parseFloat(lng) } : undefined,
+          date: sendable('date') ? $('fmDate').value : undefined,
+          countryCode: sendable('countryCode') ? $('fmCountryCode').value.trim().toUpperCase() : undefined,
+          region: sendable('region') ? $('fmRegion').value : undefined,
+          coordinates: sendable('coordinates') ? { lat: parseFloat(lat), lng: parseFloat(lng) } : undefined,
           stops: collectStops(unfinished),
           route: $('fmRoute').value.trim() || undefined,
           categories,
@@ -2224,6 +2377,9 @@
 
         // Remove undefined keys for a clean payload
         Object.keys(shared).forEach((k) => shared[k] === undefined && delete shared[k]);
+        // #705: affirmed details whose sent value is complete. Always present
+        // (an empty list included), so a local copy records the affirmations.
+        shared.confirmedDetails = EXPEDITION_DETAILS.filter((detail) => affirmed.has(detail) && !detailValueMissing(detail, shared));
 
         function localeObj(loc) {
           const slugFieldId = loc === 'de' ? 'slugFieldDe' : 'slugFieldEn';
@@ -2326,15 +2482,11 @@
         if ($(loc + 'HeroSrc').value.trim() && !$(loc + 'HeroAlt').value.trim()) missing.push('hero alt');
         return missing;
       }
+      // A detail is a gap until the author has affirmed a complete value:
+      // blank, half a point, XX and an unaffirmed visible value all count (#705).
       function tripGaps() {
-        const missing = [];
-        if (!$('fmDate').value.trim()) missing.push('date');
-        if ($('fmCountryCode').value.trim().length !== 2) missing.push('country code');
-        if (!$('fmRegion').value) missing.push('region');
-        const lat = $('fmLat').value;
-        const lng = $('fmLng').value;
-        if (lat === '' || lng === '') missing.push('coordinates');
-        return missing;
+        const labels = { date: 'date', countryCode: 'country code', region: 'region', coordinates: 'coordinates' };
+        return EXPEDITION_DETAILS.filter((detail) => !(affirmed.has(detail) && detailComplete(detail))).map((detail) => labels[detail]);
       }
       // What publishing `locales` still lacks: each of those languages, plus
       // the shared Expedition details.
@@ -2676,16 +2828,18 @@
         copy: editorCopy,
         snapshot: draftSnapshot,
         // Candidates only, each exactly as it would be sent; the stops'
-        // coordinates stay in routeSummary(). A form whose country code is the
-        // server placeholder XX offers no date or default region (describeShared).
+        // coordinates stay in routeSummary(). Only an affirmed date or region
+        // is the author's (#705); a typed placeholder XX code, or a loaded
+        // pre-change XX row without a marker (`placeholderCodeLoaded`), still
+        // offers no date.
         details: (locale) => {
-          const untouched = $('fmCountryCode').value.trim().toUpperCase() === 'XX';
-          const date = $('fmDate').value;
-          const region = $('fmRegion').value;
+          const untouched = placeholderCodeLoaded || isPlaceholderCountryCode($('fmCountryCode').value.trim());
+          const date = affirmed.has('date') ? $('fmDate').value : '';
+          const region = affirmed.has('region') ? $('fmRegion').value : '';
           return {
             date: date && !untouched ? { value: date, label: AdminFormat.date(date) } : null,
             country: $(locale + 'Country').value,
-            region: region && !(untouched && region === 'europe') ? AdminFormat.region(region) : '',
+            region: region ? AdminFormat.region(region) : '',
             route: EditorDraft.routeSummary(collectStops()),
           };
         },
@@ -2800,7 +2954,7 @@
           return false;
         }
         const cleanDraft = direct && !guard.isDirty() && currentTk && !pendingSaves && writeRecovery.settled() && collectDraft();
-        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts
+        if (cleanDraft && !cleanDraft.unfinished && !cleanDraft.galleryAlts && !detailsRepair
           && (acknowledgedGeneration === guard.snapshot() || redundantCopy(cleanDraft, writeRecovery.exportState()))) {
           showErr('');
           setStatus('');
@@ -3338,8 +3492,10 @@
       // Fills the whole form from a PostPair-shaped object (or a {shared,de,en}
       // revision snapshot) — a server post, a local DraftGuard stash, or a
       // restored revision. Every field is overwritten (with '' when absent) so it
-      // never merges with what was already on screen.
-      function populateForm(post) {
+      // never merges with what was already on screen. `options.local` marks a
+      // payload this browser wrote, `options.stored` the pair it was written
+      // over (see installDetails).
+      function populateForm(post, options = {}) {
         ++formVersion;
         // An open Publish dialog describes the form it was built from: a
         // replaced form ends it like Cancel.
@@ -3361,12 +3517,7 @@
         if ($('fmCategories')) $('fmCategories').value = Array.isArray(shared.categories) ? shared.categories.join(', ') : '';
         if ($('fmTags')) $('fmTags').value = Array.isArray(shared.tags) ? shared.tags.join(', ') : '';
 
-        $('fmDate').value = shared.date || '';
-        $('fmCountryCode').value = shared.countryCode || '';
-        $('fmRegion').value = shared.region || '';
-        const coords = post.unfinished?.coordinates ?? shared.coordinates ?? {};
-        $('fmLat').value = coords.lat ?? '';
-        $('fmLng').value = coords.lng ?? '';
+        installDetails(shared, post.unfinished, options);
         $('fmRoute').value = shared.route || '';
         // Unconditional, like every other shared field above: a restore payload
         // without the key must untick the box, not keep the previous post's.
@@ -3468,11 +3619,13 @@
         try {
           isPublished = post.publication?.availability === 'available' ? post.publication.status === 'published' : null;
           populateForm(post);
+          storedShared = post.shared;
+          detailsRepair = post.detailsRepair === true;
         } catch (error) {
           isPublished = wasPublished;
           console.error('Post form population failed', error);
           if (recoveryDraft) {
-            try { populateForm(recoveryDraft); }
+            try { populateForm(recoveryDraft, { local: true }); }
             catch (restoreError) { console.error('Local form restoration failed', restoreError); }
             guard.markDirty();
             guard.stashNow();
@@ -3715,11 +3868,18 @@
           if (choice === 'restore') {
             // Install its actual base (or the unsafe-base block) before any
             // partial population failure can re-stash stale content.
+            // A pre-change copy is judged against the stored pair it was
+            // written over, captured before the restore replaces the baseline,
+            // and only when that pair is the copy's own base version.
+            const storedBeforeRestore = storedShared;
+            const storedBase = stash.recovery?.baseUpdatedAt;
+            const storedIsBase = Boolean(storedBeforeRestore) && typeof storedBase === 'string' && typeof loadedUpdatedAt === 'string'
+              && Date.parse(storedBase) === Date.parse(loadedUpdatedAt);
             const validRecovery = writeRecovery.restore(stash.recovery);
             storyReview?.invalidate();
             let populated = true;
             try {
-              populateForm(stash.payload);
+              populateForm(stash.payload, { local: true, stored: storedBeforeRestore, storedIsBase, neverSaved: !tk && !stash.payload?.translationKey });
             } catch (error) {
               // #332: never offer a mixed server/stash form for saving, and keep
               // the untouched stash (not the mixed form) as what gets re-stashed.
