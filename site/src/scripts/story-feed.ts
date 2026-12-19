@@ -7,13 +7,16 @@ export function enhanceFeed(feed: HTMLElement) {
   const saved = history.state?.storyBatches;
   let visible = Number.isInteger(saved) && saved > 0 ? Math.min(saved, batches.length) : 1;
   if (visible === batches.length) return;
+  let added = 0;
+  for (let i = 1; i < visible; i++) added += batches[i]!.querySelectorAll('a').length;
 
   function reveal(manual: boolean) {
     if (visible === batches.length) return;
     const batch = batches[visible++]!;
     batch.hidden = false;
     const links = batch.querySelectorAll('a');
-    status.textContent = status.dataset.message!.replace('{count}', String(links.length));
+    added += links.length;
+    status.textContent = status.dataset.message!.replace('{count}', String(added));
     if (manual) links[0]?.focus();
     observer.unobserve(button);
     if (visible === batches.length) {

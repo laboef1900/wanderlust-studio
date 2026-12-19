@@ -68,6 +68,7 @@ describe('real built journey privacy and parity contract', () => {
       const prefix = locale === primary ? '/' : `/${locale}/`;
       const base = prefix + (locale === 'de' ? 'rundreisen' : 'journeys') + '/';
       const home = documentOf(await readFile(join(liveDir, prefix.slice(1), 'index.html'), 'utf8'));
+      expect(home.querySelector('main')?.textContent).not.toContain('Phase 2');
       expect([...home.querySelectorAll('[data-journey-stories] a')].map(a => a.getAttribute('href'))).toEqual([prefix + 'a/', prefix + 'c/']);
       expect([...home.querySelectorAll('[data-story-feed] a')].map(a => a.getAttribute('href'))).toEqual([prefix + 'n/']);
       for (const [slug, number, previous, next] of [['a', '1', undefined, 'c'], ['c', '2', 'a', undefined]] as const) {

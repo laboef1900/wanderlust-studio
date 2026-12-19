@@ -15,6 +15,7 @@ import { byLocale, entryNumberOf } from '../../lib/trips';
 import { identity, identityPortrait, identityTagline } from '../../lib/build-identity';
 import { aboutPath, homePath } from '../../lib/paths';
 import { localeAlternates, proseText } from '../../lib/seo';
+import { ABOUT_SEED } from '../../lib/about-seed';
 
 interface Props { locale: Locale; layout: PageLayout }
 const { locale, layout } = Astro.props;
@@ -24,7 +25,8 @@ const featured = trips.find(trip => trip.data.featured) ?? trips[0];
 const { preview, remaining } = journalHome(trips, liveJourneys(await getCollection('journeys'), trips, locale), featured);
 const about = trips.length ? await getEntry('pages', `about/${locale}`) : undefined;
 const portrait = identityPortrait(locale);
-const introduction = about?.rendered?.html ? proseText(about.rendered.html, true) : '';
+const introduction = about?.rendered?.html && about.body?.trim() !== ABOUT_SEED[locale].body
+  ? proseText(about.rendered.html, true) : '';
 const showAuthor = about && (introduction || identity.authorName || identity.aboutRole[locale] || portrait || identity.aboutGear[locale]);
 ---
 <Base title={t('home.title')} description={identityTagline(locale)} locale={locale} layout={layout}
