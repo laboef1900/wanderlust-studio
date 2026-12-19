@@ -13,7 +13,8 @@ import CommentsIsland from '../CommentsIsland.astro';
 import { byLocale, localeOf, pathOf, translationOf, type Trip } from '../../lib/trips';
 import { blogPostingJsonLd, serializeJsonLd } from '../../lib/seo';
 import { buildSiteOrigin } from '../../lib/build-identity';
-import { splitOpening } from '../../lib/story-opening';
+import { storySections } from '../../lib/story-opening';
+import { useTranslations } from '../../i18n/ui';
 import JourneyStrip from '../JourneyStrip.astro';
 import type { JourneyPosition } from '../../lib/journeys';
 import { resizeBodyImages, STORY_BODY_SIZES, STORY_OPENING_SIZES } from '../../lib/body-images';
@@ -27,20 +28,25 @@ interface Props {
 const { trip, journeyPosition, layout } = Astro.props;
 const locale = localeOf(trip);
 const { headings } = await render(trip);
-// The body is one rendered HTML string (postgres-loader.ts renders and
-// sanitises it at sync time; <Content /> would print the same string). It is
-// split here, not in the loader, because the cut is a layout decision: the
-// first section sits beside the rail, the rest runs centred and wider.
-const split = splitOpening(trip.rendered?.html ?? '', headings);
-const opening = resizeBodyImages(split.opening, STORY_OPENING_SIZES);
+const t = useTranslations(locale);
+const split = storySections(trip.rendered?.html ?? '', headings, trip.data.stops);
+const journal = split.kind === 'journal';
+const itinerary = split.kind === 'itinerary';
+const opening = resizeBodyImages(split.opening, journal ? STORY_OPENING_SIZES : STORY_BODY_SIZES);
 const rest = resizeBodyImages(split.rest, STORY_BODY_SIZES);
 
 const all = await getCollection('trips');
 const other = translationOf(trip, all);
 const siblings = byLocale(all, locale);
 const index = siblings.findIndex((s) => s.id === trip.id);
-const newer = index > 0 ? siblings[index - 1] : undefined;
-const older = index < siblings.length - 1 ? siblings[index + 1] : undefined;
+function chronological(candidate: Trip | undefined) {
+  if (!candidate || !journeyPosition) return candidate;
+  const { journey, index: position } = journeyPosition;
+  return journey.members[position - 1]?.id === candidate.id || journey.members[position + 1]?.id === candidate.id
+    ? undefined : candidate;
+}
+const newer = chronological(siblings[index - 1]);
+const older = chronological(siblings[index + 1]);
 
 const PROSE =
   'story-body prose prose-lg dark:prose-invert max-w-none prose-headings:font-extrabold prose-headings:text-heading prose-headings:break-words prose-p:break-words prose-li:break-words prose-a:font-semibold prose-a:text-accent prose-a:no-underline hover:prose-a:underline prose-blockquote:border-l-2 prose-blockquote:border-accent/60 prose-blockquote:bg-heading/[0.02] prose-blockquote:py-3 prose-blockquote:px-5 prose-blockquote:italic prose-blockquote:text-heading';
@@ -79,24 +85,28 @@ const jsonLd = serializeJsonLd(
   <StoryHero trip={trip} locale={locale} otherHref={other ? pathOf(other) : undefined} />
 
   <div class="mx-auto max-w-3xl px-5 pt-5 pb-10 sm:pt-6 lg:max-w-6xl">
-    <div class="story-reading">
-      {/* The opening spread: the first section beside the rail (contents, key
-          facts, route map). Below lg the spread and both rail wrappers are
-          `display: contents`, so these are the same three disclosures stacked
-          above the article they always were, and the sticky strip's
-          containing block stays .story-reading — the whole story. From lg the
-          rail floats beside the opening and sticks only when its full stack
-          fits the viewport; the disclosures start open. */}
-      <div class="story-spread">
-        <div class="story-rail">
-          <div class="story-rail__stack">
+    {journeyPosition && (
+      <div class="mx-auto mb-6 flex max-w-story-wide flex-wrap items-center gap-x-4 border-b border-heading/15 pb-3">
+        <a href={journeyPosition.journey.path} class="inline-flex min-h-11 items-center font-semibold break-words text-heading underline underline-offset-4 hover:text-accent">
+          {journeyPosition.journey.entry.data.title}
+        </a>
+        <span class="font-mono text-xs tracking-log text-heading/75 uppercase">
+          {t('journey.position').replace('{number}', String(journeyPosition.index + 1)).replace('{count}', String(journeyPosition.journey.members.length))}
+        </span>
+      </div>
+    )}
+    <div class="story-reading" data-story-layout={split.kind}>
+      {itinerary && <div class="mx-auto max-w-story-wide"><StoryMiniMap trip={trip} locale={locale} expanded /></div>}
+      <div class={journal ? 'story-spread' : 'mx-auto max-w-3xl'}>
+        <div class:list={{ 'story-rail': journal }}>
+          <div class={journal ? 'story-rail__stack' : 'mb-8'}>
             <Toc headings={headings} locale={locale} />
             {
               trip.data.keyFacts && (
                 <KeyFacts facts={trip.data.keyFacts} country={trip.data.country} locale={locale} />
               )
             }
-            <StoryMiniMap trip={trip} locale={locale} />
+            {!itinerary && <StoryMiniMap trip={trip} locale={locale} />}
           </div>
         </div>
         {/* Inline and synchronous, so the rail is open before first paint on a
@@ -120,7 +130,8 @@ const jsonLd = serializeJsonLd(
         <article
           class:list={[
             PROSE,
-            'lg:w-story-column [&>p:first-of-type]:first-letter:float-left [&>p:first-of-type]:first-letter:mr-3 [&>p:first-of-type]:first-letter:text-5xl [&>p:first-of-type]:first-letter:font-extrabold [&>p:first-of-type]:first-letter:text-accent',
+            journal && 'lg:w-story-column',
+            '[&>p:first-of-type]:first-letter:float-left [&>p:first-of-type]:first-letter:mr-3 [&>p:first-of-type]:first-letter:text-5xl [&>p:first-of-type]:first-letter:font-extrabold [&>p:first-of-type]:first-letter:text-accent',
           ]}
           set:html={opening}
         />
@@ -137,10 +148,12 @@ const jsonLd = serializeJsonLd(
         divider and prev/next nav, outside the prose articles. Trip reports only. */}
     <CommentsIsland locale={locale} translationKey={trip.data.translationKey} />
 
-    <div class="mx-auto mt-12 lg:max-w-story-wide">
-      <RouteDivider />
-      <StoryPagination older={older} newer={newer} locale={locale} />
-    </div>
+    {(older || newer) && (
+      <div class="mx-auto mt-12 lg:max-w-story-wide">
+        <RouteDivider />
+        <StoryPagination older={older} newer={newer} locale={locale} />
+      </div>
+    )}
   </div>
 </Base>
 

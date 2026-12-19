@@ -1,0 +1,42 @@
+---
+import StoryCard from './StoryCard.astro';
+import type { LiveJourney } from '../lib/journeys';
+import type { Trip } from '../lib/trips';
+import { useTranslations } from '../i18n/ui';
+
+interface Props { journey: LiveJourney; members?: Trip[]; start?: number; cover?: Trip }
+const { journey, members = journey.members, start = 0, cover } = Astro.props;
+const t = useTranslations(journey.locale);
+const columns = Math.min(3, members.length);
+---
+<ol role="list" class="mt-6 grid gap-x-5" data-journey-stories style={`--columns:${columns}`}>
+  {members.map((trip, index) => (
+    <li class:list={['relative min-w-0 pb-10', {
+      connect: index + 1 < members.length && (index + 1) % columns !== 0,
+      finish: start + index + 1 === journey.members.length,
+    }]}>
+      <p class="mb-3 font-mono text-xs tracking-log text-heading uppercase">
+        {t('journey.position').replace('{number}', String(start + index + 1)).replace('{count}', String(journey.members.length))}
+      </p>
+      <div class="sm:h-64">
+        <StoryCard trip={trip} span={{ sm: 3, lg: columns === 3 ? 2 : 3, lgRows: 1 }} cover={trip.id === cover?.id} />
+      </div>
+    </li>
+  ))}
+</ol>
+<style>
+  li::before, li::after { content: ''; position: absolute; left: 50%; color: var(--color-accent); }
+  li::before {
+    bottom: 14px; width: 12px; height: 12px; border: 2px solid; border-radius: 50%;
+    background: var(--color-canvas); transform: translateX(-50%); z-index: 1;
+  }
+  li.finish::before, li:focus-within::before, li:hover::before { background: currentColor; }
+  @media (width < 48rem) {
+    li::after { bottom: 0; height: 40px; border-left: 1px dashed; }
+    li:last-child::after { bottom: 20px; height: 20px; }
+  }
+  @media (width >= 48rem) {
+    ol { grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); }
+    li.connect::after { bottom: 20px; width: calc(100% + 1.25rem); border-top: 1px dashed; }
+  }
+</style>

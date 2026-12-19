@@ -3,7 +3,7 @@ import { getCollection } from 'astro:content';
 import Base from '../../layouts/Base.astro';
 import type { PageLayout } from '../../lib/site-inventory';
 import RemoteImage from '../RemoteImage.astro';
-import StoryCard from '../StoryCard.astro';
+import JourneyCards from '../JourneyCards.astro';
 import JourneyMap from '../JourneyMap.astro';
 import { journeyAlternates, type LiveJourney } from '../../lib/journeys';
 import { journeysIndexPath } from '../../lib/paths';
@@ -28,12 +28,7 @@ const paragraphs = intro.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).f
     </header>
     <section class="mt-12 sm:mt-16" aria-labelledby="journey-stories-heading">
       <h2 id="journey-stories-heading" class="text-2xl font-extrabold text-heading">{t('journey.stories')}</h2>
-      <ol class="mt-6 grid gap-8 sm:grid-cols-2" data-journey-stories>
-        {journey.members.map((trip, index) => <li class="min-w-0">
-          <p class="mb-3 font-mono text-xs tracking-log text-heading uppercase">{t('journey.position').replace('{number}', String(index + 1)).replace('{count}', String(journey.members.length))}</p>
-          <div class="sm:h-[22rem]"><StoryCard trip={trip} span={{ sm: 3, lg: 3, lgRows: 1 }} /></div>
-        </li>)}
-      </ol>
+      <JourneyCards journey={journey} />
     </section>
     <JourneyMap journey={journey} />
   </div>

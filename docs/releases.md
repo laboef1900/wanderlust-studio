@@ -6,6 +6,22 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.30.0 — travel journal** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.30.0`).
+
+- The homepage connects published journey stops, introduces the author from
+  the edited About page and reveals older stories as readers scroll. Without
+  JavaScript, all stories remain available (#750).
+- Stories automatically use an itinerary for two or more visible stops, a
+  photo essay for two or more galleries otherwise, or the journal layout.
+  Published URLs stay the same.
+- **Upgrade:** No schema, data or settings migration. After publication, set
+  `IMAGE_TAG=0.30.0`, follow the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery)
+  and rebuild the site to publish the new layouts. Review the first paragraph
+  of each localized About page before rebuilding.
+- **Recovery:** Backup format unchanged (writer v15, readers v1–v15). Capture
+  a matched recovery set before upgrading. **Roll-forward only; no supported downgrade.**
+
 **v0.29.3 — security and dependency updates** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.29.3`).
 

@@ -1381,6 +1381,11 @@ const de = {
   'home.mapTeaser.chartLabel':
     'Reiseziele, eingezeichnet auf einer Karte mit Küstenlinien und einem Gradnetz aus Längen- und Breitengraden',
   'home.allStories': 'Alle Reiseberichte',
+  'home.moreStories': 'Weitere Reiseberichte',
+  'home.viewJourney': 'Reise entdecken',
+  'home.greeting': 'Hallo, ich bin {name}.',
+  'home.loadMore': 'Ältere Beiträge laden',
+  'home.added': 'Insgesamt nachgeladene Reiseberichte: {count}',
   'home.filter.all': 'Alle',
   'home.readStory': 'Geschichte lesen',
   'map.title': 'Reisekarte',
@@ -2968,6 +2973,11 @@ const en: Record<UIKey, string> = {
   'home.mapTeaser.chartLabel':
     'Destinations plotted on a map of coastlines with a grid of latitude and longitude',
   'home.allStories': 'All travel stories',
+  'home.moreStories': 'More travel stories',
+  'home.viewJourney': 'Explore the journey',
+  'home.greeting': 'Hi, I’m {name}.',
+  'home.loadMore': 'Load older stories',
+  'home.added': 'Total additional stories loaded: {count}',
   'home.filter.all': 'All',
   'home.readStory': 'Read the story',
   'map.title': 'Travel map',

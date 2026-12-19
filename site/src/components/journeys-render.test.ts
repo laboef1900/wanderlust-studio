@@ -87,7 +87,7 @@ describe('journey public HTML consumers', () => {
     expect(document.querySelector('main')!.textContent).toContain(ui.de['journey.mapNote']);
     expect(fallback.textContent).not.toContain('Not on overview');
   });
-  it('adds one distinct strip while keeping the actual chronological pager unchanged', async () => {
+  it('keeps chronological links except those already offered by the journey', async () => {
     content.trips = [tripFixture('a'), tripFixture('c'), tripFixture('nonmember')];
     content.journeys = [journeyFixture()];
     const positions = journeyPositions(liveJourneys(content.journeys, content.trips, 'de'), content.journeys);
@@ -97,7 +97,9 @@ describe('journey public HTML consumers', () => {
       const before = await render(false); const after = await render(true);
       const baseline = documentOf(before); const current = documentOf(after);
       const selector = `nav[aria-label="${ui.de['story.pagination']}"]`;
-      expect(current.querySelector(selector)?.outerHTML).toBe(baseline.querySelector(selector)?.outerHTML);
+      const links = (doc: typeof current) => [...doc.querySelectorAll(`${selector} a`)].map(a => a.getAttribute('href'));
+      const adjacent = [...current.querySelectorAll('[data-journey-previous], [data-journey-next]')].map(a => a.getAttribute('href'));
+      expect(links(current)).toEqual(links(baseline).filter(path => !adjacent.includes(path)));
       if (trip.data.translationKey === 'nonmember') { expect(after).toBe(before); continue; }
       expect(current.querySelectorAll('[data-journey-strip]')).toHaveLength(1);
       expect(current.querySelector('[data-journey-strip] a')?.getAttribute('href')).toBe('/rundreisen/expedition/');
