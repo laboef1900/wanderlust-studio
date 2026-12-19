@@ -44,7 +44,8 @@ const titleSize = [
 // decorative here too (the <h3> below announces it), but a real description of
 // the photograph is the only photographic content a screen-reader user can get
 // from this index, so it is no longer thrown away.
-const alt = heroAltOf(trip);
+const alternate = cover ? trip.data.titleImage : undefined;
+const alt = alternate ? alternate.alt : heroAltOf(trip);
 ---
 
 <a
@@ -85,7 +86,7 @@ const alt = heroAltOf(trip);
       caption, as the lead always did. */}
   <div class:list={['overflow-hidden sm:h-full', cover ? 'relative sm:static' : '']}>
     <RemoteImage
-      image={trip.data.heroImage}
+      image={alternate ?? trip.data.heroImage}
       alt={alt}
       sizes={cardSizes(span)}
       class={[

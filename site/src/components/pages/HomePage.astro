@@ -1,115 +1,83 @@
 ---
-import { getCollection } from 'astro:content';
+import { getCollection, getEntry } from 'astro:content';
 import Base from '../../layouts/Base.astro';
 import type { PageLayout } from '../../lib/site-inventory';
 import FeaturedHero from '../FeaturedHero.astro';
 import MapTeaser from '../MapTeaser.astro';
 import RegionFilter from '../RegionFilter.astro';
-import StoryGrid from '../StoryGrid.astro';
+import StoryFeed from '../StoryFeed.astro';
+import JourneyCards from '../JourneyCards.astro';
+import RemoteImage from '../RemoteImage.astro';
+import { liveJourneys } from '../../lib/journeys';
+import { journalHome } from '../../lib/journal-home';
 import { useTranslations, type Locale } from '../../i18n/ui';
 import { byLocale, entryNumberOf } from '../../lib/trips';
-import { identityTagline } from '../../lib/build-identity';
-import { homePath } from '../../lib/paths';
-import { localeAlternates } from '../../lib/seo';
+import { identity, identityPortrait, identityTagline } from '../../lib/build-identity';
+import { aboutPath, homePath } from '../../lib/paths';
+import { localeAlternates, proseText } from '../../lib/seo';
 
-interface Props {
-  locale: Locale;
-  layout: PageLayout;
-}
-
+interface Props { locale: Locale; layout: PageLayout }
 const { locale, layout } = Astro.props;
 const t = useTranslations(locale);
-// `byLocale` sorts newest-first (trips.ts: `b.data.date - a.data.date`), so
-// `trips[0]` is the newest story and is the fallback cover.
 const trips = byLocale(await getCollection('trips'), locale);
-// @ai-note The cover is an EDITORIAL choice, not "whatever was published last":
-// `featured` (content.config.ts) lets the author nominate the photograph the
-// front door leads with. Uniqueness is deliberately not enforced anywhere —
-// several posts may carry the flag and the newest of them wins, which is why
-// this is a `find` over a newest-first list rather than a lookup that could
-// fail. No flag at all = the newest story, i.e. the pre-#209 behaviour.
-const flagged = trips.findIndex((t) => t.data.featured);
-const coverIndex = flagged >= 0 ? flagged : 0;
-const featured = trips[coverIndex];
-/*
-  @ai-note Section order is the argument this page makes, and it was backwards.
-  The map band used to sit directly under the hero, so the first thing a scroll
-  revealed on a photography-led front door was not another photograph but the
-  stat line at 12px — a credentials claim answering a question nobody has asked
-  yet, measured occupying the bottom 270px of a 1440x900 first viewport. It now
-  closes the page instead, where "where has he been" is a question the visitor
-  actually holds after browsing the index, and where its navy runs into the
-  footer's navy as one dark base.
-
-  What used to close the page — a centred about teaser whose final call was the
-  smallest link on it, pointing away from the only action this page exists to
-  produce — is gone. Its gear line, the most credible sentence here for a
-  photography audience, moved into the footer's identity column where it sits
-  in the same mono register as the logline; the About page itself is linked
-  from the nav and from the footer.
-
-  RouteDivider went with it. One dashed rule between two sections that already
-  meet at a hard canvas/navy edge was a motif asserting itself rather than
-  dividing anything.
-*/
+const featured = trips.find(trip => trip.data.featured) ?? trips[0];
+const { preview, remaining } = journalHome(trips, liveJourneys(await getCollection('journeys'), trips, locale), featured);
+const about = trips.length ? await getEntry('pages', `about/${locale}`) : undefined;
+const portrait = identityPortrait(locale);
+const introduction = about?.rendered?.html ? proseText(about.rendered.html, true) : '';
+const showAuthor = about && (introduction || identity.authorName || identity.aboutRole[locale] || portrait || identity.aboutGear[locale]);
 ---
-
-<Base
-  title={t('home.title')}
-  description={identityTagline(locale)}
-  locale={locale}
-  layout={layout}
-  alternates={localeAlternates(homePath)}
-  image={featured?.data.heroImage}
->
-  {
-    /*
-      @ai-warning FeaturedHero owns the document's <h1> (the site tagline), so
-      a homepage WITHOUT a cover story would otherwise ship no <h1> at all —
-      and that is a reachable state, not a hypothetical: it is exactly what a
-      fresh install renders. The masthead below is the same line at the same
-      level, which is why it is a fallback rather than a second banner.
-    */
-    featured ? (
-      <FeaturedHero trip={featured} number={entryNumberOf(featured, trips)} />
-    ) : (
-      <section class="border-b border-heading/10 bg-canvas">
-        <div class="mx-auto max-w-6xl px-5 py-16">
-          <h1 class="text-2xl font-extrabold text-heading [overflow-wrap:anywhere] sm:text-3xl">{identityTagline(locale)}</h1>
-        </div>
-      </section>
-    )
-  }
-  {/*
-      @ai-warning The grid gets EVERY story, the hero included. It used to get
-      `rest` — everything but the hero — under a heading reading "all travel
-      stories" beside a chip counting `trips.length`, so the section claimed 9
-      and held 8, and the one story it omitted was the newest: exactly the one
-      the site most wants opened. (An older revision had the opposite bug, the
-      grid repeating the hero as a second full-size tile; the fix for that was
-      to exclude it, which bought this one.) The hero is a promotion of one of
-      the grid's own entries rather than a twin of it, the way a lead story
-      also appears in the index below it — and the count is true by
-      construction, with nothing to keep in sync. `coverIndex` hands the desktop
-      lead tile to another story and makes the cover a compact mobile index
-      entry. The collection stays complete and chronological without showing
-      the opening photograph at full size twice in succession.
-
-      @ai-note This section is NOT gated on `trips.length > 0` any more.
-      StoryGrid has an authored empty state and the gate made it unreachable,
-      so a site with nothing published rendered a homepage with no photograph,
-      no grid and no explanation — just a navy band reading "0 Reisen · 0
-      Länder · 0 Kontinente". The band itself is gated instead: with no trips
-      the chart emits nothing and the stat line is the only thing left in it.
-    */}
-  <section id="stories" class="mx-auto max-w-6xl px-5 py-12 sm:py-16">
+<Base title={t('home.title')} description={identityTagline(locale)} locale={locale} layout={layout}
+  alternates={localeAlternates(homePath)} image={featured?.data.heroImage}>
+  {featured ? <FeaturedHero trip={featured} number={entryNumberOf(featured, trips)} /> : (
+    <section class="border-b border-heading/10 bg-canvas">
+      <div class="mx-auto max-w-6xl px-5 py-16">
+        <h1 class="text-2xl font-extrabold text-heading [overflow-wrap:anywhere] sm:text-3xl">{identityTagline(locale)}</h1>
+      </div>
+    </section>
+  )}
+  <section id="stories" class="mx-auto max-w-6xl px-5 py-8 sm:py-12">
     <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
       <h2 class="text-2xl font-extrabold text-heading sm:text-3xl">{t('home.allStories')}</h2>
       {trips.length > 0 && <RegionFilter locale={locale} />}
     </div>
-    <div class="mt-8">
-      <StoryGrid trips={trips} locale={locale} coverIndex={coverIndex} />
-    </div>
+    {preview && (
+      <section class="mt-10">
+        <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <h2 class="text-2xl font-extrabold break-words text-heading sm:text-3xl">{preview.journey.entry.data.title}</h2>
+          <a href={preview.journey.path} class="inline-flex min-h-11 items-center text-sm font-semibold text-accent hover:underline">
+            {t('home.viewJourney')} <span aria-hidden="true" class="ml-2">→</span>
+          </a>
+        </div>
+        <JourneyCards {...preview} cover={featured} />
+      </section>
+    )}
+    {showAuthor && (
+      <section class="mt-10 grid items-center gap-6 border-y border-heading/15 py-10 [overflow-wrap:anywhere] md:grid-cols-[2fr_3fr]">
+        <div class="flex items-center gap-5">
+          {portrait && <RemoteImage image={portrait} sizes="80px" class="size-20 rounded-xl object-cover" loading="lazy" />}
+          <div>
+            <h2 class="text-2xl font-extrabold text-heading">
+              {identity.authorName ? t('home.greeting').replace('{name}', () => identity.authorName) : (
+                <a href={aboutPath(locale)} class="hover:text-accent">{t('about.title')} →</a>
+              )}
+            </h2>
+            {identity.aboutRole[locale] && <p class="mt-1 text-sm">{identity.aboutRole[locale]}</p>}
+            {identity.authorName && <a href={aboutPath(locale)} class="inline-flex min-h-11 items-center text-sm font-semibold text-accent hover:underline">{t('about.title')} →</a>}
+          </div>
+        </div>
+        <div>
+          {introduction && <p class="text-lg leading-relaxed">{introduction}</p>}
+          {identity.aboutGear[locale] && <p class="mt-3 font-mono text-xs tracking-log text-heading/75 uppercase">{identity.aboutGear[locale]}</p>}
+        </div>
+      </section>
+    )}
+    {(remaining.length > 0 || trips.length === 0) && (
+      <div class="mt-8">
+        {preview && <h2 class="mb-6 text-2xl font-extrabold text-heading sm:text-3xl">{t('home.moreStories')}</h2>}
+        <StoryFeed trips={remaining} locale={locale} cover={featured} />
+      </div>
+    )}
   </section>
   {trips.length > 0 && <MapTeaser locale={locale} />}
 </Base>

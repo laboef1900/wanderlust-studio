@@ -263,6 +263,17 @@ describe('initGalleries — lightbox', () => {
     expect(liveText()).toBe('Photo 2 of 2');
   });
 
+  it('keeps keyboard navigation inside the dialog at either endpoint', () => {
+    mountJustified(2);
+    initGalleries(document, labels);
+    click(photos()[0]!);
+    lbButton('next')!.focus();
+    press('ArrowRight');
+    expect(document.activeElement).toBe(lbButton('prev'));
+    press('ArrowLeft');
+    expect(document.activeElement).toBe(lbButton('next'));
+  });
+
   it('hides both arrows for a one-photo gallery', () => {
     mountJustified(1);
     initGalleries(document, labels);

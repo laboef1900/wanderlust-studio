@@ -17,9 +17,7 @@ interface Props {
 
 const { trips, locale, coverIndex } = Astro.props;
 const t = useTranslations(locale);
-// The cover story stays in the grid (see HomePage.astro's @ai-warning) but must
-// not ALSO hold the 4×2 lead tile, or the page paints the same photograph
-// twice at poster size within one and a half viewports.
+// A cover in a two-card homepage batch must not create a second poster.
 const spans = demoteCover(storyGridSpans(trips.length), coverIndex ?? -1);
 
 // @ai-warning Do NOT put `content-visibility: auto` on the card grid. It implies
@@ -79,7 +77,7 @@ const LG_COL: Record<number, string> = {
             'min-w-0',
             SM_COL[span.sm],
             LG_COL[span.lg],
-            span.lgRows === 2 ? 'lg:row-span-2' : '',
+            span.lgRows === 2 && (coverIndex === undefined || coverIndex < 0) ? 'lg:row-span-2' : '',
           ]
             .filter(Boolean)
             .join(' ')}

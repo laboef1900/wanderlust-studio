@@ -191,8 +191,12 @@ function createLightbox(labels: GalleryLabels): Lightbox | null {
     });
     // Clamped rather than wrapping, so the announced position never lies about
     // where the end is.
+    const focused = dialog.ownerDocument.activeElement;
     prev.disabled = index === 0;
     next.disabled = index === slides.length - 1;
+    // Disabling the focused control can move focus outside the dialog in WebKit.
+    if (focused === next && next.disabled) prev.focus();
+    if (focused === prev && prev.disabled) next.focus();
     const single = slides.length < 2;
     prev.hidden = single;
     next.hidden = single;
