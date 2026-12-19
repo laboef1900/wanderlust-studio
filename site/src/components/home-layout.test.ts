@@ -7,10 +7,12 @@ import { ui } from '../i18n/ui';
 import { siteLanguage } from '../lib/site-language';
 import { buildSiteInventory } from '../lib/site-inventory';
 
-const content = vi.hoisted(() => ({ trips: [] as Trip[] }));
+const content = vi.hoisted(() => ({ trips: [] as Trip[], bio: '' }));
 vi.mock('astro:content', () => ({
   getCollection: async (name: string) => (name === 'trips' ? content.trips : []),
-  getEntry: async () => undefined,
+  getEntry: async (collection: string) => collection === 'pages' && content.bio
+    ? { body: content.bio, rendered: { html: `<p>${content.bio}</p><p>Second paragraph</p>` } }
+    : undefined,
   render: async () => ({ headings: [] }),
 }));
 
@@ -43,10 +45,22 @@ function makeTrip(slug: string, title: string, coords: { lat: number; lng: numbe
 afterEach(async () => {
   vi.unstubAllEnvs();
   content.trips = [];
+  content.bio = '';
   await Promise.all(windows.splice(0).map((w) => w.happyDOM.close()));
 });
 
 describe('HomePage navigation and MapTeaser pins', () => {
+  it('still introduces the author with the first paragraph of an edited About page', async () => {
+    vi.stubEnv('SITE_LANGUAGE_JSON', JSON.stringify({ primary: 'en', locales: ['en'] }));
+    content.trips = [makeTrip('rhodes', 'Rhodes', { lat: 36, lng: 28 })];
+    content.bio = 'Phase 2 of my journey started in Rhodes.';
+    const container = await AstroContainer.create();
+    const layout = buildSiteInventory({ trips: content.trips, pages: [], journeys: [], navigation: undefined }, siteLanguage()).layout;
+    const doc = documentOf(await container.renderToString(HomePage, { props: { locale: 'en', layout } }));
+    expect(doc.querySelector('#stories')?.textContent).toContain(content.bio);
+    expect(doc.querySelector('#stories')?.textContent).not.toContain('Second paragraph');
+  });
+
   it('offers region navigation and links map pins with full accessible titles', async () => {
     vi.stubEnv('SITE_LANGUAGE_JSON', JSON.stringify({ primary: 'en', locales: ['en'] }));
     const tripA = makeTrip('bucharest', '4-day travel report: Bucharest', { lat: 44.4268, lng: 26.1025 });

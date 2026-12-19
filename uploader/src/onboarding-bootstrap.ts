@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { lstat, opendir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { ABOUT_SEED, REGIONS, ensureSchema, ensureOnboardingSchema, type DbClient, type DbPool } from './db.js';
+import { REGIONS, ensureSchema, ensureOnboardingSchema, type DbClient, type DbPool } from './db.js';
+import { ABOUT_SEED } from '../../site/src/lib/about-seed.js';
 import { identityFromRow, seedSiteIdentity, type IdentityRow } from './site-identity.js';
 import { neutralIdentity } from '../../site/src/lib/site-identity.js';
 import { readOnboardingState, type RetiredReason } from './onboarding.js';

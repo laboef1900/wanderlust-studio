@@ -1,21 +1,11 @@
 import pg from 'pg';
 import { DEFAULT_NAVIGATION } from '../../site/src/lib/navigation.js';
+import { ABOUT_SEED } from '../../site/src/lib/about-seed.js';
 
 const { Pool } = pg;
 export type DbPool = pg.Pool;
 /** A checked-out connection (`pool.connect()`), for multi-statement transactions. */
 export type DbClient = pg.PoolClient;
-
-export const ABOUT_SEED = {
-  de: {
-    title: 'Über mich',
-    body: 'Hier teile ich meine Leidenschaft fürs Reisen — Geschichten und Erinnerungen von den belebten Straßen Europas bis zu den geheimnisvollen Pfaden Südamerikas. Der vollständige Über-mich-Text wird in Phase 2 von der bestehenden Seite migriert.',
-  },
-  en: {
-    title: 'About me',
-    body: 'Here I share my passion for travelling — stories and memories from the bustling streets of Europe to the mysterious trails of South America. The full about text will be migrated from the existing site in Phase 2.',
-  },
-};
 
 export const APP_POOL_TIMEOUTS = {
   connectionTimeoutMillis: 10_000,

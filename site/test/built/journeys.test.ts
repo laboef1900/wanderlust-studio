@@ -55,7 +55,9 @@ describe('real built journey privacy and parity contract', () => {
       }
     }
     const memberFiles = new Set(locales.flatMap((locale) => ['a', 'c'].map((slug) => `${locale === primary ? '' : locale + '/'}${slug}/index.html`)));
+    const homes = new Set(locales.map(locale => `${locale === primary ? '' : locale + '/'}index.html`));
     for (const file of beforeFiles.filter((file) => /\.(html|xml)$/.test(file) && !file.startsWith('sitemap') && !memberFiles.has(file))) {
+      if (homes.has(file)) continue;
       expect(normalized(await readFile(join(liveDir, file), 'utf8')), `${name}/${file} changed`).toBe(normalized(await readFile(join(beforeDir, file), 'utf8')));
     }
     const sitemap = documentOf(await readFile(join(liveDir, 'sitemap-0.xml'), 'utf8'), true);
@@ -65,6 +67,10 @@ describe('real built journey privacy and parity contract', () => {
     for (const locale of locales) {
       const prefix = locale === primary ? '/' : `/${locale}/`;
       const base = prefix + (locale === 'de' ? 'rundreisen' : 'journeys') + '/';
+      const home = documentOf(await readFile(join(liveDir, prefix.slice(1), 'index.html'), 'utf8'));
+      expect(home.querySelector('main')?.textContent).not.toContain('Phase 2');
+      expect([...home.querySelectorAll('[data-journey-stories] a')].map(a => a.getAttribute('href'))).toEqual([prefix + 'a/', prefix + 'c/']);
+      expect([...home.querySelectorAll('[data-story-feed] a')].map(a => a.getAttribute('href'))).toEqual([prefix + 'n/']);
       for (const [slug, number, previous, next] of [['a', '1', undefined, 'c'], ['c', '2', 'a', undefined]] as const) {
         const file = `${prefix.slice(1)}${slug}/index.html`;
         const current = documentOf(await readFile(join(liveDir, file), 'utf8'));
@@ -76,7 +82,8 @@ describe('real built journey privacy and parity contract', () => {
         expect(strip.querySelector('[data-journey-previous]')?.getAttribute('href')).toBe(previous ? prefix + previous + '/' : undefined);
         expect(strip.querySelector('[data-journey-next]')?.getAttribute('href')).toBe(next ? prefix + next + '/' : undefined);
         const pager = `nav[aria-label="${locale === 'de' ? 'Weitere Geschichten' : 'More stories'}"]`;
-        expect(normalized(current.querySelector(pager)!.outerHTML)).toBe(normalized(before.querySelector(pager)!.outerHTML));
+        const links = (doc: typeof current) => [...doc.querySelectorAll(`${pager} a`)].map(a => a.getAttribute('href'));
+        expect(links(current)).toEqual(links(before).filter(path => path !== prefix + (previous ?? next) + '/'));
         expect(current.body.textContent?.match(/N°\s*\d+/g)).toEqual(before.body.textContent?.match(/N°\s*\d+/g));
       }
       const page = documentOf(await readFile(join(liveDir, base.slice(1), 'expedition/index.html'), 'utf8'));

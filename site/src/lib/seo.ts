@@ -23,8 +23,8 @@ const nonProseTags: Record<string, true> = {
   style: true,
 };
 
-/** First rendered paragraphs before image decoration, excluding media/captions and code. */
-export function proseDescription(html: string, fallback: string): string {
+/** Extract text, never markup, for the homepage introduction and page descriptions. */
+export function proseText(html: string, firstParagraphOnly = false): string {
   const parts: string[] = [];
   function collect(node: Root | RootContent, inParagraph = false): void {
     if (node.type === 'text') {
@@ -38,11 +38,19 @@ export function proseDescription(html: string, fallback: string): string {
       if (node.tagName === 'br' && inParagraph) parts.push(' ');
       inParagraph ||= node.tagName === 'p';
     }
-    for (const child of node.children) collect(child, inParagraph);
-    if (node.type === 'element' && node.tagName === 'p') parts.push(' ');
+    for (const child of node.children) {
+      collect(child, inParagraph);
+      if (firstParagraphOnly && !inParagraph && parts.length) break;
+    }
+    if (node.type === 'element' && node.tagName === 'p' && parts.length) parts.push(' ');
   }
   collect(htmlParser.parse(html));
-  const plain = parts.join('').replace(/\s+/g, ' ').trim();
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+/** First rendered paragraphs before image decoration, excluding media/captions and code. */
+export function proseDescription(html: string, fallback: string): string {
+  const plain = proseText(html);
   if (plain.length <= 150) return plain || fallback;
   const boundary = plain.lastIndexOf(' ', 150);
   return boundary > 0 ? plain.slice(0, boundary) : fallback;

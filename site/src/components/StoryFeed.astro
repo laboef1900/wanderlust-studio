@@ -1,0 +1,30 @@
+---
+import StoryGrid from './StoryGrid.astro';
+import type { Trip } from '../lib/trips';
+import { useTranslations, type Locale } from '../i18n/ui';
+
+interface Props { trips: Trip[]; locale: Locale; cover?: Trip }
+const { trips, locale, cover } = Astro.props;
+const t = useTranslations(locale);
+// Each batch tiles the full grid width even before the next batch is revealed.
+const batches = [trips.slice(0, 2)];
+for (let i = 2; i < trips.length; i += 3) batches.push(trips.slice(i, i + 3));
+---
+<div data-story-feed class="grid gap-6 sm:gap-4">
+  {batches.map(batch => (
+    <div data-batch>
+      <StoryGrid trips={batch} locale={locale} coverIndex={batch.findIndex(trip => trip.id === cover?.id)} />
+    </div>
+  ))}
+  {batches.length > 1 && (
+    <div class="text-center" hidden data-feed-controls>
+      <button type="button" class="min-h-11 px-4 text-sm font-semibold text-accent underline underline-offset-4">{t('home.loadMore')}</button>
+      <span role="status" class="sr-only" data-message={t('home.added')}></span>
+    </div>
+  )}
+</div>
+<script>
+  import { enhanceFeed } from '../scripts/story-feed';
+  const feed = document.querySelector<HTMLElement>('[data-story-feed]');
+  if (feed) enhanceFeed(feed);
+</script>
