@@ -6,6 +6,12 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.30.1 — version-only patch** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.30.1`).
+
+Both packages move to 0.30.1. No application, dependency or schema changes
+from v0.30.0. Existing installations can skip this update.
+
 **v0.30.0 — travel journal** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.30.0`).
 
