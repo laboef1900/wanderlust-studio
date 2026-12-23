@@ -6,6 +6,14 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.30.2 — HTML parser security patch** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.30.2`).
+
+Updates `parse5` from 7.3.0 to 8.1.1 and `hast-util-from-html` from 2.0.3 to
+2.1.0 in the site build (#755). This fixes a high-severity denial of service in
+the parser that processes post HTML. No application or schema changes from
+v0.30.1. Set `IMAGE_TAG=0.30.2`, then rebuild the site.
+
 **v0.30.1 — version-only patch** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.30.1`).
 
