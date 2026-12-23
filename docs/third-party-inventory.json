@@ -14,9 +14,9 @@
   "lockfiles": {
     "site": {
       "path": "site/package-lock.json",
-      "sha256": "fd0d1ee1ec6294552e340022902532b92b201223c6a7380b05ed54c67f22db21",
+      "sha256": "1cd8ab8fea4b311b920acf398ecc28e451538264a16dedcccff457a29ab12267",
       "lockfileVersion": 3,
-      "entries": 494
+      "entries": 493
     },
     "uploader": {
       "path": "uploader/package-lock.json",
@@ -3394,21 +3394,6 @@
     },
     {
       "tree": "site",
-      "path": "node_modules/cssesc",
-      "name": "cssesc",
-      "version": "3.0.0",
-      "license": "MIT",
-      "resolved": null,
-      "integrity": null,
-      "dev": true,
-      "optional": false,
-      "obligationIds": [
-        "MIT"
-      ],
-      "obligationStatus": "summary-only; distribution-evidence-required"
-    },
-    {
-      "tree": "site",
       "path": "node_modules/csso",
       "name": "csso",
       "version": "5.0.5",
@@ -5361,10 +5346,10 @@
       "tree": "site",
       "path": "node_modules/postcss-selector-parser",
       "name": "postcss-selector-parser",
-      "version": "6.1.5",
+      "version": "6.1.6",
       "license": "MIT",
-      "resolved": null,
-      "integrity": null,
+      "resolved": "https://registry.npmjs.org/postcss-selector-parser/-/postcss-selector-parser-6.1.6.tgz",
+      "integrity": "sha512-BK87/Qgti3DIcgS2PaCVoteFIkjIFvCJBizZDIVSjdlFNg4Jv+SRqbN2JONb/qQUH4ZFqfXYF+izg15W2HVRvA==",
       "dev": true,
       "optional": false,
       "obligationIds": [
