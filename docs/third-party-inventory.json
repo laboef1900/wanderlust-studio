@@ -14,9 +14,9 @@
   "lockfiles": {
     "site": {
       "path": "site/package-lock.json",
-      "sha256": "93fe93fa0a351592a37463ea74604f70cee61e2e72a1e7bcb4b58e836872ce2c",
+      "sha256": "cd11f0c9fc3e44130af83846c2b1175e609d5dfbc9ad644147cdc484a6bcfc5a",
       "lockfileVersion": 3,
-      "entries": 495
+      "entries": 494
     },
     "uploader": {
       "path": "uploader/package-lock.json",
@@ -4146,10 +4146,10 @@
       "tree": "site",
       "path": "node_modules/hast-util-from-html",
       "name": "hast-util-from-html",
-      "version": "2.0.3",
+      "version": "2.1.0",
       "license": "MIT",
-      "resolved": null,
-      "integrity": null,
+      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.1.0.tgz",
+      "integrity": "sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==",
       "dev": false,
       "optional": false,
       "obligationIds": [
@@ -5106,29 +5106,14 @@
       "tree": "site",
       "path": "node_modules/parse5",
       "name": "parse5",
-      "version": "7.3.0",
+      "version": "8.1.1",
       "license": "MIT",
-      "resolved": null,
-      "integrity": null,
+      "resolved": "https://registry.npmjs.org/parse5/-/parse5-8.1.1.tgz",
+      "integrity": "sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==",
       "dev": false,
       "optional": false,
       "obligationIds": [
         "MIT"
-      ],
-      "obligationStatus": "summary-only; distribution-evidence-required"
-    },
-    {
-      "tree": "site",
-      "path": "node_modules/parse5/node_modules/entities",
-      "name": "entities",
-      "version": "6.0.1",
-      "license": "BSD-2-Clause",
-      "resolved": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
-      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
-      "dev": false,
-      "optional": false,
-      "obligationIds": [
-        "BSD-2-Clause"
       ],
       "obligationStatus": "summary-only; distribution-evidence-required"
     },
