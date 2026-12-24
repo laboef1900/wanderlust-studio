@@ -206,6 +206,16 @@ for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
     await expect(summary).toContainText(child);
     await expect(width === 390 ? summary : pickCity).toBeFocused();
     await photo.press('Space');
+    const preview = page.getByRole('dialog', { name: 'Harbour at dawn' });
+    await expect(preview).toBeVisible();
+    await expect(preview.getByRole('button', { name: 'Close' })).toBeFocused();
+    const previewImg = preview.locator('.media-viewer__stage img');
+    await expect.poll(() => previewImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+    expect(await preview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('Space');
+    await expect(preview).toBeHidden();
+    await expect(photo).toBeFocused();
+    await photo.press('Enter');
     await expect(photo).toHaveAttribute('aria-selected', 'true');
     await expect(photo).toBeFocused();
     expect(await picker.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
