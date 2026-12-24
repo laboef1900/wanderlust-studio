@@ -225,11 +225,13 @@ window.MediaPicker = (function () {
     toolbar.append(pagerRow, previewBtn);
     results.appendChild(toolbar);
     var shortcutHint = el('p', 'muted media-picker__hint', copy.pickerPreviewShortcut);
+    shortcutHint.id = 'mediaPickerHint-' + Math.random().toString(36).slice(2, 8);
     results.appendChild(shortcutHint);
 
     var grid = el('div', 'media-grid');
     grid.setAttribute('role', 'listbox');
     grid.setAttribute('aria-label', 'Library photos');
+    grid.setAttribute('aria-describedby', shortcutHint.id);
     if (multiple) grid.setAttribute('aria-multiselectable', 'true');
     results.appendChild(grid);
 
@@ -475,16 +477,32 @@ window.MediaPicker = (function () {
     }
 
     function updatePreviewButton() {
-      previewBtn.setAttribute('aria-disabled', state.loading || activeIndex() === -1 ? 'true' : 'false');
+      var idx = state.loading ? -1 : activeIndex();
+      previewBtn.setAttribute('aria-disabled', idx === -1 ? 'true' : 'false');
+      if (idx >= 0) {
+        var name = labelOf(state.items[idx]);
+        previewBtn.setAttribute('aria-label', copy.pickerPreview + ': ' + name);
+        previewBtn.title = fill(copy.pickerPreviewItemTitle, { title: name });
+      } else {
+        previewBtn.removeAttribute('aria-label');
+        previewBtn.title = copy.pickerPreviewTitle;
+      }
+    }
+
+    /** Move the roving tabindex to `index` without changing focus. */
+    function setRovingTabIndex(index) {
+      var cells = grid.querySelectorAll('.media-cell');
+      if (!cells[index]) return null;
+      for (var i = 0; i < cells.length; i++) cells[i].tabIndex = i === index ? 0 : -1;
+      return cells[index];
     }
 
     /** Move the roving tabindex to `index` and focus it. */
     function focusCell(index, preventScroll) {
-      var cells = grid.querySelectorAll('.media-cell');
-      if (!cells[index]) return;
-      for (var i = 0; i < cells.length; i++) cells[i].tabIndex = i === index ? 0 : -1;
-      if (preventScroll) cells[index].focus({ preventScroll: true });
-      else cells[index].focus();
+      var cell = setRovingTabIndex(index);
+      if (!cell) return;
+      if (preventScroll) cell.focus({ preventScroll: true });
+      else cell.focus();
     }
 
     // ---- fullscreen preview viewer -----------------------------------------
@@ -494,29 +512,30 @@ window.MediaPicker = (function () {
 
     function renderViewerStage(item) {
       if (!viewer) return;
+      var owner = viewer;
       var en = item.alt && item.alt.en;
       var de = item.alt && item.alt.de;
       var src = item.fullSrc || null;
       var note = src ? '' : copy.mediaNoPreview;
       var shown = [item.src || '', src || '', note, en || de || '', en ? 'en' : de ? 'de' : ''].join('\n');
-      if (viewer.shown === shown) return;
-      viewer.shown = shown;
-      viewer.stage.innerHTML = '';
+      if (owner.shown === shown) return;
+      owner.shown = shown;
+      owner.stage.innerHTML = '';
       if (!src) {
-        viewer.stage.appendChild(el('p', 'media-viewer__note', note));
+        owner.stage.appendChild(el('p', 'media-viewer__note', note));
         return;
       }
       var img = document.createElement('img');
       img.alt = en || de || '';
       if (en || de) img.lang = en ? 'en' : 'de';
       img.addEventListener('error', function () {
-        if (!viewer || viewer.shown !== shown) return;
-        viewer.stage.innerHTML = '';
-        viewer.stage.appendChild(el('p', 'media-viewer__note', copy.mediaViewerLoadError));
-        viewer.live.textContent = copy.mediaViewerLoadError;
+        if (viewer !== owner || owner.shown !== shown) return;
+        owner.stage.innerHTML = '';
+        owner.stage.appendChild(el('p', 'media-viewer__note', copy.mediaViewerLoadError));
+        owner.live.textContent = copy.mediaViewerLoadError;
       });
       img.src = src;
-      viewer.stage.appendChild(img);
+      owner.stage.appendChild(img);
     }
 
     function renderViewer() {
@@ -538,18 +557,21 @@ window.MediaPicker = (function () {
         viewer.alts.appendChild(row);
       });
       viewer.alts.hidden = !viewer.alts.firstElementChild;
-      viewer.position.hidden = index === -1;
-      viewer.position.textContent = index === -1 ? ''
-        : fill(copy.mediaViewerPosition, { n: index + 1, total: state.items.length });
-      viewer.prev.setAttribute('aria-disabled', index > 0 ? 'false' : 'true');
-      viewer.next.setAttribute('aria-disabled', index !== -1 && index < state.items.length - 1 ? 'false' : 'true');
       var at = picked.indexOf(item.src);
       var selected = at >= 0;
+      var statusParts = [];
+      if (index !== -1) statusParts.push(fill(copy.mediaViewerPosition, { n: index + 1, total: state.items.length }));
+      if (selected) {
+        statusParts.push(multiple ? fill(copy.pickerViewerSelectedOrder, { n: at + 1 }) : copy.pickerViewerSelected);
+      }
+      viewer.position.hidden = !statusParts.length;
+      viewer.position.textContent = statusParts.join(' · ');
+      viewer.prev.setAttribute('aria-disabled', index > 0 ? 'false' : 'true');
+      viewer.next.setAttribute('aria-disabled', index !== -1 && index < state.items.length - 1 ? 'false' : 'true');
+      // Keep the toggle button's accessible name stable; state is conveyed via
+      // aria-pressed and the caption's position/status line (WAI-ARIA APG).
       viewer.selectBtn.setAttribute('aria-pressed', selected ? 'true' : 'false');
       viewer.selectBtn.classList.toggle('is-selected', selected);
-      viewer.selectBtn.textContent = !selected
-        ? copy.pickerViewerSelect
-        : multiple ? fill(copy.pickerViewerSelectedOrder, { n: at + 1 }) : copy.pickerViewerSelected;
       renderViewerStage(item);
     }
 
@@ -560,6 +582,7 @@ window.MediaPicker = (function () {
       if (!nextItem) return;
       viewer.currentSrc = nextItem.src;
       state.activeSrc = nextItem.src;
+      updatePreviewButton();
       renderViewer();
       viewer.live.textContent = fill(copy.mediaViewerAnnounce,
         { n: index + delta + 1, total: state.items.length, title: labelOf(nextItem) });
@@ -590,20 +613,24 @@ window.MediaPicker = (function () {
       }
     }
 
-    function cleanupViewer(restoreFocus) {
-      if (!viewer) return;
+    function cleanupViewer(restoreFocus, expectedDialog) {
+      if (!viewer || (expectedDialog && viewer.dialog !== expectedDialog)) return;
       var current = viewer;
       viewer = null;
       if (current.dialog.open) current.dialog.close();
       current.dialog.remove();
       if (!restoreFocus || state.closed) return;
+      var idx = state.items.findIndex(function (item) { return item.src === current.currentSrc; });
+      if (idx >= 0) {
+        state.activeSrc = state.items[idx].src;
+        setRovingTabIndex(idx);
+        updatePreviewButton();
+      }
       if (current.openerKind === 'button') {
         previewBtn.focus();
         return;
       }
-      var idx = state.items.findIndex(function (item) { return item.src === current.currentSrc; });
       if (idx >= 0) {
-        state.activeSrc = state.items[idx].src;
         focusCell(idx);
       } else if (state.items.length) {
         focusCell(activeIndex());
@@ -612,14 +639,11 @@ window.MediaPicker = (function () {
       }
     }
 
-    function closeViewer() { cleanupViewer(true); }
-
     function openViewer(item, kind) {
       if (!item || viewer || state.closed) return;
       var vDialog = document.createElement('dialog');
       if (typeof vDialog.showModal !== 'function') return;
       vDialog.className = 'media-viewer';
-      vDialog.setAttribute('closedby', 'any');
       var titleId = 'mediaPickerViewerTitle-' + Math.random().toString(36).slice(2, 8);
       vDialog.setAttribute('aria-labelledby', titleId);
       var stage = el('div', 'media-viewer__stage');
@@ -644,7 +668,7 @@ window.MediaPicker = (function () {
       vNext.dataset.viewer = 'next';
       vNext.title = copy.mediaViewerNextTitle;
       vNext.setAttribute('aria-keyshortcuts', 'ArrowRight');
-      var vSelect = el('button', 'btn-secondary media-viewer__select');
+      var vSelect = el('button', 'btn-secondary media-viewer__select', copy.pickerViewerSelect);
       vSelect.type = 'button';
       vSelect.dataset.viewer = 'select';
       var vClose = el('button', 'btn-secondary media-viewer__close', copy.mediaViewerClose);
@@ -666,28 +690,28 @@ window.MediaPicker = (function () {
       vPrev.addEventListener('click', function () { stepViewer(-1); });
       vNext.addEventListener('click', function () { stepViewer(1); });
       vSelect.addEventListener('click', toggleViewerSelection);
-      vClose.addEventListener('click', closeViewer);
-      vDialog.addEventListener('cancel', function (ev) { ev.preventDefault(); closeViewer(); });
-      vDialog.addEventListener('close', function () { cleanupViewer(true); });
+      vClose.addEventListener('click', function () { cleanupViewer(true, vDialog); });
+      vDialog.addEventListener('cancel', function (ev) { ev.preventDefault(); cleanupViewer(true, vDialog); });
+      vDialog.addEventListener('close', function () { cleanupViewer(true, vDialog); });
       vDialog.addEventListener('keydown', function (ev) {
         // Unmodified only: Alt+← stays the browser's Back; Ctrl/⌘+F stays Find.
-        if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+        if (ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
         if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
           ev.preventDefault();
           stepViewer(ev.key === 'ArrowLeft' ? -1 : 1);
           return;
         }
-        if (!ev.repeat && (ev.key === 'f' || ev.key === 'F')) {
+        if (ev.key === 'f' || ev.key === 'F') {
           ev.preventDefault();
-          closeViewer();
+          if (!ev.repeat) cleanupViewer(true, vDialog);
           return;
         }
-        if (!ev.repeat && (ev.key === ' ' || ev.key === 'Spacebar')) {
+        if (ev.key === ' ' || ev.key === 'Spacebar') {
           // Space on Previous/Next/Select activates that button natively; on
           // Close or the dialog stage it toggles the preview closed (Quick Look).
           if (ev.target === vPrev || ev.target === vNext || ev.target === vSelect) return;
           ev.preventDefault();
-          closeViewer();
+          if (!ev.repeat) cleanupViewer(true, vDialog);
         }
       });
 
@@ -754,11 +778,15 @@ window.MediaPicker = (function () {
         };
         cell.addEventListener('focus', function () {
           state.activeSrc = item.src;
+          setRovingTabIndex(index);
           updatePreviewButton();
         });
-        cell.addEventListener('click', function () {
+        cell.addEventListener('click', function (ev) {
           state.activeSrc = item.src;
           pick();
+          // render() rebuilds grid tiles on click, so handle single-select
+          // double-click via click detail >= 2 as well as synthetic dblclick.
+          if (!multiple && ev && ev.detail >= 2) { commit(); return; }
           focusCell(index, true);
         });
         // Double-click-to-confirm only makes sense when one photo IS the answer.
@@ -772,9 +800,11 @@ window.MediaPicker = (function () {
         // media-browser.js's onGridKey, including its column arithmetic.
         // Space or F previews the focused photo fullscreen; Enter selects it.
         cell.addEventListener('keydown', function (ev) {
+          if (ev.isComposing) return;
           if ((ev.key === ' ' || ev.key === 'Spacebar' || ev.key === 'f' || ev.key === 'F')
-              && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && !ev.repeat) {
+              && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
             ev.preventDefault();
+            if (ev.repeat) return;
             state.activeSrc = item.src;
             openViewer(item, 'tile');
             return;
@@ -857,7 +887,7 @@ window.MediaPicker = (function () {
       var items = picked.items();
       // Single-select has nothing to say with an empty selection; multi-select
       // does — "no photos" is how an author removes a gallery.
-      if (state.resolving || (!multiple && !items.length)) return;
+      if (state.closed || state.resolving || (!multiple && !items.length)) return;
       // Read the mode BEFORE close() removes the dialog from the document.
       var layout = layoutSelect ? layoutSelect.value : null;
       var options = { layout: layout };

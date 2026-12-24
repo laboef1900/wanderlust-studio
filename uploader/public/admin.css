@@ -1737,7 +1737,19 @@ dialog.media-picker[open] { display: grid; grid-template-rows: auto minmax(0, 1f
 .media-picker__toolbar .media-picker__pager { margin: 0; }
 .media-picker__pager .muted { margin: 0; }
 .media-picker__hint { margin: 0 0 0.75rem; font-size: 0.8125rem; }
-@media (pointer: coarse) { .media-picker__hint { display: none; } }
+/* Pure touch devices hide the keyboard hint visually while keeping it exposed to aria-describedby. */
+@media (pointer: coarse) and (hover: none) {
+  .media-picker__hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
 .media-picker__empty { grid-column: 1 / -1; margin: 0; padding: 1.5rem 0; }
 .media-picker__pager button[aria-disabled="true"],
 .media-picker__preview[aria-disabled="true"] {
@@ -5319,12 +5331,21 @@ dialog.media-viewer::backdrop { background: #0f141a; overflow: hidden; overscrol
   cursor: not-allowed;
 }
 .media-viewer :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+@media (max-width: 30rem) {
+  .media-viewer .btn-secondary { min-width: 0; padding-inline: 0.625rem; }
+}
 @media (min-width: 48rem) {
   .media-viewer__stage img { padding: 1rem; }
-  .media-viewer__plate { flex-direction: row; align-items: flex-end; justify-content: space-between; }
-  .media-viewer__caption { padding: 0.875rem 0 0.875rem 1.25rem; }
-  .media-viewer__controls { flex: none; flex-wrap: nowrap; padding: 0.875rem 1.25rem 0.875rem 1.5rem; }
-  .media-viewer__controls :is(#viewerClose, .media-viewer__close) { margin-left: 0.5rem; }
+  .media-viewer:not(:has(.media-viewer__select)) .media-viewer__plate { flex-direction: row; align-items: flex-end; justify-content: space-between; }
+  .media-viewer:not(:has(.media-viewer__select)) .media-viewer__caption { padding: 0.875rem 0 0.875rem 1.25rem; }
+  .media-viewer:not(:has(.media-viewer__select)) .media-viewer__controls { flex: none; flex-wrap: nowrap; padding: 0.875rem 1.25rem 0.875rem 1.5rem; }
+  .media-viewer:not(:has(.media-viewer__select)) .media-viewer__controls :is(#viewerClose, .media-viewer__close) { margin-left: 0.5rem; }
+}
+@media (min-width: 60rem) {
+  .media-viewer:has(.media-viewer__select) .media-viewer__plate { flex-direction: row; align-items: flex-end; justify-content: space-between; }
+  .media-viewer:has(.media-viewer__select) .media-viewer__caption { padding: 0.875rem 0 0.875rem 1.25rem; }
+  .media-viewer:has(.media-viewer__select) .media-viewer__controls { flex: none; flex-wrap: nowrap; padding: 0.875rem 1.25rem 0.875rem 1.5rem; }
+  .media-viewer:has(.media-viewer__select) .media-viewer__controls :is(#viewerClose, .media-viewer__close) { margin-left: 0.5rem; }
 }
 /* A short, wide viewport — a phone on its side, a zoomed laptop — has no height
    to give: the plate stands beside the photograph instead of under it. */

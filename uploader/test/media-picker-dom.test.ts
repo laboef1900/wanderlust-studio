@@ -934,15 +934,22 @@ describe('media picker fullscreen preview', () => {
     const page = openPicker(store);
     await page.settle();
 
+    const grid = page.required('.media-grid');
+    const hint = page.required('.media-picker__hint');
+    expect(hint.id).not.toBe('');
+    expect(grid.getAttribute('aria-describedby')).toBe(hint.id);
+
     const firstCell = page.dialog.querySelectorAll('.media-cell')[0]!;
     expect(firstCell.getAttribute('aria-keyshortcuts')).toBe('Space f');
     firstCell.focus();
 
-    // Modified and repeated keys must not hijack browser shortcuts or bounce.
+    // Modified, IME-composing, and repeated keys must not open; repeat Space still prevents scrolling.
     firstCell.fire('keydown', { key: 'f', ctrlKey: true });
     firstCell.fire('keydown', { key: 'f', metaKey: true });
     firstCell.fire('keydown', { key: ' ', shiftKey: true });
-    firstCell.fire('keydown', { key: ' ', repeat: true });
+    firstCell.fire('keydown', { key: ' ', isComposing: true });
+    const repeatSpace = firstCell.fire('keydown', { key: ' ', repeat: true });
+    expect(repeatSpace.defaultPrevented).toBe(true);
     expect(viewerDialog(page)).toBeNull();
 
     // Space opens the fullscreen viewer on the focused photo.
@@ -950,7 +957,7 @@ describe('media picker fullscreen preview', () => {
     const viewer = viewerDialog(page)!;
     expect(viewer).not.toBeNull();
     expect(viewer.open).toBe(true);
-    expect(viewer.getAttribute('closedby')).toBe('any');
+    expect(viewer.hasAttribute('closedby')).toBe(false);
     expect(page.dialog.open).toBe(true);
     const closeBtn = viewer.querySelector('[data-viewer="close"]')!;
     const prevBtn = viewer.querySelector('[data-viewer="prev"]')!;
@@ -994,17 +1001,25 @@ describe('media picker fullscreen preview', () => {
     expect(page.dom.document.activeElement).toBe(page.cell('Dinner for $& two'));
 
     // F opens and Escape closes ONLY the preview, never the picker.
+    // Flushing queued close events from the first viewer must not close the reopened viewer.
     page.cell('Dinner for $& two').fire('keydown', { key: 'F' });
     const reopened = viewerDialog(page)!;
     expect(reopened.open).toBe(true);
+    page.dom.flushDialogEvents();
+    expect(viewerDialog(page)).toBe(reopened);
+    expect(reopened.open).toBe(true);
+    const repeatClose = reopened.querySelector('[data-viewer="close"]')!.fire('keydown', { key: ' ', repeat: true });
+    expect(repeatClose.defaultPrevented).toBe(true);
+    expect(viewerDialog(page)).toBe(reopened);
     reopened.querySelector('[data-viewer="close"]')!.fire('keydown', { key: 'Escape' });
     expect(viewerDialog(page)).toBeNull();
     expect(page.dialog.open).toBe(true);
     expect(page.dom.document.activeElement).toBe(page.cell('Dinner for $& two'));
   });
 
-  it('focuses a clicked tile so Space previews it immediately, and Enter selects without opening preview', async () => {
-    const page = openPicker(await seededStore());
+  it('focuses a clicked tile so Space previews it immediately, Enter selects, and single-select double-click confirms once', async () => {
+    const store = await seededStore();
+    const page = openPicker(store);
     await page.settle();
 
     page.cell('Quito market').click();
@@ -1022,9 +1037,18 @@ describe('media picker fullscreen preview', () => {
     expect(page.cell('Rhodes harbour').getAttribute('aria-selected')).toBe('true');
     page.choose.click();
     expect(page.picked).toMatchObject([{ src: baseUrl + '/rhodes' }]);
+
+    // Single-select double-click (click detail >= 2, followed by dblclick) commits exactly once.
+    const dbl = openPicker(store);
+    await dbl.settle();
+    const cell = dbl.cell('Athens market');
+    cell.fire('click', { detail: 2 });
+    cell.fire('dblclick');
+    expect(dbl.picked).toMatchObject([{ src: baseUrl + '/athens' }]);
+    expect(dbl.dom.document.querySelector('dialog')).toBeNull();
   });
 
-  it('supports selecting and toggling photos inside the preview in single and multi-select modes', async () => {
+  it('supports selecting and toggling photos inside the preview with a stable toggle label in single and multi-select modes', async () => {
     const store = await seededStore();
     const gallery = openPicker(store, { multiple: true });
     await gallery.settle();
@@ -1034,6 +1058,7 @@ describe('media picker fullscreen preview', () => {
     const viewer = viewerDialog(gallery)!;
     const selectBtn = viewer.querySelector('[data-viewer="select"]')!;
     const nextBtn = viewer.querySelector('[data-viewer="next"]')!;
+    const position = viewer.querySelector('.media-viewer__position')!;
 
     // Space focused on Next or Select does not dismiss the preview.
     nextBtn.focus();
@@ -1048,46 +1073,56 @@ describe('media picker fullscreen preview', () => {
     expect(selectBtn.textContent).toBe('Select');
     selectBtn.click();
     expect(selectBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(selectBtn.textContent).toBe('Selected (#1)');
+    expect(selectBtn.textContent).toBe('Select');
+    expect(position.textContent).toBe('Photo 1 of 5 on this page · Selected (#1)');
     expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Selected Athens market.');
 
     nextBtn.click();
     const secondTitle = viewer.querySelector('.media-viewer__title')!.textContent;
     selectBtn.click();
-    expect(selectBtn.textContent).toBe('Selected (#2)');
+    expect(selectBtn.textContent).toBe('Select');
+    expect(position.textContent).toBe('Photo 2 of 5 on this page · Selected (#2)');
 
     viewer.querySelector('[data-viewer="prev"]')!.click();
     selectBtn.click();
     expect(selectBtn.getAttribute('aria-pressed')).toBe('false');
     expect(selectBtn.textContent).toBe('Select');
+    expect(position.textContent).toBe('Photo 1 of 5 on this page');
     expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Removed Athens market from selection.');
 
     viewer.querySelector('[data-viewer="close"]')!.click();
     gallery.choose.click();
     expect((gallery.picked[0] as PickedItem[]).map((item) => item.title)).toEqual([secondTitle]);
 
-    // Single-select toggles selection cleanly inside the preview.
+    // Single-select toggles selection on and off cleanly inside the preview.
     const single = openPicker(store);
     await single.settle();
     single.cell('Quito market').focus();
     single.cell('Quito market').fire('keydown', { key: ' ' });
     const singleViewer = viewerDialog(single)!;
     const singleSelect = singleViewer.querySelector('[data-viewer="select"]')!;
+    const singlePos = singleViewer.querySelector('.media-viewer__position')!;
     expect(singleSelect.textContent).toBe('Select');
     singleSelect.click();
     expect(singleSelect.getAttribute('aria-pressed')).toBe('true');
-    expect(singleSelect.textContent).toBe('Selected');
+    expect(singleSelect.textContent).toBe('Select');
+    expect(singlePos.textContent).toContain('· Selected');
+    singleSelect.click();
+    expect(singleSelect.getAttribute('aria-pressed')).toBe('false');
+    expect(singlePos.textContent).not.toContain('Selected');
+    singleSelect.click();
     singleViewer.querySelector('[data-viewer="close"]')!.click();
     single.choose.click();
     expect(single.picked).toMatchObject([{ src: baseUrl + '/quito' }]);
   });
 
-  it('opens from the toolbar Preview button, stays disabled when empty, and restores button focus', async () => {
+  it('opens from the toolbar Preview button, keeps roving tabIndex and aria-label in sync, and restores button focus', async () => {
     const empty = openPicker(memoryMediaStore({ baseUrl }));
     await empty.settle();
     const emptyPreview = empty.required('.media-picker__preview');
     expect(emptyPreview.disabled).toBe(false);
     expect(emptyPreview.getAttribute('aria-disabled')).toBe('true');
+    expect(emptyPreview.getAttribute('aria-label')).toBeNull();
     emptyPreview.click();
     expect(viewerDialog(empty)).toBeNull();
 
@@ -1098,22 +1133,38 @@ describe('media picker fullscreen preview', () => {
     expect(preview.getAttribute('aria-disabled')).toBe('false');
     expect(page.required('.media-picker__hint').textContent).toBe(editorCopy.de.pickerPreviewShortcut);
 
-    page.cell('Quito market').click();
+    // Non-click focus updates roving tabIndex and Preview's accessible name.
+    const quito = page.cell('Quito market');
+    quito.fire('focus');
+    expect(quito.tabIndex).toBe(0);
+    expect(preview.getAttribute('aria-label')).toBe('Vorschau: Quito market');
+
+    quito.click();
     preview.focus();
     preview.click();
     const viewer = viewerDialog(page)!;
     expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Quito market');
     expect(viewer.querySelector('[data-viewer="prev"]')!.textContent).toBe('Zurück');
     expect(viewer.querySelector('[data-viewer="next"]')!.textContent).toBe('Weiter');
-    expect(viewer.querySelector('[data-viewer="select"]')!.textContent).toBe('Ausgewählt');
+    expect(viewer.querySelector('[data-viewer="select"]')!.textContent).toBe('Auswählen');
+    expect(viewer.querySelector('[data-viewer="select"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(viewer.querySelector('.media-viewer__position')!.textContent).toContain('· Ausgewählt');
     expect(viewer.querySelector('[data-viewer="close"]')!.textContent).toBe('Schließen');
+
+    // Stepping while opened from the toolbar button updates roving tabIndex and Preview label on close.
+    const stepDir = viewer.querySelector('[data-viewer="next"]')!.getAttribute('aria-disabled') === 'false' ? 'next' : 'prev';
+    viewer.querySelector('[data-viewer="' + stepDir + '"]')!.click();
+    const steppedTitle = viewer.querySelector('.media-viewer__title')!.textContent;
+    expect(preview.getAttribute('aria-label')).toBe('Vorschau: ' + steppedTitle);
 
     viewer.querySelector('[data-viewer="close"]')!.click();
     expect(viewerDialog(page)).toBeNull();
     expect(page.dom.document.activeElement).toBe(preview);
+    expect(page.cell(steppedTitle).tabIndex).toBe(0);
+    expect(page.cell('Quito market').tabIndex).toBe(-1);
   });
 
-  it('shows text notes instead of broken images on missing fullSrc or load errors, and escapes hostile text', async () => {
+  it('keeps the snapshot when a background load removes the photo, ignores late image errors from a closed viewer, and escapes hostile text', async () => {
     const store = memoryMediaStore({ baseUrl });
     await store.upsert({ key: 'novariant', folder: '', title: '', status: 'ready', width: 0, height: 0, origBytes: 10, exif: noExif, uploadedBy: null });
     await add(store, 'broken', '', '<img src=x onerror=alert(1)>');
@@ -1123,7 +1174,7 @@ describe('media picker fullscreen preview', () => {
     page.cell('novariant').focus();
     page.cell('novariant').fire('keydown', { key: ' ' });
     const viewer = viewerDialog(page)!;
-    const stageImg = () => viewer.querySelector('.media-viewer__stage')!.querySelector('img');
+    const stageImg = (v = viewer) => v.querySelector('.media-viewer__stage')!.querySelector('img');
     expect(viewer.querySelector('.media-viewer__title')!.className).toBe('media-viewer__title is-filename');
     expect(stageImg()).toBeNull();
     expect(viewer.querySelector('.media-viewer__note')!.textContent).toBe(copy.mediaNoPreview);
@@ -1132,12 +1183,35 @@ describe('media picker fullscreen preview', () => {
     const dir = viewer.querySelector('[data-viewer="next"]')!.getAttribute('aria-disabled') === 'false' ? 'next' : 'prev';
     viewer.querySelector('[data-viewer="' + dir + '"]')!.click();
     expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('<img src=x onerror=alert(1)>');
-    stageImg()!.fire('error');
-    expect(stageImg()).toBeNull();
-    expect(viewer.querySelector('.media-viewer__note')!.textContent).toBe(copy.mediaViewerLoadError);
-    expect(viewer.querySelector('[role="status"]')!.textContent).toBe(copy.mediaViewerLoadError);
+    const staleImg = stageImg()!;
+
+    // Close and immediately reopen on the same photo: a late error on the old <img> must not clobber the new viewer.
+    viewer.querySelector('[data-viewer="close"]')!.click();
+    page.cell('<img src=x onerror=alert(1)>').fire('keydown', { key: ' ' });
+    const viewer2 = viewerDialog(page)!;
+    staleImg.fire('error');
+    expect(stageImg(viewer2)).not.toBeNull();
+
+    // Error on the active viewer's own image replaces the stage with a text note.
+    stageImg(viewer2)!.fire('error');
+    expect(stageImg(viewer2)).toBeNull();
+    expect(viewer2.querySelector('.media-viewer__note')!.textContent).toBe(copy.mediaViewerLoadError);
+    expect(viewer2.querySelector('[role="status"]')!.textContent).toBe(copy.mediaViewerLoadError);
+
+    // A background search that removes the previewed photo retains its snapshot with stepping disabled.
+    page.search('novariant');
+    page.flushSearch();
+    await page.settle();
+    expect(viewer2.querySelector('.media-viewer__title')!.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(viewer2.querySelector('.media-viewer__position')!.hidden).toBe(true);
+    expect(viewer2.querySelector('[data-viewer="prev"]')!.getAttribute('aria-disabled')).toBe('true');
+    expect(viewer2.querySelector('[data-viewer="next"]')!.getAttribute('aria-disabled')).toBe('true');
+    viewer2.querySelector('[data-viewer="close"]')!.click();
+    expect(page.dom.document.activeElement).toBe(page.cell('novariant'));
 
     // Closing the picker while preview is open cleans up both dialogs.
+    page.cell('novariant').fire('keydown', { key: ' ' });
+    expect(viewerDialog(page)).not.toBeNull();
     page.cancel.click();
     expect(page.dom.document.querySelector('dialog')).toBeNull();
   });

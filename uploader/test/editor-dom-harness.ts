@@ -16,8 +16,9 @@ export class EditorEvent {
   readonly altKey: boolean;
   readonly repeat: boolean;
   readonly isComposing: boolean;
+  readonly detail: number;
 
-  constructor(readonly type: string, options: { bubbles?: boolean; cancelable?: boolean; key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean; isComposing?: boolean } = {}) {
+  constructor(readonly type: string, options: { bubbles?: boolean; cancelable?: boolean; key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean; isComposing?: boolean; detail?: number } = {}) {
     this.bubbles = options.bubbles ?? false;
     this.cancelable = options.cancelable ?? false;
     this.key = options.key ?? '';
@@ -27,6 +28,7 @@ export class EditorEvent {
     this.altKey = options.altKey ?? false;
     this.repeat = options.repeat ?? false;
     this.isComposing = options.isComposing ?? false;
+    this.detail = options.detail ?? 0;
   }
 
   preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
@@ -226,7 +228,7 @@ export class EditorElement {
     if (event.bubbles && !event.propagationStopped) this.parentElement?.dispatchEvent(event);
     return !event.defaultPrevented;
   }
-  fire(type: string, options: { key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean } = {}) {
+  fire(type: string, options: { key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean; isComposing?: boolean; detail?: number } = {}) {
     const event = new EditorEvent(type, { bubbles: true, cancelable: true, ...options });
     this.dispatchEvent(event);
     if (type === 'keydown' && event.key === 'Escape' && !event.defaultPrevented) {
