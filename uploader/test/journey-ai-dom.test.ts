@@ -76,6 +76,7 @@ async function mount(options: {
   en?: { title?: string; slug?: string; intro?: string; heroImage?: object | null };
   draftConfig?: () => AiConfigMock;
   translateConfig?: () => AiConfigMock;
+  storyError?: boolean;
   llmHandler?: (url: string, init: RequestInit) => Promise<ReturnType<typeof responseJson>>;
 } = {}) {
   const dom = editorDocument(readFileSync('public/journey-editor.html', 'utf8'));
@@ -113,6 +114,7 @@ async function mount(options: {
       ]);
     }
     if (url.startsWith('/posts/')) {
+      if (options.storyError) throw new TypeError('network down');
       const key = decodeURIComponent(url.slice('/posts/'.length));
       const found = STORY_PAIRS[key];
       return found ? responseJson(found) : responseJson({ error: 'not found' }, 404);
@@ -270,7 +272,7 @@ describe('journey AI title & intro generation', () => {
     await settle();
     expect(h.calls.some((call) => call.url.endsWith('/chat/completions'))).toBe(false);
     expect(h.el('journeyDraftDestination').textContent).toContain('writer-other');
-    expect(h.el('journeyDraftStatus').textContent).toBe(ui.en['editor.chrome.draftConfigChanged']);
+    expect(h.el('journeyDraftStatus').textContent).toBe(ui.en['editor.chrome.journeyDraftConfigChanged']);
   });
 });
 
@@ -417,26 +419,52 @@ describe('journey AI translation', () => {
     expect(h.el('journeyTranslationUndo').hidden).toBe(true);
   });
 
-  it('discards a shown draft result when a member story changes while the dialog is open and reports missing key', async () => {
+  it('discards a stale draft result, allows regenerating cleanly, reports missing key and story load failures', async () => {
     const h = await mount();
     h.el('journeyGenerate').click();
     await settle();
     h.el('journeyDraftGenerate').click();
     await settle();
     expect(h.el('journeyDraftResult').hidden).toBe(false);
+    expect(h.calls.filter((call) => call.url.endsWith('/chat/completions'))).toHaveLength(1);
     // Editing the underlying form marks the open dialog stale and discards the result.
     h.edit('journey-de-title', 'Manual edit');
     expect(h.el('journeyDraftResult').hidden).toBe(true);
     expect(h.el('journeyDraftStatus').textContent).toBe(ui.en['editor.chrome.journeyDraftStale']);
+    // Clicking Generate again recovers cleanly instead of looping on the old snapshot.
+    h.el('journeyDraftGenerate').click();
+    await settle();
+    expect(h.calls.filter((call) => call.url.endsWith('/chat/completions'))).toHaveLength(2);
+    expect(h.el('journeyDraftResult').hidden).toBe(false);
 
-    // Missing API key shows clean config guidance without contacting the provider.
+    // Missing API key shows journey-specific config guidance without contacting the provider.
     const missingKey = await mount({
       draftConfig: () => ({ ...DRAFTING_CONFIG, apiKey: null }),
     });
     missingKey.el('journeyGenerate').click();
     await settle();
-    expect(missingKey.el('journeyDraftStatus').textContent).toBe(ui.en['editor.chrome.draftMissingKey']);
+    expect(missingKey.el('journeyDraftStatus').textContent).toBe(ui.en['editor.chrome.journeyDraftMissingKey']);
+    expect(missingKey.el('journeyDraftStatus').textContent).not.toMatch(/events/i);
     expect(missingKey.el('journeyDraftSettingsRow').hidden).toBe(false);
     expect(missingKey.calls.some((call) => call.url.endsWith('/chat/completions'))).toBe(false);
+
+    // Network failure loading member stories blames story loading, not the AI provider.
+    const brokenStories = await mount({ storyError: true });
+    brokenStories.el('journeyGenerate').click();
+    await settle();
+    expect(brokenStories.el('journeyDraftStatus').textContent).toBe(ui.en['editor.chrome.journeyDraftStoriesFailed']);
+    expect(brokenStories.calls.some((call) => call.url.endsWith('/chat/completions'))).toBe(false);
+  });
+
+  it('keeps keyboard focus inside the translation dialog when Run disables itself after source is cleared', async () => {
+    const h = await mount({ de: { title: 'Alpen', slug: 'alpen', intro: '', heroImage: null } });
+    h.el('journeyTranslate').click();
+    await settle();
+    h.edit('journey-de-title', '');
+    h.el('journeyTranslationRun').focus();
+    h.el('journeyTranslationRun').click();
+    await settle();
+    expect(h.el('journeyTranslationRun').disabled).toBe(true);
+    expect(h.dom.document.activeElement).toBe(h.el('journeyTranslationClose'));
   });
 });

@@ -192,6 +192,24 @@ describe('JourneyAI helpers', () => {
     expect(summary).not.toContain('https://');
     expect(summary).not.toContain('images.test');
     expect(summary).not.toContain('<b>');
+
+    // CommonMark fence handling: longer closing fence closes cleanly, and inline code spans never open a fence.
+    const fenceCases = [
+      '```gallery',
+      'https://images.test/hidden.jpg | Hidden',
+      '````',
+      'After longer closing fence.',
+      '```inline``` still visible.',
+      'Final paragraph stays.',
+    ].join('\n');
+    expect(JourneyAI.summarizeMarkdown(fenceCases, 400)).toBe('After longer closing fence. inline still visible. Final paragraph stays.');
+
+    // Pathological repeated delimiters stay strictly linear (no polynomial ReDoS).
+    const start = performance.now();
+    for (const bad of ['!['.repeat(50000), '['.repeat(50000), '<'.repeat(50000)]) {
+      expect(typeof JourneyAI.summarizeMarkdown(bad, 400)).toBe('string');
+    }
+    expect(performance.now() - start).toBeLessThan(200);
   });
 
   it('builds ordered story payload without coordinates or image URLs and bounds 50 stories safely', () => {
@@ -257,6 +275,19 @@ describe('JourneyAI helpers', () => {
     expect(() => JourneyAI.parseTranslatedFields({
       translations: [{ id: 'title', text: 'x'.repeat(201) }],
     }, { title: 'Ok', intro: '', heroImage: null }, [{ id: 'title', text: 'Ok' }])).toThrow('Invalid article translation response');
+    // Rejects bidi-spoofing / zero-width / blank-invisible output in title, intro, and heroAlt.
+    for (const bad of ['\u200B', '\u2800', 'Safe \u202E hidden']) {
+      expect(() => JourneyAI.parseTranslatedFields({
+        translations: [{ id: 'title', text: bad }],
+      }, { title: 'Ok', intro: '', heroImage: null }, [{ id: 'title', text: 'Ok' }])).toThrow('Invalid article translation response');
+      expect(() => JourneyAI.parseTranslatedFields({
+        translations: [{ id: 'intro', text: bad }],
+      }, { title: '', intro: 'Ok', heroImage: null }, [{ id: 'intro', text: 'Ok' }])).toThrow('Invalid article translation response');
+      expect(() => JourneyAI.parseTranslatedFields({
+        translations: [{ id: 'heroAlt', text: bad }],
+      }, { title: '', intro: '', heroImage: { src: 'https://images.test/hero', width: 10, height: 10, alt: 'Ok' } },
+      [{ id: 'heroAlt', text: 'Ok' }])).toThrow('Invalid article translation response');
+    }
     // Leaves heroImage undefined when source has no hero image.
     const noHero = JourneyAI.parseTranslatedFields({
       translations: [{ id: 'title', text: 'Alpine Loop' }],

@@ -13,7 +13,14 @@ window.JourneyAI = (function () {
   const KEYED_PROVIDERS = ['openrouter', 'deepseek', 'anthropic', 'openai'];
   const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
   const LONE_SURROGATE = /\p{Cs}/u;
+  // Mirrors llm.js DRAFT_INVISIBLE / DRAFT_VISIBLE: reject bidi overrides, zero-width
+  // and default-ignorable spoofing characters while keeping soft hyphen, ZWNJ/ZWJ, VS15/VS16.
+  const INVISIBLE = /(?![\u00ad\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/u;
+  const VISIBLE = /[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
   const DATE = /^\d{4}-\d{2}-\d{2}$/;
+  const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
+  const STORY_LOAD_TIMEOUT_MS = 15000;
+  const STORY_LOAD_CONCURRENCY = 6;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   function cleanOneLine(value, max) {
@@ -27,37 +34,53 @@ window.JourneyAI = (function () {
     return /[\uD800-\uDBFF]$/.test(text) ? text.slice(0, -1) : text;
   }
 
+  // Linear-time per-line stripping: every negated character class excludes its own
+  // opening delimiter so malformed repeated delimiters cannot trigger backtracking.
+  function stripMarkdownLine(line) {
+    return line
+      .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, '')
+      .replace(/!\[[^\[\]\n]*\]\([^()\n]*\)/g, ' ')
+      .replace(/!\[[^\[\]\n]*\]\[[^\[\]\n]*\]/g, ' ')
+      .replace(/\[([^\[\]\n]+)\]\([^()\n]*\)/g, '$1')
+      .replace(/\[([^\[\]\n]+)\]\[[^\[\]\n]*\]/g, '$1')
+      .replace(/<[^<>\n]*>/g, ' ')
+      .replace(/(?:https?:\/\/|www\.|mailto:|xmpp:)\S+/gi, ' ')
+      .replace(/[*_`~]+/g, '');
+  }
+
   /**
    * Plain-text summary from story Markdown: strips fenced blocks (including
    * galleries), images, link URLs, raw URLs, HTML tags and Markdown syntax so
-   * no image URLs or markup leave the browser.
+   * no image URLs or markup leave the browser. Strictly linear in input size.
    */
   function summarizeMarkdown(markdown, maxLength) {
     if (typeof markdown !== 'string' || !markdown.trim() || maxLength < 1) return '';
     const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
     const kept = [];
+    let collected = 0;
+    const rawCap = Math.max(maxLength * 2, maxLength + 128);
     let fence = null;
     for (const raw of lines) {
       const trimmed = raw.trimStart();
       if (fence) {
-        if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') fence = null;
+        const close = trimmed.replace(/[ \t]+$/, '');
+        if (close.length >= fence.length && [...close].every((char) => char === fence[0])) fence = null;
         continue;
       }
-      const open = /^(?:`{3,}|~{3,})/.exec(trimmed);
-      if (open) { fence = open[0]; continue; }
+      const open = FENCE_OPEN.exec(trimmed);
+      if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+        fence = open[1];
+        continue;
+      }
       // Drop reference-style link definitions ("[id]: https://...").
-      if (/^\[[^\]\n]+\]:\s/.test(trimmed)) continue;
-      kept.push(raw.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, ''));
+      if (/^\[[^\[\]\n]+\]:\s/.test(trimmed)) continue;
+      const cleaned = stripMarkdownLine(raw).replace(/\s+/gu, ' ').trim();
+      if (!cleaned) continue;
+      kept.push(cleaned);
+      collected += cleaned.length + 1;
+      if (collected >= rawCap) break;
     }
-    const stripped = kept.join(' ')
-      .replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, ' ')
-      .replace(/!\[[^\]\n]*\]\[[^\]\n]*\]/g, ' ')
-      .replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, '$1')
-      .replace(/\[([^\]\n]+)\]\[[^\]\n]*\]/g, '$1')
-      .replace(/<[^>]*>/g, ' ')
-      .replace(/(?:https?:\/\/|www\.|mailto:|xmpp:)\S+/gi, ' ')
-      .replace(/[*_`~]+/g, '');
-    return cleanOneLine(stripped, maxLength);
+    return cleanOneLine(kept.join(' '), maxLength);
   }
 
   function validDate(value) {
@@ -141,7 +164,14 @@ window.JourneyAI = (function () {
     return { error: null, slots };
   }
 
-  /** Validates model slot output against Journey schema caps without silent truncation. */
+  function validateTranslatedLine(raw, max) {
+    if (typeof raw !== 'string' || INVISIBLE.test(raw) || hasInvalidControl(raw)) return null;
+    const text = raw.replace(/\s+/gu, ' ').trim();
+    if (!VISIBLE.test(text) || text.length > max || /\p{Cc}/u.test(text)) return null;
+    return text;
+  }
+
+  /** Validates model slot output against Journey schema caps and spoofing guards without silent truncation. */
   function parseTranslatedFields(output, source, expectedSlots) {
     if (!output || !Array.isArray(output.translations)) throw new Error('Invalid article translation response');
     const byId = new Map();
@@ -151,20 +181,26 @@ window.JourneyAI = (function () {
     }
     let title = '';
     if (byId.has('title')) {
-      title = byId.get('title').replace(/\s+/gu, ' ').replace(/\p{C}/gu, '').trim();
-      if (!title || title.length > 200) throw new Error('Invalid article translation response');
+      title = validateTranslatedLine(byId.get('title'), 200);
+      if (title === null) throw new Error('Invalid article translation response');
     }
     let intro = '';
     if (byId.has('intro')) {
-      intro = byId.get('intro').replace(/\r\n?/g, '\n').trim();
-      if (!intro || intro.length > 2000 || hasInvalidControl(intro)) throw new Error('Invalid article translation response');
+      const raw = byId.get('intro');
+      if (typeof raw !== 'string' || INVISIBLE.test(raw) || hasInvalidControl(raw)) {
+        throw new Error('Invalid article translation response');
+      }
+      intro = raw.replace(/\r\n?/g, '\n').trim();
+      if (!VISIBLE.test(intro) || intro.length > 2000 || hasInvalidControl(intro)) {
+        throw new Error('Invalid article translation response');
+      }
     }
     let heroImage;
     if (source?.heroImage?.src) {
       let alt = '';
       if (byId.has('heroAlt')) {
-        alt = byId.get('heroAlt').replace(/\s+/gu, ' ').replace(/\p{C}/gu, '').trim();
-        if (!alt || alt.length > 1000) throw new Error('Invalid article translation response');
+        alt = validateTranslatedLine(byId.get('heroAlt'), 1000);
+        if (alt === null) throw new Error('Invalid article translation response');
       }
       heroImage = { ...structuredClone(source.heroImage), alt };
     }
@@ -185,8 +221,11 @@ window.JourneyAI = (function () {
     };
   }
 
-  async function readPurposeConfig(purpose, promptCheck, signal, isCurrent) {
+  // Disclosure reads pass `includeKey = false`: key presence is still checked, then cleared
+  // before returning so no plaintext key ever sits on a disclosure result or rejected promise.
+  async function readPurposeConfig(purpose, promptCheck, signal, isCurrent, includeKey = false) {
     let config = null;
+    let apiKey = null;
     try {
       const loaded = await window.LLM.readAiConfig('/ai-config?purpose=' + purpose, signal);
       config = loaded.config;
@@ -195,7 +234,7 @@ window.JourneyAI = (function () {
       if (!config || typeof config !== 'object') {
         const error = new Error('AI configuration unavailable'); error.code = 'config'; throw error;
       }
-      let apiKey = config.apiKey;
+      apiKey = config.apiKey;
       config.apiKey = null;
       const prepared = describeConfig(config, promptCheck);
       if (!prepared) {
@@ -205,12 +244,19 @@ window.JourneyAI = (function () {
       if (KEYED_PROVIDERS.includes(prepared.providerKind) && !apiKey) {
         const error = new Error('AI credential unavailable'); error.code = 'missing_key'; throw error;
       }
-      return { prepared, apiKey };
+      if (!includeKey) {
+        apiKey = null;
+        return { prepared };
+      }
+      const key = apiKey;
+      apiKey = null;
+      return { prepared, apiKey: key };
     } catch (error) {
       if (error && (error.code === 'config' || error.code === 'missing_key')) throw error;
       const wrapped = new Error('AI configuration unavailable'); wrapped.code = 'config'; throw wrapped;
     } finally {
       if (config && typeof config === 'object') config.apiKey = null;
+      apiKey = null;
       config = null;
     }
   }
@@ -347,45 +393,93 @@ window.JourneyAI = (function () {
       draftReplaceRow.hidden = true;
     }
 
+    function renderDraftStories(snapshot) {
+      draftStoriesList.replaceChildren();
+      for (const key of snapshot.members) {
+        const li = document.createElement('li');
+        li.textContent = snapshot.storyTitles.get(key) || key;
+        draftStoriesList.append(li);
+      }
+      $('journeyDraftStoriesSection').hidden = snapshot.members.length === 0;
+    }
+
     function draftErrorMessage(error) {
       const message = error && typeof error.message === 'string' ? error.message : '';
-      if (error && error.code === 'missing_key') return [copy.draftMissingKey, true];
-      if (error && error.code === 'config') return [copy.draftConfigFailed, true];
+      if (error && error.code === 'missing_key') return [copy.journeyDraftMissingKey, true];
+      if (error && error.code === 'config') return [copy.journeyDraftConfigFailed, true];
       if (error && error.code === 'stories_failed') return [copy.journeyDraftStoriesFailed, false];
-      if (error && error.name === 'TimeoutError') return [copy.draftTimedOut, false];
-      if (error && error.name === 'AbortError') return [copy.draftCancelled, false];
-      if (/^Journey draft HTTP (401|403)$/.test(message)) return [copy.draftAuthentication, true];
+      if (error && error.name === 'TimeoutError') return [copy.journeyDraftTimedOut, false];
+      if (error && error.name === 'AbortError') return [copy.journeyDraftCancelled, false];
+      if (/^Journey draft HTTP (401|403)$/.test(message)) return [copy.journeyDraftAuthentication, true];
       if (message === 'Invalid journey draft response' ||
           /^Journey draft response (was incomplete|was truncated|exceeded limit)$/.test(message)) {
         return [copy.journeyDraftInvalidOutput, false];
       }
-      if (/^Invalid journey draft (request|endpoint|timeout)$/.test(message)) return [copy.draftConfigFailed, true];
-      return [copy.draftProviderFailed, false];
+      if (/^Invalid journey draft (request|endpoint|timeout)$/.test(message)) return [copy.journeyDraftConfigFailed, true];
+      return [copy.journeyDraftProviderFailed, false];
     }
 
     async function loadMemberStories(keys, signal, isCurrent) {
-      const results = await Promise.all(keys.map(async (key) => {
-        const response = await fetch('/posts/' + encodeURIComponent(key), { cache: 'no-store', signal });
-        if (!isCurrent()) return null;
-        if (response.status === 401) return { unauthorized: true };
-        if (!response.ok) {
-          const error = new Error('Story fetch failed'); error.code = 'stories_failed'; throw error;
+      const ctrl = new AbortController();
+      const follow = () => ctrl.abort();
+      const timer = setTimeout(follow, STORY_LOAD_TIMEOUT_MS);
+      signal.addEventListener('abort', follow, { once: true });
+      if (signal.aborted) follow();
+      const pairs = new Array(keys.length);
+      let next = 0;
+      let unauthorized = false;
+      async function worker() {
+        while (!ctrl.signal.aborted && !unauthorized) {
+          const index = next++;
+          if (index >= keys.length) return;
+          let response;
+          try {
+            response = await fetch('/posts/' + encodeURIComponent(keys[index]), { cache: 'no-store', signal: ctrl.signal });
+          } catch (_) {
+            if (signal.aborted || !isCurrent()) return;
+            const error = new Error('Story fetch failed'); error.code = 'stories_failed'; throw error;
+          }
+          if (!isCurrent()) return;
+          if (response.status === 401) {
+            unauthorized = true;
+            ctrl.abort();
+            return;
+          }
+          if (!response.ok) {
+            const error = new Error('Story fetch failed'); error.code = 'stories_failed'; throw error;
+          }
+          try {
+            pairs[index] = await response.json();
+          } catch (_) {
+            if (signal.aborted || !isCurrent()) return;
+            const error = new Error('Story response unreadable'); error.code = 'stories_failed'; throw error;
+          }
         }
-        return response.json();
-      }));
-      if (!isCurrent()) return null;
-      if (results.some((entry) => entry && entry.unauthorized)) return { unauthorized: true };
-      return { pairs: results };
+      }
+      try {
+        const workers = Math.min(STORY_LOAD_CONCURRENCY, Math.max(1, keys.length));
+        await Promise.all(Array.from({ length: workers }, worker));
+        if (!isCurrent()) return null;
+        if (unauthorized) return { unauthorized: true };
+        return { pairs };
+      } catch (error) {
+        ctrl.abort();
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', follow);
+      }
     }
 
     async function loadDraftPreparation(op) {
+      op.prepController?.abort();
       const controller = new AbortController();
       op.prepController = controller;
-      const isCurrent = () => op === draftOpening && draftDialog.open && !controller.signal.aborted;
+      const isCurrent = () => op === draftOpening && op.prepController === controller && draftDialog.open && !controller.signal.aborted;
       draftSay(copy.journeyDraftLoading, 'opening');
       try {
         const [configResult, storiesResult] = await Promise.all([
-          readPurposeConfig('drafting', window.LLM.isDraftingPrompt, controller.signal, isCurrent),
+          readPurposeConfig('drafting', window.LLM.isDraftingPrompt, controller.signal, isCurrent, false),
           loadMemberStories(op.snapshot.members, controller.signal, isCurrent),
         ]);
         if (!isCurrent() || !configResult || !storiesResult) return;
@@ -394,7 +488,6 @@ window.JourneyAI = (function () {
           options.on401();
           return;
         }
-        configResult.apiKey = null;
         op.prepared = configResult.prepared;
         op.stories = buildStoryPayload(storiesResult.pairs, op.locale, op.snapshot.storyTitles);
         draftDestination.textContent = destinationLine(op.prepared);
@@ -407,6 +500,8 @@ window.JourneyAI = (function () {
         const [message, settings] = draftErrorMessage(error);
         draftSay(message, 'error', settings);
         draftShowControls();
+      } finally {
+        controller.abort();
       }
     }
 
@@ -422,13 +517,7 @@ window.JourneyAI = (function () {
       draftResultTitle.setAttribute('lang', locale);
       draftResultIntro.setAttribute('lang', locale);
       draftApplyBtn.textContent = text('journeyDraftApply', { language: localeName(locale) });
-      draftStoriesList.replaceChildren();
-      for (const key of snapshot.members) {
-        const li = document.createElement('li');
-        li.textContent = snapshot.storyTitles.get(key) || key;
-        draftStoriesList.append(li);
-      }
-      $('journeyDraftStoriesSection').hidden = snapshot.members.length === 0;
+      renderDraftStories(snapshot);
       draftDialog.showModal();
       draftClose.focus({ preventScroll: true });
       if (snapshot.busy) {
@@ -462,18 +551,63 @@ window.JourneyAI = (function () {
       if (!draftTrigger.disabled && !draftTrigger.hidden) draftTrigger.focus({ preventScroll: true });
     }
 
-    function draftCurrent(request) {
-      if (draftActive !== request || request.epoch !== draftEpoch || !draftDialog.open || request.controller.signal.aborted) return false;
-      if (!same(request.snapshot.comparable, options.snapshot().comparable)) { draftStale(); return false; }
-      return true;
+    function syncDraftOpening() {
+      if (!draftDialog.open || !draftOpening) return;
+      const snapshot = options.snapshot();
+      if (snapshot.locale !== draftOpening.locale) { dismissDraftDialog(); return; }
+      const had = !!draftActive || !!draftShown;
+      if (snapshot.busy) {
+        draftOpening.prepController?.abort();
+        draftRelease();
+        draftClearResult();
+        draftOpening.available = false;
+        draftSay(copy.journeyDraftUnavailable, 'unavailable');
+        draftShowControls(true);
+        return;
+      }
+      const membersChanged = !same(draftOpening.snapshot.members, snapshot.members);
+      const changed = !same(draftOpening.snapshot.comparable, snapshot.comparable);
+      if (!changed && draftOpening.available) return;
+      draftOpening.snapshot = snapshot;
+      renderDraftStories(snapshot);
+      if (!snapshot.members.length) {
+        draftOpening.prepController?.abort();
+        draftRelease();
+        draftClearResult();
+        draftOpening.available = false;
+        draftOpening.stories = null;
+        draftSay(copy.journeyDraftNeedsStories, 'unavailable');
+        draftShowControls(true);
+        return;
+      }
+      draftOpening.available = true;
+      if (membersChanged || !draftOpening.prepared || !draftOpening.stories) {
+        draftOpening.prepController?.abort();
+        draftRelease();
+        draftClearResult();
+        draftOpening.stories = null;
+        draftShowControls();
+        void loadDraftPreparation(draftOpening);
+        return;
+      }
+      if (had) {
+        draftRelease();
+        draftClearResult();
+        draftSay(copy.journeyDraftStale, 'stale');
+      } else {
+        draftSay(copy.journeyDraftReady, 'ready');
+      }
+      draftShowControls(true);
     }
 
-    function draftStale() {
-      const had = !!draftActive || !!draftShown;
-      draftRelease();
-      draftClearResult();
-      if (draftDialog.open && draftOpening && had) draftSay(copy.journeyDraftStale, 'stale');
-      if (draftDialog.open) draftShowControls(true);
+    function draftCurrent(request) {
+      if (draftActive !== request || request.epoch !== draftEpoch || !draftDialog.open || request.controller.signal.aborted) return false;
+      const snapshot = options.snapshot();
+      if (snapshot.busy || !same(request.snapshot.comparable, snapshot.comparable)) {
+        syncDraftOpening();
+        return false;
+      }
+      return true;
     }
 
     async function runDraft() {
@@ -483,7 +617,7 @@ window.JourneyAI = (function () {
       const op = draftOpening;
       const snapshot = options.snapshot();
       if (snapshot.busy || !snapshot.members.length || !same(snapshot.comparable, op.snapshot.comparable)) {
-        draftStale();
+        syncDraftOpening();
         return;
       }
       draftRelease();
@@ -494,7 +628,7 @@ window.JourneyAI = (function () {
       draftSay(copy.journeyDraftGenerating, 'generating');
       let apiKey = null;
       try {
-        const loaded = await readPurposeConfig('drafting', window.LLM.isDraftingPrompt, request.controller.signal, () => draftCurrent(request));
+        const loaded = await readPurposeConfig('drafting', window.LLM.isDraftingPrompt, request.controller.signal, () => draftCurrent(request), true);
         if (!loaded || !draftCurrent(request)) return;
         if (loaded.unauthorized) { closeDraftDialog(); options.on401(); return; }
         apiKey = loaded.apiKey;
@@ -504,7 +638,7 @@ window.JourneyAI = (function () {
           draftRelease();
           op.prepared = loaded.prepared;
           draftDestination.textContent = destinationLine(op.prepared);
-          draftSay(copy.draftConfigChanged, 'ready');
+          draftSay(copy.journeyDraftConfigChanged, 'ready');
           draftShowControls(true);
           return;
         }
@@ -546,9 +680,7 @@ window.JourneyAI = (function () {
       const locale = draftOpening.locale;
       const snapshot = options.snapshot();
       if (snapshot.busy || !same(reviewed.snapshot.comparable, snapshot.comparable)) {
-        draftClearResult();
-        draftSay(copy.journeyDraftStale, 'stale');
-        draftShowControls(true);
+        syncDraftOpening();
         return;
       }
       draftApplying = true;
@@ -566,7 +698,7 @@ window.JourneyAI = (function () {
     draftCancelBtn.addEventListener('click', () => {
       if (!draftActive) return;
       draftRelease();
-      draftSay(copy.draftCancelled, 'cancelled');
+      draftSay(copy.journeyDraftCancelled, 'cancelled');
       draftShowControls(true);
     });
     draftReplace.addEventListener('change', () => draftShowControls());
@@ -651,7 +783,9 @@ window.JourneyAI = (function () {
         transTrigger.replaceChildren(busy ? transTriggerSpinner : transTriggerIcon, transTriggerLabel);
         transTrigger.setAttribute('aria-label', busy ? copy.translationBusyName : copy.translationActionName);
       }
-      transRun.disabled = busy || state === 'preparing' || state === 'unavailable';
+      const disableRun = busy || state === 'preparing' || state === 'unavailable';
+      if (disableRun && document.activeElement === transRun) transClose.focus({ preventScroll: true });
+      transRun.disabled = disableRun;
     }
 
     function transClearResult() {
@@ -727,6 +861,7 @@ window.JourneyAI = (function () {
       transDraftNote.textContent = privateDraft ? text('translationPrivateDraft', { target: localeName(targetLocale) }) : '';
       transDialog.setAttribute('aria-describedby', privateDraft ? (transDescribedBy + ' journeyTranslationDraftNote').trim() : transDescribedBy);
       if (!transDialog.open) transDialog.showModal();
+      if (document.activeElement === transRun) transClose.focus({ preventScroll: true });
       transRun.disabled = true;
       if (!transEligible(snapshot)) {
         transSay(copy.journeyTranslateUnavailable, 'unavailable');
@@ -754,10 +889,10 @@ window.JourneyAI = (function () {
       if (approved) transClose.focus({ preventScroll: true });
       let apiKey = null;
       try {
-        const loaded = await readPurposeConfig('translation', window.LLM.isTranslationPrompt, request.controller.signal, () => transCurrent(request));
+        const loaded = await readPurposeConfig('translation', window.LLM.isTranslationPrompt, request.controller.signal, () => transCurrent(request), !!approved);
         if (!loaded || !transCurrent(request)) return;
         if (loaded.unauthorized) { closeTransDialog(); options.on401(); return; }
-        apiKey = loaded.apiKey;
+        apiKey = loaded.apiKey ?? null;
         loaded.apiKey = null;
         request.prepared = loaded.prepared;
         transDestination.textContent = destinationLine(loaded.prepared);
@@ -876,14 +1011,13 @@ window.JourneyAI = (function () {
         transUndoRecord = null;
       }
       transUndo.hidden = !transUndoRecord;
+      if (!draftApplying && draftDialog.open && draftOpening && !draftOpening.available && !snapshot.busy) {
+        syncDraftOpening();
+      }
     }
 
     function changed() {
-      if (!draftApplying && draftDialog.open && draftOpening) {
-        const snapshot = options.snapshot();
-        if (snapshot.locale !== draftOpening.locale) dismissDraftDialog();
-        else if (!same(draftOpening.snapshot.comparable, snapshot.comparable)) draftStale();
-      }
+      if (!draftApplying && draftDialog.open && draftOpening) syncDraftOpening();
       if (!transApplying) transInvalidate();
       else refresh();
     }

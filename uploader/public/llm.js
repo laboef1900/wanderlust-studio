@@ -728,6 +728,8 @@ window.LLM = (function () {
     return out;
   }
 
+  const THINK_TAG = /<(\/?)think>/gi;
+
   function stripExactThinking(content) {
     let text = '';
     let at = 0;
@@ -806,7 +808,7 @@ window.LLM = (function () {
           'title: one plain-text line of at most 200 characters naming the overall journey.',
           'intro: plain text of at most 2000 characters (typically one or two concise paragraphs separated by a blank line) ' +
             'introducing the arc of the journey in travel order. No Markdown, headings, lists, links, web or e-mail addresses, ' +
-            'HTML, HTML entities, backslash escapes or code fences.',
+            'HTML, HTML entities, backslash escapes or code fences; avoid angle brackets (write e.g. "under 5 km" rather than "<5 km").',
         ].join('\n') },
         { role: 'user', content: userContent },
       ],
@@ -941,27 +943,12 @@ window.LLM = (function () {
     return next === before.headings.length;
   }
 
-  const THINK_TAG = /<(\/?)think>/gi;
-
   /** Strict `{"markdown":"…"}` → `{ markdown }` (LF-normalised), or a fixed error. */
   function parseArticleUpdate(content, originalMarkdown) {
     const invalid = () => { throw new Error('Invalid article update response'); };
     if (typeof content !== 'string' || content.length > ARTICLE_UPDATE_LIMITS.output) return invalid();
-    let text = '';
-    let at = 0;
-    let thinking = false;
-    for (const tag of content.matchAll(THINK_TAG)) {
-      if (tag[1] === '/') {
-        if (!thinking) return invalid();
-        thinking = false;
-      } else if (!thinking) {
-        text += content.slice(at, tag.index);
-        thinking = true;
-      }
-      at = tag.index + tag[0].length;
-    }
-    if (thinking) return invalid();
-    text += content.slice(at);
+    const text = stripExactThinking(content);
+    if (text === null) return invalid();
     let value;
     try { value = JSON.parse(text.trim()); } catch (_) { return invalid(); }
     if (value === null || typeof value !== 'object' || Array.isArray(value) ||
