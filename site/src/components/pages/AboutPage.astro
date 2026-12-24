@@ -41,7 +41,7 @@ const description = entry?.data.description || t('about.title');
   <section class="mx-auto max-w-6xl px-5 py-14">
     <div class="grid gap-12 lg:grid-cols-[1fr_2.2fr] lg:items-start">
       <!-- Author Profile Card -->
-      <div class="min-w-0 rounded-md border border-heading/10 bg-canvas p-6 shadow-sm [overflow-wrap:anywhere]">
+      <div class="min-w-0 rounded-md border border-heading/10 bg-canvas p-6 [overflow-wrap:anywhere]">
         <div class={portrait ? 'flex flex-col gap-4' : 'flex items-center gap-4'}>
           {portrait ? <RemoteImage image={portrait} sizes={ABOUT_PORTRAIT_SIZES} loading="eager"
             class="aspect-square w-full max-w-xs rounded border border-heading/10 object-cover" /> :

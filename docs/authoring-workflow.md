@@ -165,12 +165,26 @@ back. On phones, the panel icon at the end of the command bar opens a keyboard-m
 drawer. Switching DE/EN preserves both languages' unsaved edits.
 
 The language tabs in the command bar list only the enabled languages, primary first. When a
-second language is enabled, **Translate** carries the latest unsaved draft into the other language
-through a browser-direct AI call ([#550](superpowers/specs/2026-11-07-issue-550-ai-article-translation.md)):
-after explicit consent and a full review you apply it to the other tab's draft; it never saves or
-publishes. In an empty language, **Draft with AI**
-([#579](superpowers/specs/2026-11-12-issue-579-ai-post-drafting.md)) turns a list of trip events
-into a first draft, again previewed first and applied only by you.
+second language is enabled, **Translate** carries the latest unsaved draft — along with hero
+and title images, framing, local alt text, country, key facts, and remapped internal links —
+into the other language through a browser-direct AI call ([#550](superpowers/specs/2026-11-07-issue-550-ai-article-translation.md),
+[#633](superpowers/specs/2026-11-18-issue-633-internal-link-picker-and-translation.md),
+[#684](superpowers/specs/2026-12-06-issue-684-translation-details.md)): after explicit consent
+and a full review you apply it to the other tab's draft; it never saves or publishes. In an
+empty language, **Draft with AI** ([#579](superpowers/specs/2026-11-12-issue-579-ai-post-drafting.md))
+turns a list of trip events into a first draft, again previewed first and applied only by you.
+The toolbar's **Link** action opens a shared dialog with the active language's internal-page
+catalog alongside a free URL, and **Review story** (under **More actions**) supports both
+practical-detail article updates ([#630](superpowers/specs/2026-11-18-issue-630-story-review-practical-update.md))
+and advisory follow-up questions ([#662](superpowers/specs/2026-11-30-issue-662-editor-ai.md)),
+always requiring explicit preview and Apply.
+
+**Automatic public story layouts (#750):** At build time, published stories automatically pick
+one of three layouts based on their content — **itinerary** (expanded map and ordered stops
+first) for two or more visible stops (excluding via shaping points); otherwise **photo essay**
+(centered column with wider galleries in place) for two or more authored gallery blocks;
+otherwise the **journal** layout (opening spread beside the desktop rail). Published URLs stay
+unchanged.
 
 **Visual** is the default editable writing view; select **Markdown** to edit the actual
 EasyMDE source and switch back to Visual when ready. Both views share one Markdown draft:
@@ -530,6 +544,17 @@ introduction, hero image and image description. Add at least one story. A draft
 story counts, but a language page only appears in a build that includes a published
 member in that language. Publishing the first such story can make the journey appear.
 
+**Optional Journey AI (#763):** When AI providers are configured under **Settings → AI models**,
+the journey editor's command bar offers two browser-direct helpers beside the language tabs:
+- **Generate** reuses the **Story drafting** provider to propose a title and plain-text
+  introduction from up to 50 ordered assigned story summaries (no images, URLs, coordinates,
+  or EXIF leave the browser). Review the preview and confirm replacement if fields already
+  have text before applying.
+- **Translate** (bilingual mode only) reuses the **Article translation** provider to translate
+  the journey title, introduction, and hero alt text into the other enabled language and copy
+  the hero image and framing locally, with **Undo translation** available beside the status line.
+Neither helper saves or publishes automatically.
+
 Canceling a URL change stops Publish and keeps your edits in the form. If the draft
 was saved but publication was refused, correct the problem in the same journey and
 try **Publish** again. If the outcome is unknown, check the saved version before retrying.
@@ -581,8 +606,8 @@ the current private attachment. Never-published routes are omitted; edited/detac
 keep the last published line until Publish. These are reference copies — Postgres is the
 source of truth.
 
-GPX originals/private geometry are excluded from MDX. Recovery requires the private v10
-database dump **and its manifest-matched route archive**, available to admins in Settings.
+GPX originals/private geometry are excluded from MDX. Recovery requires the private v15
+database dump (readers accept v1–v15) **and its manifest-matched route archive**, available to admins in Settings.
 The images archive does not contain GPX originals. See
 [Database dumps](../ARCHITECTURE.md#database-dumps) for the offline restore procedure.
 
@@ -988,16 +1013,19 @@ copy of the unchanged page. Declining keeps the draft available in a new tab.
 If someone saved elsewhere, reload only after explicitly choosing to discard your
 unsaved fields.
 
-**Equipment on the About page.** Each enabled language's About panel ends with an
-**Equipment** section: the one-line text shown in the About page's equipment box and in
-the footer of every page in that language. It is the Site identity equipment value, not
-page text, so it has its own **Save equipment** button and never rides on the page's
-Save. Plain text, at most 200 characters; leave it empty and save to hide both the box
-and the footer line for that language. Saving rebuilds nothing: the public site shows
-the saved line after the next rebuild (**Save & rebuild** or **Publish** on this page, or
-**Rebuild site now** in Site identity settings). If Site identity was saved elsewhere
-since the editor loaded, the save is refused with your text kept; **Load saved
-equipment** replaces it after confirmation. Translation preparation does not show it.
+**Profile portrait and equipment on the About page (#653, #514).** Each enabled language's
+About panel ends with two Site identity sections sharing one identity revision (neither rides
+on the page's manuscript Save, and neither triggers a rebuild on its own — changes appear on
+the next rebuild, and translation preparation omits both):
+- **Profile portrait:** choose a hosted photo from the Media library with language-specific
+  alt text and click **Save portrait** (or **Remove**). On the public site, a saved portrait
+  replaces the compass icon on that locale's About page and appears in the homepage author
+  introduction (alongside the first paragraph of the edited About page, #750).
+- **Equipment:** the one-line text shown in the About page's equipment box, homepage author
+  introduction, and footer of every page in that language. Plain text, at most 200 characters;
+  leave it empty and click **Save equipment** to hide it for that language. If Site identity
+  was saved elsewhere since the editor loaded, the save is refused with your inputs kept until
+  you explicitly reload the saved values.
 
 Delete names both locale paths/titles, the revisions being removed, navigation
 references and a best-effort count of links in bodies. Those body links are not

@@ -87,7 +87,7 @@ components:
   hero-entry-panel:
     backgroundColor: "{colors.canvas}"
     textColor: "{colors.navy}"
-    rounded: "{rounded.sm}"
+    rounded: "{rounded.xl}"
     padding: "{spacing.panel-padding}"
     width: "42rem"
   stamp-chip:
@@ -419,7 +419,23 @@ so the content box locks at 1152px once the viewport passes **1192px** — the
 number `story-grid-layout.ts` calls `CONTENT_LOCKED_AT` and uses to emit exact
 pixel `sizes`.
 
-**The story spread.** From `lg` a story opens as its first section beside a
+**Three story layouts (#750, Public journal V3).** At build time `storySections()`
+(`site/src/lib/story-opening.ts`) selects one of three typed layouts (`data-story-layout`
+on `.story-reading`) without altering body markup, headings, gallery grouping or URLs:
+
+1. **Itinerary (`itinerary`, highest precedence):** selected when a story has two or more
+   reader-visible stops (excluding `via` shaping points). Renders an expanded `StoryMiniMap`
+   with ordered stops at `--container-story-wide` (`66rem`) above a `max-w-3xl` centered
+   reading column; Contents and Key Facts stack above the body instead of using a floating
+   desktop rail.
+2. **Photo essay (`essay`):** selected otherwise when the rendered body contains two or more
+   authored `.jgal` gallery containers. Uses the `max-w-3xl` centered reading column with
+   Contents, Key Facts and a collapsed `StoryMiniMap` stacked above the body, letting
+   breakout and slider galleries overhang symmetrically in place.
+3. **Journal (`journal`, default):** opens as the classic **story spread** below — first
+   section beside the desktop rail, then the remainder centered on `66rem`.
+
+**The story spread (`journal` layout).** From `lg` a journal story opens as its first section beside a
 rail, and the spread and the body below it share **one measure**:
 `--container-story-wide`, `66rem` (1056px), centred in the 1112px content
 box — 10% wider at the owner's request (2026-10-19). Inside the spread the
@@ -488,15 +504,30 @@ two-up at `lg`, not `md`, because an SVG `font-size` is in viewBox units: at
 use **container** queries instead (`900px`, `600px`), because a break-out
 gallery is wider than its parent and a media query would measure the wrong box.
 
-**Vertical rhythm.** Home index `48px → 64px` (`py-12 sm:py-16`); map band
+**Vertical rhythm & homepage composition (#750).** Home index `32px → 48px` (`py-8 sm:py-12`); map band
 `32px → 44px`; footer `56px`; region header `40px`; story body starts with
 `20px → 24px` top padding and ends with `40px`. The home hero is natural-height
 at base, followed by its paper entry; from `sm` it stays `80vh`, clamped to
 `480–720px`. The story photograph is natural-height below `640px` and `36vh`,
 clamped to `240–400px`, above it. Its canvas title block follows in normal flow,
 with `24px → 32px` above the metadata and no text over the photograph.
-The homepage's section order remains photograph → index → map band, whose navy
-runs into the footer's navy as one dark base.
+The homepage's section order is:
+1. **Featured hero** (`FeaturedHero`, or empty masthead when no stories are published).
+2. **Stories section (`#stories`):** section heading + `RegionFilter`, followed by:
+   - **Featured journey preview** (`JourneyCards`, optional): promotes one eligible published
+     journey (preferring the cover's journey if it has ≥2 visible members in the active locale,
+     else the eligible journey with the newest story), showing up to three consecutive members
+     in authored order with a link to the full journey.
+   - **Author introduction** (optional): portrait (when saved in About), greeting/author name,
+     role, link to About, plain-text first paragraph of the edited localized About page (skipping
+     the default seed placeholder), and localized equipment line.
+   - **Continuous story feed** (`StoryFeed`): remaining published stories (excluding entries
+     already shown in the journey preview), newest first. All links are rendered in static HTML
+     (fully accessible without JavaScript); with JavaScript enabled, two entries show initially
+     and batches of three reveal progressively via `IntersectionObserver` plus a keyboard-operable
+     **Load more** control and polite live-region progress announcement, preserving revealed
+     depth on Back navigation.
+3. **Map band** (`MapTeaser`), whose navy runs into the **Footer**'s navy as one dark base.
 
 **Imagery.** Mobile homepage hero and full-size index photographs preserve the
 stored aspect ratio. Their source hints are `100vw` and `calc(100vw - 2.5rem)`
@@ -589,8 +620,8 @@ story page's stamp chip). Nothing else on the public site casts a shadow at rest
 shadow, never both. A resting shadow must justify itself as material (paper on a
 photograph); otherwise elevation is a state. Audit test: if an element has a
 visible border at rest and also a resting `shadow-*`, one of them is
-decoration — `AboutPage.astro` and `MapPage.astro` still carry
-that pairing and are the drift to clear, not the pattern to copy.
+decoration — `AboutPage.astro` (profile panel) and `MapPage.astro` (map frame)
+use hairline borders alone without a resting shadow.
 
 **The Ring-Is-A-State Rule.** The hover ring is feedback, not elevation, and it
 must be paired with an `active:` twin. Tailwind 4 compiles every `hover:`
@@ -602,14 +633,14 @@ media gate.
 ## Shapes
 
 **Corners are shallow and squared-off.** Four steps, each with a job.
-`4px` is the default and the most common value in the tree: it is what "paper"
-gets — the hero entry panel, the stamp chip, the
-footer logline plate, the map CTA, and every 44px link hit box. `6px` is for
-prose-adjacent panels such as the grid's empty state. Story contents and facts
-are flat disclosures, not rounded panels; pagination links use `4px` corners.
-`8px` is for photographic and map surfaces (gallery items, body images,
-the story mini-map). `12px` belongs to exactly one element,
-the story card — the single tile that reads as a framed photograph.
+`4px` is the default and the most common value in the tree: it is what small "paper"
+plates get — the stamp chip, the footer logline plate, the map CTA, and every 44px link
+hit box. `6px` is for prose-adjacent panels such as the grid's empty state. Story contents
+and facts are flat disclosures, not rounded panels; pagination links use `4px` corners.
+`8px` is for photographic and map surfaces (gallery items, body images, the story
+mini-map, and the desktop hero entry's inner focusable link). `12px` belongs to framed
+photographic/overlay surfaces: the story card and (from `sm`, #589) the homepage hero
+entry panel.
 
 **Fully round is reserved for non-text objects.** Two instances only: the route
 divider's `6px` terminals (one filled, one open ring) and the gallery slider's
@@ -683,19 +714,25 @@ heading. Both are gone; see Story card below, and do not reintroduce either.
 
 The journey is a reading surface, not a second homepage. Its opening pairs a bounded
 photograph with a paper title and plain-text introduction; below desktop they stack.
-The ordered stories remain primary: existing photographic StoryCards, with an explicit
-“Story n of m” register outside each card. The count and order include only public
-stories in the reader's locale. A flat photographic index exists only in live locales.
+The ordered stories remain primary: existing photographic StoryCards rendered through
+`JourneyCards` as a semantic ordered list with an explicit “Story n of m” register outside
+each card, and a decorative dashed accent connector with circular stop dots below the cards
+(horizontal across columns from `md`, vertical between stacked cards below `md`; the final
+stop and hovered/focused cards fill the dot; kept out of the accessibility tree). The count
+and order include only public stories in the reader's locale. A flat photographic index
+exists only in live locales.
 
 The overview follows the list, with numbered 44px keyboard-link pins and independently
 drawn public GPS runs on the existing self-hosted chart. A visible discontinuity note,
 every member link and per-run public summaries remain outside the JavaScript surface.
 No inferred connecting lines, journey-wide distance, stops or new color language.
 
-A member story gains one quiet, dashed-rule journey strip after its reading/gallery
-surface and before comments. Its landmark names the journey distinctly; its text links
-step through visible members only. There are no thumbnails and no changes to the
-chronological StoryPagination below. Non-member pages gain no strip or navigation.
+A member story displays a compact top journey context bar (journey link + “Story n of m”)
+above its reading surface (#750) and one quiet, dashed-rule `JourneyStrip` after its
+reading/gallery surface and before comments. Its landmark names the journey distinctly;
+its text links step through visible members only, with no thumbnails. To avoid duplicate
+adjacent links, `StoryPagination` below omits a chronological neighbor when `JourneyStrip`
+already points to that same story (#750). Non-member pages gain no journey chrome.
 
 ### Cards / Containers
 
@@ -705,11 +742,13 @@ chronological StoryPagination below. Non-member pages gain no strip or navigatio
   cover alone becomes a thumbnail-and-title index row.
   - *Mosaic captions:* from `sm`, every tile fills with its photograph and
     overlays its caption, as the lead always did: a **40px** ramp
-    (`from-navy/92 to-transparent`, no type in it) meets a `navy/92` base with
-    `16px` padding. The double-height lead at `lg` keeps its longer **72px**
-    ramp and `20px` side padding. Translucent small-tile captions are an owner
-    request (2026-10-18); before it, small tiles stacked a solid caption row
-    below the photo.
+    (`from-navy/92 to-transparent`, no type in it; opaque `from-navy` in dark mode)
+    meets a `navy/92` base (`dark:bg-navy` in dark mode) with `16px` padding.
+    The double-height lead at `lg` keeps its longer **72px** ramp and `20px` side padding.
+    Translucent small-tile captions are an owner request (2026-10-18); before it, small
+    tiles stacked a solid caption row below the photo. When a promoted homepage cover
+    appears in a card, `StoryCard` uses its optional `titleImage` if set so the hero
+    photograph is not repeated verbatim (#750).
   - *Why the captions use 92 and not 100:* it is the floor, not a preference. White measures
     **11.6:1** on it and `white/70` **6.57:1** over the brightest sky in the
     corpus; at `/80` that second figure is 4.66:1 and at `/75` it is 4.07:1,
@@ -810,10 +849,11 @@ photographic scrim.
 
 The photograph can be an independently selected **title image**, with its own alt text
 and focal point. If absent, the existing hero is used. This does not alter the opening's
-geometry or introduce text over the photograph; homepage covers, cards, pagination and
-social images keep the hero. Selection is per locale in the editor's existing inspector,
-using the same media picker and framing controls rather than a new visual pattern; like
-the hero, it is chosen from the library only (#569).
+geometry or introduce text over the photograph; homepage hero covers, ordinary story cards,
+pagination and social images keep the hero (only a promoted cover's card entry reuses its
+`titleImage` when set to avoid duplicating the hero photo on the homepage, #750). Selection
+is per locale in the editor's existing inspector, using the same media picker and framing
+controls rather than a new visual pattern; like the hero, it is chosen from the library only (#569).
 
 Story openings and About use one 3rem, extra-bold red drop cap on the article's
 first **direct-child paragraph**. A preceding heading does not suppress it.
@@ -885,8 +925,9 @@ and overlaid paper entry.
 
 - **Entry panel:** canvas, capped at `672px`. Mobile uses the page's `20px`
   gutters and `24px` vertical spacing, without a floating shadow, and stays
-  opaque. From `sm`, the panel is `canvas/85` over the photograph (no blur),
-  with `4px` corners, `24px` padding and the system's deepest shadow. Inside:
+  opaque. From `sm`, the panel is `canvas/85` over the photograph (opaque `canvas`
+  in dark mode; no blur), with `12px` (`rounded-xl`, #589) corners, `24px` padding
+  and the system's deepest shadow. Inside:
   the tagline as a visually hidden `<h1>` (it is the page's only one; the
   wordmark in the header already names the site), then one link wrapping the
   whole entry — mono field line (`N°` in red, date · country at `navy/70`),
@@ -931,8 +972,11 @@ dividing anything.
 Navy band, `1152px` container, two-up from `lg`. The chart is a real projection:
 land as a `fill-opacity: 0.14` silhouette *under* the graticule, primary
 meridians and parallels at `opacity 0.34` solid and secondaries at `0.14`
-dashed `4 6`, pins as a `brand-red-light` dot (`r 4.5`) inside an 11-unit ring. The
-chart is fitted to a `2.2:1` window. Degree labels
+dashed `4 6`, pins as a clickable `brand-red-light` dot (`r 4.5`) inside a transparent
+14-unit hit circle. Hovering or focusing a pin reveals an opaque off-white callout pill
+(`.chart-pin-pill`, paper tinted 8% toward navy, navy underlined title, tail pointing at
+the pin; rendered in `.chart-pin-pills` above every pin, #656). The chart is fitted to a
+`2.2:1` window. Degree labels
 are informative text, so they are 600-weight mono with opaque `#d0d4d9` fill and
 a navy `paint-order: stroke fill` halo — the label casts its own plate and
 measures **9.8:1** wherever it lands. At `opacity: 0.8` the same label fell to a
@@ -1188,7 +1232,7 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   keep focus visible. Row checkboxes fade in on row hover and stay visible when
   focused, checked, while anything is selected, and wherever there is no hover. Media's
   bulk bar stays in flow.
-- **Buttons** use `--radius-lg` (`0.5rem`) across all four roles: the unclassed button is the one
+- **Buttons** use `--radius-lg` (`0.625rem`) across all four roles: the unclassed button is the one
   navy primary per form or section (Save, Add user, Import, Sign in); `.btn-secondary` is
   outlined and auxiliary (Test connection, Insert image, Review story, Cancel); `.btn-remove`
   is outlined red for destructive row actions (a destructive *confirm* in the dialog is
@@ -1273,8 +1317,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   editor makes it in the **Publish** dialog (#568) — one checkbox per enabled language when two are enabled (a single-language install shows its one row without a checkbox), the
   primary and any already-published language checked and locked with their reason, each row with
   title, resulting URL in mono and readiness in words; selected languages with gaps block Publish
-  with an announced reason and a **Go to** link that closes the dialog. The journey editor keeps
-  its **Publish this journey in English** checkbox.
+  with an announced reason and a **Go to** link that closes the dialog. The journey editor uses
+  the same **Publish** confirmation dialog (`#publishDialog`, #729) with per-language checkboxes,
+  URLs, readiness status and a jump control rather than an inline checkbox.
   The **Pages** catalogue replaces About in the admin sidebar, using flat compact
   rows like Posts — kind, a Draft/Published status pill (or "Not created yet"), language
   chips with the enabled-locale titles and right-aligned **Edit**/**Create** actions — not
@@ -1287,19 +1332,29 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   mode and is edited in Markdown. The page heading stays visible above the bar, as on a
   journey. About hides
   inapplicable slug/delete/unpublish controls. A never-public locale's slug stays editable.
-  About ends each enabled locale panel with a hairline-divided **Equipment** section
-  (the identity equipment line, #514): label, code-point counter, inline error, its own
-  navy **Save equipment**, and a timing note that saving never rebuilds. Conflicts keep
-  the input and offer **Load saved equipment**; preparation views omit it.
+  About ends each enabled locale panel with two hairline-divided identity sections that share
+  one identity revision: **Profile portrait** (#653 — Media library picker, 96×96 preview,
+  per-language alt text with code-point counter, Remove and Save portrait; replaces the compass
+  on the public About page and supplies the homepage author portrait only in locales with a
+  saved portrait) and **Equipment** (#514 — label, code-point counter, inline error, its own
+  navy **Save equipment**, and a timing note that saving never rebuilds). Conflicts keep
+  the input and offer reload; preparation views omit both sections.
   Ordinary views show enabled locales only; the explicit Prepare translations
   entry shows one inactive locale with a notice and return to Language settings.
   Deletion uses the existing scoped confirmation dialog, never a second modal
   convention. Legal/Privacy explain author responsibility without seeded legal prose.
 - The **journey editor** follows the story editor rather than inventing a layout: a
-  command bar with **Back to Journeys** and the locale tabs on the left, Save draft /
-  Publish / Unpublish / Delete on the right and the status beneath; one locale panel at a
-  time with title, slug and intro beside the hero photo. Alt text and framing appear only
-  once a hero is chosen. The heading reads **New journey** until the first save.
+  command bar with **Back to Journeys**, the locale tabs and optional AI triggers
+  (**Generate** and **Translate**, #763) on the left, Save draft / Publish / Unpublish /
+  Delete on the right and the status beneath (with **Undo translation** beside status after
+  applying a translation); one locale panel at a time with title, slug and intro beside the
+  hero photo. Alt text and framing appear only once a hero is chosen. The heading reads
+  **New journey** until the first save. **Generate** opens a native modal reusing the Story
+  drafting provider to generate a title and plain-text introduction from up to 50 ordered
+  assigned story summaries (explicit replace consent when target fields are non-empty).
+  **Translate** (bilingual mode only) reuses the Article translation provider to translate
+  title, intro and hero alt text and copy the hero image/framing locally; neither saves or
+  publishes automatically.
 - The **journey catalogue** uses flat, compact rows: primary-locale title, enabled secondary
   titles with their language chips, publication state, unpublished changes, story count and
   **Edit** (named "Edit <title>" for assistive technology, as on Posts and Pages). Dormant
@@ -1364,7 +1419,7 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
 
 - The editor has no visible page title: the shell's h1 (New post / Edit post) is
   visually hidden, so the command bar opens the workspace. The command bar separates
-  primary actions (Save draft, Publish, **Save & preview**, More actions) from the
+  primary actions (Save draft, Publish, More actions) from the
   full-width save/readiness status row; the actions come first in the DOM, so Tab reaches
   Save before the status. Confirmed draft saves use this status row alone, including saves confirmed by a recovery
   check. They never open a second success banner or offer **Check again** after success.
@@ -1373,11 +1428,11 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   On a live story Publish reads **Publish changes** (it replaces
   what readers see); below 52rem the word "changes" folds out of sight but stays in the
   accessible name, so the phone action row does not wrap. Save draft names its shortcut (⌘S / Ctrl+S) in its tooltip and
-  `aria-keyshortcuts`. **Save & preview** names its existing save-before-preview operation;
-  its accessible name keeps "Draft preview — not the live site", and its description explains
-  that it does not publish. **Review story** lives inside **More actions** at all viewport
-  widths alongside Unpublish; closing Review returns focus to the More actions trigger when
-  its menu is closed. Re-reading the live state is
+  `aria-keyshortcuts`. **Save & preview**, **Review story** and (for published posts)
+  **Unpublish** live inside **More actions** at all viewport widths; **Save & preview** names
+  its existing save-before-preview operation (accessible name keeps "Draft preview — not the
+  live site" and explains it does not publish), and closing Review returns focus to the More
+  actions trigger when its menu is closed. Re-reading the live state is
   a small icon beside it (**Check the live site again**), not a full-height button. Above
   74rem readiness lives in a native **Publish checklist** disclosure in the status row:
   a live missing-field count, then the existing locale/trip links in its floating panel.
@@ -1397,7 +1452,11 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   folds into an overlay **Format** tray, while the primary writing controls remain reachable.
   Escape returns focus to Format; resizing retains a visible toolbar focus target.
   **Photo** opens a tray for upload, alt text, suggestions and the library picker, inserting
-  at the caret and returning focus to the story. Upload/gallery outcomes use one status line.
+  at the caret and returning focus to the story. **Link** opens a shared dialog
+  (`link-dialog.js`, #633) offering both the active locale's live internal-page catalog and a
+  free URL; during article translation, server-built link maps deterministically remap
+  internal links to their published counterpart in the target locale. Upload/gallery outcomes
+  use one status line.
   This extends the existing Editorial desk palette and type rather than introducing a new
   visual system; the existing tokens and design sidecar remain unchanged.
 - All editor chrome is English like the rest of the admin, whichever locale tab is open:
@@ -1626,8 +1685,11 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   **Providers** list — name with a small `default` badge, kind and key state as text,
   the base URL in mono, and right-aligned text actions Edit · Set default · Test ·
   Delete (Delete red, disabled actions dimmed with a stated reason) under an **Add
-  provider** primary; add/edit is an inline tinted form, never a card. Three flat task sections,
-  **Story review & excerpts**, **Photo descriptions** and **Article translation**, each own
+  provider** primary (including OpenAI and Anthropic presets alongside Custom / OpenRouter /
+  local providers); add/edit is an inline tinted form, never a card. Four flat task sections —
+  **Story review & excerpts**, **Photo descriptions**, **Article translation** (with
+  configurable prompt, #567; also reused by Journey **Translate**, #763) and **Story
+  drafting** (#579; also reused by Journey **Generate title & intro**, #763) — each own
   their provider/model pair, resolved destination and privacy note. Prompts, timeouts and photo
   limits sit behind each task's **Advanced settings** disclosure. **Test story review** names
   its sample-data/possible-charge scope. One pinned **Save AI settings** saves all assignments
@@ -1652,8 +1714,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   `.notice-warn` under the schedule and the admin's Desk repeats it in the Site list with
   a link to `settings.html#site`; the Desk reads it from `GET /settings` and stays silent if
   that read fails. Recovery details sit in a **What a full recovery needs** disclosure.
-  Site & backups has jump links for Publishing, Backups & recovery, WordPress import tuning
-  and Street routing. Publishing and routing have independent actions/status. Import tuning
+  Site & backups shows the running **Studio version** and **Build** (#687) and has jump links
+  for Publishing, Backups & recovery, WordPress import tuning and Street routing. Publishing
+  and routing have independent actions/status. Import tuning
   folds below backup scheduling; the action explicitly saves backup and import settings only.
   **Last recorded backup operation** is not inferred from a file listing: missing success
   history says it is unknown even when local files exist. Every empty archive list names
@@ -1667,8 +1730,9 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   Saving checks the loaded revision: conflicts retain the author's inputs until an explicit,
   confirmed reload. Save never rebuilds. The timing note distinguishes the next public
   Publish/Rebuild from immediate new author replies and next-load admin chrome; **Rebuild
-  site now** confirms that it uses saved values, not unsaved form input. Domain controls
-  remain owned by #276.
+  site now** confirms that it uses saved values, not unsaved form input. Canonical origin /
+  domain configuration (`#identityCanonicalOrigin`, with a **Use current browser origin**
+  helper and ASCII preview) lives directly under Public identity.
   Logo and favicon controls save/remove separately from text. Each states whether a custom
   asset is saved or the default is selected; a local filename is a selection, not a public
   preview. Accept PNG, JPEG or static WebP (2 MiB maximum), never SVG. Successful asset
