@@ -939,7 +939,9 @@ describe('media picker fullscreen preview', () => {
     expect(hint.id).not.toBe('');
     expect(grid.getAttribute('aria-describedby')).toBe(hint.id);
 
-    const firstCell = page.dialog.querySelectorAll('.media-cell')[0]!;
+    const cells = page.dialog.querySelectorAll('.media-cell');
+    const firstCell = cells[0]!;
+    const firstTitle = firstCell.querySelector('.media-cell__title')!.textContent;
     expect(firstCell.getAttribute('aria-keyshortcuts')).toBe('Space f');
     firstCell.focus();
 
@@ -962,9 +964,34 @@ describe('media picker fullscreen preview', () => {
     const closeBtn = viewer.querySelector('[data-viewer="close"]')!;
     const prevBtn = viewer.querySelector('[data-viewer="prev"]')!;
     const nextBtn = viewer.querySelector('[data-viewer="next"]')!;
-    expect(page.dom.document.activeElement).toBe(closeBtn);
-    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Athens market');
     const stageImg = (v: ReturnType<typeof viewerDialog>) => v!.querySelector('.media-viewer__stage')!.querySelector('img');
+    expect(page.dom.document.activeElement).toBe(closeBtn);
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe(firstTitle);
+    expect(viewer.querySelector('.media-viewer__position')!.textContent).toBe('Photo 1 of 5 on this page');
+    expect(prevBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(prevBtn.disabled).toBe(false);
+    expect(nextBtn.getAttribute('aria-disabled')).toBe('false');
+
+    // Alt+ArrowLeft must not step; unmodified ArrowRight steps through photos.
+    viewer.fire('keydown', { key: 'ArrowLeft', altKey: true });
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe(firstTitle);
+
+    viewer.fire('keydown', { key: 'ArrowRight' });
+    expect(viewer.querySelector('.media-viewer__position')!.textContent).toBe('Photo 2 of 5 on this page');
+    const steppedTitle = viewer.querySelector('.media-viewer__title')!.textContent;
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Photo 2 of 5: ' + steppedTitle);
+
+    // Step to Athens market regardless of store sort order and verify its image + DE/EN alt text.
+    const stepTo = (targetTitle: string) => {
+      const titles = cells.map((cell) => cell.querySelector('.media-cell__title')!.textContent);
+      const targetIndex = titles.indexOf(targetTitle);
+      let currentIndex = titles.indexOf(viewer.querySelector('.media-viewer__title')!.textContent);
+      while (currentIndex !== targetIndex) {
+        viewer.fire('keydown', { key: targetIndex > currentIndex ? 'ArrowRight' : 'ArrowLeft' });
+        currentIndex = titles.indexOf(viewer.querySelector('.media-viewer__title')!.textContent);
+      }
+    };
+    stepTo('Athens market');
     const img = stageImg(viewer)!;
     expect(img.src).toBe(baseUrl + '/athens-640.webp');
     expect(img.alt).toBe('Athens market stalls');
@@ -973,24 +1000,9 @@ describe('media picker fullscreen preview', () => {
       'DEMarkt in Athen',
       'ENAthens market stalls',
     ]);
-    expect(viewer.querySelector('.media-viewer__position')!.textContent).toBe('Photo 1 of 5 on this page');
-    expect(prevBtn.getAttribute('aria-disabled')).toBe('true');
-    expect(prevBtn.disabled).toBe(false);
-    expect(nextBtn.getAttribute('aria-disabled')).toBe('false');
-
-    // Alt+ArrowLeft must not step; unmodified ArrowRight steps through photos.
-    viewer.fire('keydown', { key: 'ArrowLeft', altKey: true });
-    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Athens market');
-
-    viewer.fire('keydown', { key: 'ArrowRight' });
-    expect(viewer.querySelector('.media-viewer__position')!.textContent).toBe('Photo 2 of 5 on this page');
-    const steppedTitle = viewer.querySelector('.media-viewer__title')!.textContent;
-    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Photo 2 of 5: ' + steppedTitle);
 
     // Step to the photo with `$&` in its title to ensure placeholder substitution stays literal.
-    while (viewer.querySelector('.media-viewer__title')!.textContent !== 'Dinner for $& two') {
-      viewer.fire('keydown', { key: 'ArrowRight' });
-    }
+    stepTo('Dinner for $& two');
     expect(viewer.querySelector('[role="status"]')!.textContent).toContain('Dinner for $& two');
     expect(stageImg(viewer)!.getAttribute('lang')).toBe('de');
 
@@ -1053,8 +1065,10 @@ describe('media picker fullscreen preview', () => {
     const gallery = openPicker(store, { multiple: true });
     await gallery.settle();
 
-    gallery.cell('Athens market').focus();
-    gallery.cell('Athens market').fire('keydown', { key: ' ' });
+    const firstGalleryCell = gallery.dialog.querySelectorAll('.media-cell')[0]!;
+    const firstTitle = firstGalleryCell.querySelector('.media-cell__title')!.textContent;
+    firstGalleryCell.focus();
+    firstGalleryCell.fire('keydown', { key: ' ' });
     const viewer = viewerDialog(gallery)!;
     const selectBtn = viewer.querySelector('[data-viewer="select"]')!;
     const nextBtn = viewer.querySelector('[data-viewer="next"]')!;
@@ -1075,7 +1089,7 @@ describe('media picker fullscreen preview', () => {
     expect(selectBtn.getAttribute('aria-pressed')).toBe('true');
     expect(selectBtn.textContent).toBe('Select');
     expect(position.textContent).toBe('Photo 1 of 5 on this page · Selected (#1)');
-    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Selected Athens market.');
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Selected ' + firstTitle + '.');
 
     nextBtn.click();
     const secondTitle = viewer.querySelector('.media-viewer__title')!.textContent;
@@ -1088,7 +1102,7 @@ describe('media picker fullscreen preview', () => {
     expect(selectBtn.getAttribute('aria-pressed')).toBe('false');
     expect(selectBtn.textContent).toBe('Select');
     expect(position.textContent).toBe('Photo 1 of 5 on this page');
-    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Removed Athens market from selection.');
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Removed ' + firstTitle + ' from selection.');
 
     viewer.querySelector('[data-viewer="close"]')!.click();
     gallery.choose.click();
