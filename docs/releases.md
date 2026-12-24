@@ -6,6 +6,33 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.31.0 — Journey AI assist and dependency updates** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.31.0`).
+
+- **Journey editor AI** (#763): Generate journey titles and introductions from
+  assigned stories and translate journey copy between enabled locales directly
+  in Studio.
+- **Dependencies and CI** (#758, #759, #760): Bumps the `postcss-selector-parser`
+  override to 6.1.6, refreshes non-major dependencies across `site/` and
+  `uploader/` (`astro` 7.5.2, `shiki` 4.7.0, `maplibre-gl` 6.23.0, `fastify`
+  5.12.10, `@tiptap/*` 3.35.3, `tar` 8.1.12), updates CI actions, and records
+  reviewed Linux notice evidence for `@rolldown/binding-linux-{x64,arm64}-gnu`
+  1.5.1.
+- **Upgrade:** No schema, constraint, data or settings migrations; no Compose,
+  bootstrap or proxy changes. After publication, set `IMAGE_TAG=0.31.0` and
+  follow the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
+  Replacing the app image updates the site build tools (`astro`, `shiki`,
+  `maplibre-gl`). Rebuild explicitly if you want public pages rebuilt with the
+  updated dependencies; deployment alone leaves existing pages intact. Keep the
+  same Postgres major; [major upgrades are separate](../ARCHITECTURE.md#upgrading-a-postgres-major-eg-17--18).
+- **Recovery:** Writer v15; readers accept v1–v15. Older dumps lack later
+  fields: v1–v9 cannot recover private routes and pre-v15 dumps lack stop
+  routes. Freeze writes and capture a matched v15 dump, settings, bootstrap
+  secrets and keys, full image chain and private route companions. Reserve
+  space for capture, restore staging and undo, and new full archives. No
+  version-pair recovery rehearsal claimed; **roll-forward only; no supported
+  downgrade.**
+
 **v0.30.2 — HTML parser security patch** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.30.2`).
 
