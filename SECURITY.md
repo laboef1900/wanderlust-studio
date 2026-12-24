@@ -1398,6 +1398,22 @@ a never-published story whose slug is still automatic. It never saves, publishes
 writes Media. The event list lives only in the dialog for the page's lifetime. See
 `docs/superpowers/specs/2026-11-12-issue-579-ai-post-drafting.md`.
 
+Journey AI assistance (`uploader/public/journey-ai.js`) reuses the same two browser-direct
+provider assignments with no new secrets or server inference routes. **Generate title & intro**
+reads `/ai-config?purpose=drafting` (key presence is validated and cleared during disclosure,
+re-read into a request-local variable only on Generate after verifying the resolved destination
+did not change) and sends at most 50 allow-listed ordered story summaries (`order`, `title`,
+optional `date`, `country`, `region`, stop names without coordinates, `excerpt`, and
+Markdown-stripped plain-text `summary`, capped at 40,000 UTF-16 units total) to
+`LLM.draftJourney()`; images, URLs, coordinates and EXIF never leave the browser. Output must
+be a strict `{"title","intro"}` JSON object (after optional balanced `<think>` blocks) within
+Journey caps (200 / 2000 chars) and free of controls, bidi/invisible spoofing characters, HTML,
+links, entities and fences. **Translate journey** (bilingual mode only) reads
+`/ai-config?purpose=translation`, sends only `title`, `intro` and `heroAlt` text slots through
+`LLM.translateArticle()`, validates output against Journey caps and bidi/invisible-character
+guards, copies any hero image locally with its framing, requires explicit replace confirmation
+when target fields are non-empty, and never saves or publishes automatically.
+
 Media-library photo details (title, DE/EN alt and caption, tags) use the caption
 provider, config and request-local key; there is no additional secret or route. Only a
 `ready` display variant on the configured image origin or the page origin, without

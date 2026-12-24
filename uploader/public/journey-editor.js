@@ -3,10 +3,13 @@
   const { text, el, request } = JourneysUI;
   const $ = id => document.getElementById(id);
   let id = new URLSearchParams(location.search).get('id');
-  let saved = null, language, session, stories = [], draft, busy = false, activeLocale = null, tabs = null, storySelect = null;
+  let saved = null, language, session, stories = [], draft, busy = false, activeLocale = null, tabs = null, storySelect = null, ai = null;
   const automatic = { de: false, en: false };
   const controls = {};
   const editedFields = new WeakSet();
+  function slugify(title) {
+    return title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100);
+  }
   const guard = DraftGuard.createDraftGuard({ resource: id ? 'journey:' + id : 'journey:new',
     collect: () => ({ ...collect(), baseUpdatedAt: saved?.updatedAt }), onChange: () => { if (guard.isDirty()) $('journeyStatus').textContent = text('Dirty'); } });
   function collect() {
@@ -60,9 +63,9 @@
       list.append(tab);
     }
     list.hidden = language.locales.length === 1;
-    tabs = Tabs.wire(list, { onChange(name) { activeLocale = name; } });
+    tabs = Tabs.wire(list, { onChange(name) { activeLocale = name; ai?.changed(); } });
   }
-  function showLocale(locale) { tabs.select(locale); activeLocale = locale; }
+  function showLocale(locale) { tabs.select(locale); activeLocale = locale; ai?.changed(); }
   // The chip inside each tab carries that locale's state (DESIGN.md, "Locale tabs"):
   // not requested for publication, no title yet, or available.
   function syncTabStates() {
@@ -88,7 +91,7 @@
       words.append(el('p', text('Locked'), 'muted'));
       c.title.addEventListener('input', () => {
         AdminField.valid(c.title);
-        if (automatic[locale] && !c.slug.readOnly) c.slug.value = c.title.value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100);
+        if (automatic[locale] && !c.slug.readOnly) c.slug.value = slugify(c.title.value);
       });
       c.slug.addEventListener('input', () => { automatic[locale] = c.slug.value === ''; });
       c.intro = field(words, locale, 'intro', 'Intro', 'textarea'); c.intro.maxLength = 2000; c.intro.value = value.intro;
@@ -103,9 +106,9 @@
       choose.addEventListener('click', () => MediaPicker.open({ onUnauthed: () => guard.redirectToLogin(), onPick(item) {
         draft = collect(); draft[locale].heroImage = { src: item.src, width: item.width, height: item.height, alt: item.alt?.[locale] || '', ...(item.format ? { format: item.format } : {}) };
         for (const input of [c.alt, c.x, c.y]) editedFields.delete(input);
-        c.alt.value = draft[locale].heroImage.alt; c.x.value = c.y.value = 50; heroPreview(locale); dirty();
+        c.alt.value = draft[locale].heroImage.alt; c.x.value = c.y.value = 50; heroPreview(locale); dirty(); ai?.changed();
       } }));
-      c.remove.addEventListener('click', () => { draft = collect(); draft[locale].heroImage = null; heroPreview(locale); dirty(); choose.focus(); });
+      c.remove.addEventListener('click', () => { draft = collect(); draft[locale].heroImage = null; heroPreview(locale); dirty(); ai?.changed(); choose.focus(); });
       $('journeyLocales').append(section); heroPreview(locale);
     }
     syncTabStates();
@@ -127,7 +130,7 @@
             [draft.members[index], draft.members[index + delta]] = [draft.members[index + delta], draft.members[index]];
             renderMembers(key, name); $('journeyOrderAnnouncement').textContent = text('Moved', { title: storyTitle(key), position: index + delta + 1, count: draft.members.length });
           }
-          dirty();
+          dirty(); ai?.changed();
         }); actions.append(button);
       }
       item.append(actions); $('journeyMembers').append(item);
@@ -440,10 +443,11 @@
   async function operate(fn) {
     if (busy || !draft || (!id && saved)) return;
     const opener = document.activeElement;
-    busy = true; $('journeyFields').disabled = true; $('journeyError').hidden = true; $('journeyStatus').textContent = text('Busy');
+    busy = true; $('journeyFields').disabled = true; $('journeyError').hidden = true; $('journeyStatus').textContent = text('Busy'); ai?.changed();
     try { await fn(); } catch (error) { $('journeyStatus').textContent = guard.isDirty() ? text('Dirty') : ''; showError(error); }
     finally {
       busy = false; $('journeyFields').disabled = !draft || (!id && !!saved);
+      ai?.refresh();
       if ($('journeyError').hidden) {
         if ($('journeyStatus').textContent === text('Busy')) $('journeyStatus').textContent = !id && saved ? '' : !saved ? '' : text(guard.isDirty() ? 'Dirty' : saved.status === 'published' ? 'Published' : 'Draft');
         if ((!id && saved) || !opener || opener.disabled) $('journeyStatus').focus();
@@ -451,7 +455,65 @@
       }
     }
   }
-  function onEdit(event) { editedFields.add(event.target); dirty(); syncTabStates(); }
+  function aiSnapshot() {
+    const current = draft ? collect() : {
+      de: { title: '', slug: '', intro: '', heroImage: null, omitted: false },
+      en: { title: '', slug: '', intro: '', heroImage: null, omitted: true },
+      members: [],
+    };
+    const locales = language ? [...language.locales] : [];
+    const locale = activeLocale || locales[0] || 'de';
+    const storyTitles = new Map(stories.map(story => [story.translationKey, story.title || story.translationKey]));
+    return {
+      id, locale, locales,
+      busy: busy || !draft || $('journeyFields').disabled,
+      members: [...current.members],
+      draft: current, storyTitles,
+      comparable: {
+        id, updatedAt: saved?.updatedAt || null, locale, locales,
+        members: current.members, de: current.de, en: current.en,
+      },
+    };
+  }
+  function applyAiPatch(locale, patch, restore) {
+    const c = controls[locale];
+    if (!c) return null;
+    const before = { ...collect()[locale], automaticSlug: automatic[locale] };
+    draft = collect();
+    if (typeof patch.title === 'string') {
+      draft[locale].title = patch.title;
+      c.title.value = patch.title;
+      AdminField.valid(c.title);
+    }
+    if (typeof patch.intro === 'string') {
+      draft[locale].intro = patch.intro;
+      c.intro.value = patch.intro;
+      editedFields.delete(c.intro);
+    }
+    if (restore) {
+      if (!c.slug.readOnly && typeof patch.slug === 'string') {
+        draft[locale].slug = patch.slug;
+        c.slug.value = patch.slug;
+      }
+      if (typeof patch.automaticSlug === 'boolean') automatic[locale] = patch.automaticSlug;
+    } else if (typeof patch.title === 'string' && automatic[locale] && !c.slug.readOnly) {
+      const nextSlug = slugify(patch.title);
+      draft[locale].slug = nextSlug;
+      c.slug.value = nextSlug;
+    }
+    if (Object.hasOwn(patch, 'heroImage')) {
+      draft[locale].heroImage = patch.heroImage ? structuredClone(patch.heroImage) : null;
+      for (const input of [c.alt, c.x, c.y]) editedFields.delete(input);
+      c.alt.value = draft[locale].heroImage?.alt || '';
+      c.x.value = draft[locale].heroImage?.focus?.x ?? 50;
+      c.y.value = draft[locale].heroImage?.focus?.y ?? 50;
+      heroPreview(locale);
+    }
+    dirty();
+    syncTabStates();
+    return before;
+  }
+  function onEdit(event) { editedFields.add(event.target); dirty(); syncTabStates(); ai?.changed(); }
   $('journeyForm').addEventListener('input', onEdit);
   $('journeyForm').addEventListener('change', onEdit);
   $('journeyForm').addEventListener('submit', event => { event.preventDefault(); if (!canSubmit()) return; void operate(() => save(collect(), guard.snapshot())); });
@@ -459,7 +521,7 @@
   for (const action of ['Unpublish', 'Delete']) $('journey' + action).addEventListener('click', () => {
     if (session?.isAdmin && id) void operate(() => lifecycle(action));
   });
-  $('journeyAdd').addEventListener('click', () => { const key = $('journeyStory').value; if (!key || draft.members.includes(key) || draft.members.length >= 50) return; draft.members.push(key); renderMembers(key, 'Remove'); dirty(); });
+  $('journeyAdd').addEventListener('click', () => { const key = $('journeyStory').value; if (!key || draft.members.includes(key) || draft.members.length >= 50) return; draft.members.push(key); renderMembers(key, 'Remove'); dirty(); ai?.changed(); });
   (async () => {
     JourneysUI.localize(document); showHeading();
     storySelect = window.AdminSelect ? AdminSelect.enhance($('journeyStory'), { label: text('Select') }) : null;
@@ -471,6 +533,17 @@
       draft = saved ? workingCopy(saved) : { de: empty('de'), en: empty('en'), members: [] };
       for (const locale of ['de', 'en']) automatic[locale] = !draft[locale].slug;
       renderLocales(); renderMembers(); syncActions(); $('journeyFields').disabled = false;
+      ai = window.JourneyAI && window.LLM ? window.JourneyAI.create({
+        copy: editorCopy,
+        snapshot: aiSnapshot,
+        commitDraft: (locale, patch) => applyAiPatch(locale, patch, false),
+        commitTranslation: (locale, patch) => applyAiPatch(locale, patch, false),
+        restoreTranslation: (locale, before) => applyAiPatch(locale, before, true),
+        focusTitle: (locale) => controls[locale]?.title?.focus({ preventScroll: true }),
+        notice: (message) => { $('journeyError').hidden = true; $('journeyStatus').textContent = message; },
+        on401: () => guard.redirectToLogin(),
+        isAdmin: () => !!session?.isAdmin,
+      }) : null;
       $('journeyStatus').textContent = saved ? text(saved.status === 'published' ? 'Published' : 'Draft') + (saved.hasUnpublishedChanges ? ' · ' + text('Changes') : '') : '';
       const stash = guard.tryRestore();
       if (stash && !guard.wasDismissed(stash)) {
@@ -480,7 +553,7 @@
             draft = { de: p.de, en: p.en, members: p.members };
             for (const locale of ['de', 'en']) automatic[locale] = !draft[locale].slug;
             if (saved) saved.updatedAt = p.baseUpdatedAt;
-            guard.adopt(stash); renderLocales(); renderMembers(); syncActions(); dirty();
+            guard.adopt(stash); renderLocales(); renderMembers(); syncActions(); dirty(); ai?.refresh();
           }
         } else guard.dismissRestore(stash);
       }

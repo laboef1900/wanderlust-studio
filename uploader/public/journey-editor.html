@@ -5,9 +5,9 @@
 <form id="journeyForm"><fieldset id="journeyFields" disabled>
 <!-- The shared editor command bar: Back and the locale tabs on the left, actions on the right, status beneath. -->
 <div class="commandbar">
-<div class="commandbar__nav"><a href="/admin/journeys.html" class="action-link commandbar__back" data-journey-copy="Back"></a><div id="journeyTabs" class="lang-switch-bar" role="tablist" aria-label="Journey language"></div></div>
+<div class="commandbar__nav"><a href="/admin/journeys.html" class="action-link commandbar__back" data-journey-copy="Back"></a><div id="journeyTabs" class="lang-switch-bar" role="tablist" aria-label="Journey language"></div><button id="journeyGenerate" type="button" class="btn-secondary btn-sm btn-icon" aria-haspopup="dialog" aria-controls="journeyDraftDialog" hidden></button><button id="journeyTranslate" type="button" class="btn-secondary btn-sm btn-icon" aria-haspopup="dialog" aria-controls="journeyTranslationDialog" hidden></button></div>
 <div class="commandbar__actions"><button type="submit" id="journeySave" class="commandbar__save" data-journey-copy="Save"></button><button type="button" id="journeyPublish" class="btn-publish" data-journey-copy="Publish" hidden></button><button type="button" id="journeyUnpublish" class="btn-secondary" data-journey-copy="Unpublish" hidden></button><button type="button" id="journeyDelete" class="btn-remove" data-journey-copy="Delete" hidden></button></div>
-<div class="commandbar__status"><p id="journeyStatus" class="muted" role="status" tabindex="-1" data-journey-copy="Loading"></p><p id="journeyError" class="err" role="alert" tabindex="-1" hidden></p></div>
+<div class="commandbar__status"><p id="journeyStatus" class="muted" role="status" tabindex="-1" data-journey-copy="Loading"></p><button id="journeyTranslationUndo" type="button" class="btn-link" hidden></button><p id="journeyError" class="err" role="alert" tabindex="-1" hidden></p></div>
 </div>
 <div id="journeyLocales"></div>
 <section class="journey-members-section" aria-labelledby="journeyMembersHeading"><h2 id="journeyMembersHeading" class="card-heading" data-journey-copy="Members"></h2><p id="journeyMembersEmpty" class="muted" data-journey-copy="NoMembers"></p><ol id="journeyMembers" class="journey-members"></ol>
@@ -23,5 +23,75 @@
 <p id="publishDialogRebuild" class="help publish-dialog__rebuild"></p>
 <div class="admin-modal__foot"><button id="publishDialogCancel" type="button" class="btn-secondary"></button><button id="publishDialogConfirm" type="button" class="btn-publish" aria-describedby="publishDialogStatus"></button></div>
 </dialog>
-<script src="/admin/editor-image-copy.js"></script><script src="/admin/admin-ui.js"></script><script src="/admin/admin-select.js"></script><script src="/admin/build-reporting.js"></script><script src="/admin/auth.js"></script><script src="/admin/language.js"></script><script src="/admin/tabs.js"></script><script src="/admin/admin-confirm.js"></script><script src="/admin/draft-guard.js"></script><script src="/admin/media-api.js"></script><script src="/admin/picker-selection.js"></script><script src="/admin/media-picker.js"></script><script src="/admin/journeys-ui.js"></script><script src="/admin/journey-editor.js"></script>
+<dialog id="journeyDraftDialog" class="article-translation story-draft" aria-labelledby="journeyDraftHeading" aria-describedby="journeyDraftPrivacy">
+<header class="article-translation__header">
+<h2 id="journeyDraftHeading"></h2>
+<button id="journeyDraftClose" type="button" class="btn-secondary" autofocus></button>
+</header>
+<div class="article-translation__body">
+<p id="journeyDraftDestination" class="article-translation__destination"></p>
+<section id="journeyDraftStoriesSection" class="journey-ai__stories" aria-labelledby="journeyDraftStoriesHeading">
+<h3 id="journeyDraftStoriesHeading" class="section-label"></h3>
+<ol id="journeyDraftStories" class="journey-ai__story-list"></ol>
+</section>
+<p id="journeyDraftPrivacy" class="muted story-draft__privacy"></p>
+<div class="story-draft__status">
+<span id="journeyDraftSpinner" class="review-spinner" aria-hidden="true" hidden></span>
+<p id="journeyDraftStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+</div>
+<p id="journeyDraftSettingsRow" class="story-draft__settings" hidden>
+<a id="journeyDraftSettings" href="/admin/settings.html#ai-models" target="_blank" rel="noopener"></a>
+<span id="journeyDraftAskAdmin"></span>
+</p>
+<section id="journeyDraftResult" class="story-draft__result" hidden>
+<label id="journeyDraftResultTitleLabel" for="journeyDraftResultTitle"></label>
+<textarea id="journeyDraftResultTitle" rows="2" readonly></textarea>
+<label id="journeyDraftResultIntroLabel" for="journeyDraftResultIntro"></label>
+<textarea id="journeyDraftResultIntro" rows="6" readonly></textarea>
+<label id="journeyDraftReplaceRow" class="check-field journey-ai__replace" hidden>
+<input id="journeyDraftReplace" type="checkbox">
+<span id="journeyDraftReplaceLabel"></span>
+</label>
+</section>
+</div>
+<footer class="article-translation__footer">
+<button id="journeyDraftGenerate" type="button" aria-describedby="journeyDraftDestination journeyDraftPrivacy" disabled></button>
+<button id="journeyDraftApply" type="button" hidden disabled></button>
+<button id="journeyDraftAgain" type="button" class="btn-secondary" hidden></button>
+<button id="journeyDraftCancel" type="button" class="btn-secondary" hidden></button>
+</footer>
+</dialog>
+<dialog id="journeyTranslationDialog" class="article-translation" aria-labelledby="journeyTranslationHeading" aria-describedby="journeyTranslationData journeyTranslationLibrary">
+<header class="article-translation__header">
+<h2 id="journeyTranslationHeading"></h2>
+<button id="journeyTranslationClose" type="button" class="btn-secondary" autofocus></button>
+</header>
+<div id="journeyTranslationContent" class="article-translation__body" aria-busy="false">
+<p id="journeyTranslationDestination" class="article-translation__destination"></p>
+<p id="journeyTranslationData"></p>
+<p id="journeyTranslationLibrary" class="muted"></p>
+<p id="journeyTranslationDraftNote" hidden></p>
+<a id="journeyTranslationSettings" href="/admin/settings.html#ai-models" target="_blank" rel="noopener"></a>
+<section id="journeyTranslationResult" hidden>
+<label id="journeyTranslationTitleLabel" for="journeyTranslationTitle"></label>
+<textarea id="journeyTranslationTitle" rows="2" readonly></textarea>
+<label id="journeyTranslationIntroLabel" for="journeyTranslationIntro"></label>
+<textarea id="journeyTranslationIntro" rows="6" readonly></textarea>
+<div id="journeyTranslationHeroSection" hidden>
+<h3 id="journeyTranslationHeroLabel" class="section-label"></h3>
+<p id="journeyTranslationHero" class="journey-ai__hero-review"></p>
+</div>
+<label id="journeyTranslationReplaceRow" class="check-field journey-ai__replace" hidden>
+<input id="journeyTranslationReplace" type="checkbox">
+<span id="journeyTranslationReplaceLabel"></span>
+</label>
+</section>
+</div>
+<footer class="article-translation__footer">
+<p id="journeyTranslationStatus" class="journey-ai__trans-status" role="status" aria-live="polite" aria-atomic="true"></p>
+<button id="journeyTranslationRun" class="btn-icon" type="button" aria-describedby="journeyTranslationDestination journeyTranslationData" disabled><span id="journeyTranslationRunSpinner" class="review-spinner" aria-hidden="true" hidden></span><span id="journeyTranslationRunLabel"></span></button>
+<button id="journeyTranslationApply" type="button" hidden disabled></button>
+</footer>
+</dialog>
+<script src="/admin/editor-image-copy.js"></script><script src="/admin/admin-ui.js"></script><script src="/admin/admin-select.js"></script><script src="/admin/build-reporting.js"></script><script src="/admin/auth.js"></script><script src="/admin/language.js"></script><script src="/admin/tabs.js"></script><script src="/admin/admin-confirm.js"></script><script src="/admin/draft-guard.js"></script><script src="/admin/media-api.js"></script><script src="/admin/picker-selection.js"></script><script src="/admin/media-picker.js"></script><script src="/admin/llm.js"></script><script src="/admin/journeys-ui.js"></script><script src="/admin/journey-ai.js"></script><script src="/admin/journey-editor.js"></script>
 </body></html>
