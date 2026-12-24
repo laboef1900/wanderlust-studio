@@ -33,6 +33,17 @@ body.journey-editor-page .journey-members-section {
   padding-bottom: 3rem;
 }
 #journeyDelete { margin-left: 0.25rem; }
+body.journey-editor-page .commandbar__nav > button { min-height: 2rem; padding: 0.25rem 0.625rem; font-size: 0.8125rem; }
+body.journey-editor-page #journeyTranslationUndo { margin: 0; min-height: var(--control-h-sm); }
+.journey-ai__stories { margin-top: 1.25rem; }
+.journey-ai__stories .section-label { margin: 0 0 0.375rem; }
+.journey-ai__story-list { margin: 0; padding-inline-start: 1.5rem; font-size: 0.875rem; line-height: 1.5; }
+.journey-ai__story-list li + li { margin-top: 0.125rem; }
+.journey-ai__replace { align-items: flex-start; gap: 0.75rem; margin-top: 1.25rem; }
+.journey-ai__replace input { flex: none; margin-top: 0.25rem; }
+.journey-ai__hero-review { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.875rem; }
+.journey-ai__trans-status { flex: 1 1 18rem; margin: 0; font-size: 0.875rem; }
+#journeyTranslationRun .review-spinner { border-color: currentColor; border-right-color: transparent; }
 .journey-locale__hero .form-actions button { min-height: var(--control-h-sm); padding: 0.25rem 0.625rem; font-size: 0.75rem; }
 #journeyError { white-space: pre-wrap; overflow-wrap: anywhere; }
 .journey-fixes { display: flex; flex-wrap: wrap; column-gap: 1rem; }
