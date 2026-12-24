@@ -6,6 +6,31 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.32.0 — Media picker fullscreen preview** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.32.0`).
+
+- **Media picker fullscreen preview** (#767): Preview photos at their largest
+  variant directly inside the library photo picker using **Space** or **F** on
+  a focused tile, or the toolbar **Preview** button. Step through photos on the
+  current page with **← / →**, toggle selection directly from the preview bar,
+  and dismiss with **Space**, **F**, **Esc**, or **Close** while keeping the
+  picker open. **Enter** continues to select in the grid.
+- **Public styling and documentation** (#766): Clears border and shadow styling
+  drift on the About and Map pages and syncs product and design documentation.
+- **Upgrade:** No schema, constraint, data or settings migrations; no Compose,
+  bootstrap or proxy changes. After publication, set `IMAGE_TAG=0.32.0` and
+  follow the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
+  Rebuild explicitly if you want the updated About and Map page styles
+  published on the live site; deployment alone leaves existing pages intact.
+  Keep the same Postgres major; [major upgrades are separate](../ARCHITECTURE.md#upgrading-a-postgres-major-eg-17--18).
+- **Recovery:** Writer v15; readers accept v1–v15. Older dumps lack later
+  fields: v1–v9 cannot recover private routes and pre-v15 dumps lack stop
+  routes. Freeze writes and capture a matched v15 dump, settings, bootstrap
+  secrets and keys, full image chain and private route companions. Reserve
+  space for capture, restore staging and undo, and new full archives. No
+  version-pair recovery rehearsal claimed; **roll-forward only; no supported
+  downgrade.**
+
 **v0.31.0 — Journey AI assist and dependency updates** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.31.0`).
 
