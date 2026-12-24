@@ -37,12 +37,12 @@ Originally built for **Simon's Wanderlust**, it pairs a photography-first public
 ## Everything a travel story needs, built in
 
 - **Write in visual mode or Markdown.** Draft in a clean rich-text studio or switch straight to Markdown source—with separate opening and title photography, key facts, ordered stops, revision history, and live preview before anything goes live.
-- **Choose the layout through your content.** Two or more visible stops put the itinerary and map first. Otherwise, two or more galleries create a photo essay; other reports use the journal layout. The homepage previews a published journey, introduces you with the first paragraph of your About page and reveals older stories as readers scroll.
+- **Choose the layout through your content.** Two or more visible stops put the itinerary and map first. Otherwise, two or more galleries create a photo essay; other reports use the journal layout. The homepage previews a published journey, introduces you with the first paragraph of your About page and reveals older stories as readers scroll. Both the public journal and Studio support System, Light, and Dark appearance.
 - **Give your photography room to breathe.** Upload in bulk, organize into folders, and inspect camera exposure details (focal length, aperture, ISO, shutter). Every upload generates responsive **AVIF and WebP** variants automatically (with a JPEG option and side-by-side quality preview), while source originals stay private and published images strip GPS coordinates.
-- **Describe a photo once, use it everywhere.** Drop justified gallery rows, full-bleed breakouts, or interactive sliders with a lightbox right inside your manuscript. Maintain German and English alt text and captions once in **Media**, and every story gallery picks them up on the next rebuild.
+- **Describe a photo once, use it everywhere.** Drop justified gallery rows, full-bleed breakouts, or interactive sliders with a lightbox (including optional camera/exposure EXIF metadata) right inside your manuscript. Maintain German and English alt text and captions once in **Media**, and every story gallery picks them up on the next rebuild.
 - **Put the places on the page.** Connect published stories on a global travel map, import GPX tracks (simplified cleanly for public routes), and generate car, bike, or foot legs between stops with bundled OSRM—all rendered over self-hosted map tiles and fonts with zero third-party map trackers.
-- **Tell it in two languages.** Keep German and English editions paired in one editor—sharing routes and trip details while localizing titles, excerpts, countries, and key facts—or run a German-only or English-only site with your choice of primary root URL.
-- **Optional AI copilot, strictly on your terms.** Draft from trip event notes, translate between German and English while preserving galleries and frontmatter, review stories, suggest excerpts, and bulk-caption photo folders using local models or your own OpenAI, Anthropic, or OpenRouter keys—sent straight from your browser, never required to write or publish.
+- **Tell it in two languages.** Keep German and English editions paired in one editor—sharing routes and trip details while localizing titles, excerpts, countries, and key facts, with an internal link picker that remaps internal links across languages—or run a German-only or English-only site with your choice of primary root URL.
+- **Optional AI copilot, strictly on your terms.** Draft stories from trip event notes, translate stories and journeys between German and English while preserving galleries, frontmatter, and internal links, generate journey titles and introductions from assigned stories, review stories (with practical-detail updates and follow-up Q&A), suggest excerpts, and bulk-caption photo folders using local models or your own OpenAI, Anthropic, or OpenRouter keys—sent straight from your browser, never required to write or publish.
 - **Journeys, reader comments, and a clean escape from WordPress.** Group related stories into multi-leg **Journeys**, moderate self-hosted reader comments without collecting emails, migrate an existing WordPress blog via WXR import with preserved slugs and re-hosted photos, and export portable MDX plus database and image backups anytime.
 
 ## Is this your next writing desk?
@@ -76,7 +76,7 @@ Edit `.env` and set all four required variables:
 - `POSTGRES_PASSWORD` — generate with `openssl rand -hex 32`
 - `PUBLIC_BASE_URL=http://localhost:3000`
 - `IMG_HOST=localhost:3000`
-- `IMAGE_TAG` — the numeric tag of a current published release, such as `0.23.0` (not `v0.23.0`), or `local` after building from source. Check [Releases](https://github.com/laboef1900/wanderlust-studio/releases) for available versions.
+- `IMAGE_TAG` — the numeric tag of a current published release, such as `0.31.0` (not `v0.31.0`), or `local` after building from source. Check [Releases](https://github.com/laboef1900/wanderlust-studio/releases) for available versions.
 
 On Linux, prepare the data directory for uid `1000`, then start the stack:
 

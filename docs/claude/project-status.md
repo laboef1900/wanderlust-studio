@@ -4,6 +4,41 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Journey AI assist (#763, v0.31.0, 2026-12-24):** The journey editor adds browser-direct
+  **Generate** (title and plain-text introduction from up to 50 ordered assigned story
+  summaries, reusing `/ai-config?purpose=drafting` with no images, URLs, coordinates or EXIF
+  sent) and bilingual **Translate** (title, intro and hero alt via
+  `/ai-config?purpose=translation`, copying hero image and framing locally, with **Undo
+  translation**). Both validate strict JSON against journey caps and bidi/control/HTML guards,
+  require explicit replace consent when target fields are non-empty, and never auto-save or
+  publish. No schema, secret, or server inference route changes. **Rollback:** revert PR #763.
+
+- **Public travel journal V3 (#750, v0.30.0, 2026-12-19):** Homepage adds a localized
+  featured journey preview (`JourneyCards` with route connectors), an author introduction
+  drawn from the edited localized About page and identity fields, and a progressive
+  `StoryFeed` (2 initial + batches of 3 via `IntersectionObserver` with keyboard Load more
+  and full static HTML without JS). Stories automatically choose `itinerary` (≥2 visible
+  stops, excluding `via`), `essay` (≥2 authored `.jgal` galleries), or `journal` layouts;
+  member stories show a top journey context bar and suppress duplicate adjacent links in
+  `StoryPagination`. No URL, schema, or snapshot changes.
+  [Contract](../superpowers/specs/2026-12-19-journal-v3.md) ·
+  [Plan](../superpowers/plans/2026-12-19-journal-v3.md). **Rollback:** revert #750 and rebuild.
+
+- **Editor consent & media recovery (#731, #733, v0.29.1, 2026-12-17):** Story/page editors
+  preserve pending edits across reloads, conflicts and destructive confirmations, rechecking
+  server state before deleting pages (#731,
+  [spec](../superpowers/specs/2026-12-16-issue-731-editor-consent.md)). Media details use
+  per-field conflict detection and single-read recovery after lost save responses (#733,
+  [spec](../superpowers/specs/2026-12-16-issue-733-media-recovery.md)).
+
+- **Appearance (System / Light / Dark), Studio version & story image order (#686, #687, #685, v0.29.0, 2026-12-06):**
+  Added System / Light / Dark appearance controls across the public journal, Wanderlust Studio
+  and standalone software notice pages (#686,
+  [spec](../superpowers/specs/2026-12-06-issue-686-dark-mode.md)); exposed **Studio version**
+  and **Build** in Settings → Site & backups (#687,
+  [spec](../superpowers/specs/2026-12-06-issue-687-settings-build.md)); placed optional title
+  image directly after hero image in Story details (#685).
+
 - **Story data consistency (#732: #705, #706, #725, #726, #707, #710):** generated expedition
   details (date, country code, region, map position) stay outstanding after a draft is reopened
   and block direct and bulk publishing until the author affirms them; impossible calendar dates
