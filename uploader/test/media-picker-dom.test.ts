@@ -923,3 +923,222 @@ describe('media picker dialog shape', () => {
     expect(page.rows()[0]!.querySelector('.picker-strip__name')!.textContent).toBe('Quito market');
   });
 });
+
+describe('media picker fullscreen preview', () => {
+  const viewerDialog = (page: ReturnType<typeof openPicker>) => page.dom.document.querySelector('dialog.media-viewer');
+
+  it('opens a larger preview on Space or F, steps with arrows, and returns focus to the viewed tile on close', async () => {
+    const store = await seededStore();
+    await store.patch('athens', { alt: { de: 'Markt in Athen', en: 'Athens market stalls' } });
+    await store.patch('rhodes', { title: 'Dinner for $& two', alt: { de: 'Hafen von Rhodos' } });
+    const page = openPicker(store);
+    await page.settle();
+
+    const firstCell = page.dialog.querySelectorAll('.media-cell')[0]!;
+    expect(firstCell.getAttribute('aria-keyshortcuts')).toBe('Space f');
+    firstCell.focus();
+
+    // Modified and repeated keys must not hijack browser shortcuts or bounce.
+    firstCell.fire('keydown', { key: 'f', ctrlKey: true });
+    firstCell.fire('keydown', { key: 'f', metaKey: true });
+    firstCell.fire('keydown', { key: ' ', shiftKey: true });
+    firstCell.fire('keydown', { key: ' ', repeat: true });
+    expect(viewerDialog(page)).toBeNull();
+
+    // Space opens the fullscreen viewer on the focused photo.
+    firstCell.fire('keydown', { key: ' ' });
+    const viewer = viewerDialog(page)!;
+    expect(viewer).not.toBeNull();
+    expect(viewer.open).toBe(true);
+    expect(viewer.getAttribute('closedby')).toBe('any');
+    expect(page.dialog.open).toBe(true);
+    const closeBtn = viewer.querySelector('[data-viewer="close"]')!;
+    const prevBtn = viewer.querySelector('[data-viewer="prev"]')!;
+    const nextBtn = viewer.querySelector('[data-viewer="next"]')!;
+    expect(page.dom.document.activeElement).toBe(closeBtn);
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Athens market');
+    const stageImg = (v: ReturnType<typeof viewerDialog>) => v!.querySelector('.media-viewer__stage')!.querySelector('img');
+    const img = stageImg(viewer)!;
+    expect(img.src).toBe(baseUrl + '/athens-640.webp');
+    expect(img.alt).toBe('Athens market stalls');
+    expect(img.getAttribute('lang')).toBe('en');
+    expect(viewer.querySelector('.media-viewer__alts')!.querySelectorAll('li').map((li) => li.textContent)).toEqual([
+      'DEMarkt in Athen',
+      'ENAthens market stalls',
+    ]);
+    expect(viewer.querySelector('.media-viewer__position')!.textContent).toBe('Photo 1 of 5 on this page');
+    expect(prevBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(prevBtn.disabled).toBe(false);
+    expect(nextBtn.getAttribute('aria-disabled')).toBe('false');
+
+    // Alt+ArrowLeft must not step; unmodified ArrowRight steps through photos.
+    viewer.fire('keydown', { key: 'ArrowLeft', altKey: true });
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Athens market');
+
+    viewer.fire('keydown', { key: 'ArrowRight' });
+    expect(viewer.querySelector('.media-viewer__position')!.textContent).toBe('Photo 2 of 5 on this page');
+    const steppedTitle = viewer.querySelector('.media-viewer__title')!.textContent;
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Photo 2 of 5: ' + steppedTitle);
+
+    // Step to the photo with `$&` in its title to ensure placeholder substitution stays literal.
+    while (viewer.querySelector('.media-viewer__title')!.textContent !== 'Dinner for $& two') {
+      viewer.fire('keydown', { key: 'ArrowRight' });
+    }
+    expect(viewer.querySelector('[role="status"]')!.textContent).toContain('Dinner for $& two');
+    expect(stageImg(viewer)!.getAttribute('lang')).toBe('de');
+
+    // Space on Close toggles the preview closed, keeping the picker open and focusing the viewed tile.
+    closeBtn.fire('keydown', { key: ' ' });
+    expect(viewerDialog(page)).toBeNull();
+    expect(page.dialog.open).toBe(true);
+    expect(page.dom.document.activeElement).toBe(page.cell('Dinner for $& two'));
+
+    // F opens and Escape closes ONLY the preview, never the picker.
+    page.cell('Dinner for $& two').fire('keydown', { key: 'F' });
+    const reopened = viewerDialog(page)!;
+    expect(reopened.open).toBe(true);
+    reopened.querySelector('[data-viewer="close"]')!.fire('keydown', { key: 'Escape' });
+    expect(viewerDialog(page)).toBeNull();
+    expect(page.dialog.open).toBe(true);
+    expect(page.dom.document.activeElement).toBe(page.cell('Dinner for $& two'));
+  });
+
+  it('focuses a clicked tile so Space previews it immediately, and Enter selects without opening preview', async () => {
+    const page = openPicker(await seededStore());
+    await page.settle();
+
+    page.cell('Quito market').click();
+    expect(page.dom.document.activeElement).toBe(page.cell('Quito market'));
+    page.cell('Quito market').fire('keydown', { key: ' ' });
+    const viewer = viewerDialog(page)!;
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Quito market');
+    viewer.fire('keydown', { key: 'f' });
+    expect(viewerDialog(page)).toBeNull();
+
+    // Enter selects the focused tile in the grid without opening the preview.
+    page.cell('Rhodes harbour').focus();
+    page.cell('Rhodes harbour').fire('keydown', { key: 'Enter' });
+    expect(viewerDialog(page)).toBeNull();
+    expect(page.cell('Rhodes harbour').getAttribute('aria-selected')).toBe('true');
+    page.choose.click();
+    expect(page.picked).toMatchObject([{ src: baseUrl + '/rhodes' }]);
+  });
+
+  it('supports selecting and toggling photos inside the preview in single and multi-select modes', async () => {
+    const store = await seededStore();
+    const gallery = openPicker(store, { multiple: true });
+    await gallery.settle();
+
+    gallery.cell('Athens market').focus();
+    gallery.cell('Athens market').fire('keydown', { key: ' ' });
+    const viewer = viewerDialog(gallery)!;
+    const selectBtn = viewer.querySelector('[data-viewer="select"]')!;
+    const nextBtn = viewer.querySelector('[data-viewer="next"]')!;
+
+    // Space focused on Next or Select does not dismiss the preview.
+    nextBtn.focus();
+    nextBtn.fire('keydown', { key: ' ' });
+    expect(viewerDialog(gallery)).toBe(viewer);
+    selectBtn.focus();
+    selectBtn.fire('keydown', { key: ' ' });
+    expect(viewerDialog(gallery)).toBe(viewer);
+
+    // Select first photo, step to next, select it too, then deselect the first.
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(selectBtn.textContent).toBe('Select');
+    selectBtn.click();
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(selectBtn.textContent).toBe('Selected (#1)');
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Selected Athens market.');
+
+    nextBtn.click();
+    const secondTitle = viewer.querySelector('.media-viewer__title')!.textContent;
+    selectBtn.click();
+    expect(selectBtn.textContent).toBe('Selected (#2)');
+
+    viewer.querySelector('[data-viewer="prev"]')!.click();
+    selectBtn.click();
+    expect(selectBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(selectBtn.textContent).toBe('Select');
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe('Removed Athens market from selection.');
+
+    viewer.querySelector('[data-viewer="close"]')!.click();
+    gallery.choose.click();
+    expect((gallery.picked[0] as PickedItem[]).map((item) => item.title)).toEqual([secondTitle]);
+
+    // Single-select toggles selection cleanly inside the preview.
+    const single = openPicker(store);
+    await single.settle();
+    single.cell('Quito market').focus();
+    single.cell('Quito market').fire('keydown', { key: ' ' });
+    const singleViewer = viewerDialog(single)!;
+    const singleSelect = singleViewer.querySelector('[data-viewer="select"]')!;
+    expect(singleSelect.textContent).toBe('Select');
+    singleSelect.click();
+    expect(singleSelect.getAttribute('aria-pressed')).toBe('true');
+    expect(singleSelect.textContent).toBe('Selected');
+    singleViewer.querySelector('[data-viewer="close"]')!.click();
+    single.choose.click();
+    expect(single.picked).toMatchObject([{ src: baseUrl + '/quito' }]);
+  });
+
+  it('opens from the toolbar Preview button, stays disabled when empty, and restores button focus', async () => {
+    const empty = openPicker(memoryMediaStore({ baseUrl }));
+    await empty.settle();
+    const emptyPreview = empty.required('.media-picker__preview');
+    expect(emptyPreview.disabled).toBe(false);
+    expect(emptyPreview.getAttribute('aria-disabled')).toBe('true');
+    emptyPreview.click();
+    expect(viewerDialog(empty)).toBeNull();
+
+    const page = openPicker(await seededStore(), { locale: 'de' });
+    await page.settle();
+    const preview = page.required('.media-picker__preview');
+    expect(preview.textContent).toBe('Vorschau');
+    expect(preview.getAttribute('aria-disabled')).toBe('false');
+    expect(page.required('.media-picker__hint').textContent).toBe(editorCopy.de.pickerPreviewShortcut);
+
+    page.cell('Quito market').click();
+    preview.focus();
+    preview.click();
+    const viewer = viewerDialog(page)!;
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('Quito market');
+    expect(viewer.querySelector('[data-viewer="prev"]')!.textContent).toBe('Zurück');
+    expect(viewer.querySelector('[data-viewer="next"]')!.textContent).toBe('Weiter');
+    expect(viewer.querySelector('[data-viewer="select"]')!.textContent).toBe('Ausgewählt');
+    expect(viewer.querySelector('[data-viewer="close"]')!.textContent).toBe('Schließen');
+
+    viewer.querySelector('[data-viewer="close"]')!.click();
+    expect(viewerDialog(page)).toBeNull();
+    expect(page.dom.document.activeElement).toBe(preview);
+  });
+
+  it('shows text notes instead of broken images on missing fullSrc or load errors, and escapes hostile text', async () => {
+    const store = memoryMediaStore({ baseUrl });
+    await store.upsert({ key: 'novariant', folder: '', title: '', status: 'ready', width: 0, height: 0, origBytes: 10, exif: noExif, uploadedBy: null });
+    await add(store, 'broken', '', '<img src=x onerror=alert(1)>');
+    const page = openPicker(store);
+    await page.settle();
+
+    page.cell('novariant').focus();
+    page.cell('novariant').fire('keydown', { key: ' ' });
+    const viewer = viewerDialog(page)!;
+    const stageImg = () => viewer.querySelector('.media-viewer__stage')!.querySelector('img');
+    expect(viewer.querySelector('.media-viewer__title')!.className).toBe('media-viewer__title is-filename');
+    expect(stageImg()).toBeNull();
+    expect(viewer.querySelector('.media-viewer__note')!.textContent).toBe(copy.mediaNoPreview);
+
+    // Step toward the other photo regardless of store sort order.
+    const dir = viewer.querySelector('[data-viewer="next"]')!.getAttribute('aria-disabled') === 'false' ? 'next' : 'prev';
+    viewer.querySelector('[data-viewer="' + dir + '"]')!.click();
+    expect(viewer.querySelector('.media-viewer__title')!.textContent).toBe('<img src=x onerror=alert(1)>');
+    stageImg()!.fire('error');
+    expect(stageImg()).toBeNull();
+    expect(viewer.querySelector('.media-viewer__note')!.textContent).toBe(copy.mediaViewerLoadError);
+    expect(viewer.querySelector('[role="status"]')!.textContent).toBe(copy.mediaViewerLoadError);
+
+    // Closing the picker while preview is open cleans up both dialogs.
+    page.cancel.click();
+    expect(page.dom.document.querySelector('dialog')).toBeNull();
+  });
+});

@@ -13,15 +13,19 @@ export class EditorEvent {
   readonly shiftKey: boolean;
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
+  readonly altKey: boolean;
+  readonly repeat: boolean;
   readonly isComposing: boolean;
 
-  constructor(readonly type: string, options: { bubbles?: boolean; cancelable?: boolean; key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean } = {}) {
+  constructor(readonly type: string, options: { bubbles?: boolean; cancelable?: boolean; key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean; isComposing?: boolean } = {}) {
     this.bubbles = options.bubbles ?? false;
     this.cancelable = options.cancelable ?? false;
     this.key = options.key ?? '';
     this.shiftKey = options.shiftKey ?? false;
     this.ctrlKey = options.ctrlKey ?? false;
     this.metaKey = options.metaKey ?? false;
+    this.altKey = options.altKey ?? false;
+    this.repeat = options.repeat ?? false;
     this.isComposing = options.isComposing ?? false;
   }
 
@@ -88,6 +92,12 @@ export class EditorElement {
   set type(value: string) { this.setAttribute('type', value); }
   get title() { return this.getAttribute('title') ?? ''; }
   set title(value: string) { this.setAttribute('title', value); }
+  get src() { return this.getAttribute('src') ?? ''; }
+  set src(value: string) { this.setAttribute('src', value); }
+  get alt() { return this.getAttribute('alt') ?? ''; }
+  set alt(value: string) { this.setAttribute('alt', value); }
+  get lang() { return this.getAttribute('lang') ?? ''; }
+  set lang(value: string) { this.setAttribute('lang', value); }
   get textContent(): string { return this.ownText + this.childNodes.map((child) => child.textContent).join(''); }
   set textContent(value: string) { this.replaceChildren(); this.ownText = String(value); }
   get innerHTML(): string {
@@ -216,7 +226,7 @@ export class EditorElement {
     if (event.bubbles && !event.propagationStopped) this.parentElement?.dispatchEvent(event);
     return !event.defaultPrevented;
   }
-  fire(type: string, options: { key?: string; shiftKey?: boolean } = {}) {
+  fire(type: string, options: { key?: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean } = {}) {
     const event = new EditorEvent(type, { bubbles: true, cancelable: true, ...options });
     this.dispatchEvent(event);
     if (type === 'keydown' && event.key === 'Escape' && !event.defaultPrevented) {

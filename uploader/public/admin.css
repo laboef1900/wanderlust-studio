@@ -1732,10 +1732,15 @@ dialog.media-picker[open] { display: grid; grid-template-rows: auto minmax(0, 1f
 }
 .media-picker__folders .folder-tree { padding: 2px; }
 .media-picker__search { margin: 0 0 0.75rem; }
+.media-picker__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.75rem; margin: 0 0 0.5rem; }
 .media-picker__pager { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0 0 0.75rem; }
+.media-picker__toolbar .media-picker__pager { margin: 0; }
 .media-picker__pager .muted { margin: 0; }
+.media-picker__hint { margin: 0 0 0.75rem; font-size: 0.8125rem; }
+@media (pointer: coarse) { .media-picker__hint { display: none; } }
 .media-picker__empty { grid-column: 1 / -1; margin: 0; padding: 1.5rem 0; }
-.media-picker__pager button[aria-disabled="true"] {
+.media-picker__pager button[aria-disabled="true"],
+.media-picker__preview[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
   border-color: var(--line-control);
@@ -5202,7 +5207,8 @@ dialog.media-viewer {
   color-scheme: dark;
 }
 dialog.media-viewer[open] { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-dialog.media-viewer::backdrop { background: #0f141a; }
+dialog.media-viewer:modal { overscroll-behavior: contain; }
+dialog.media-viewer::backdrop { background: #0f141a; overflow: hidden; overscroll-behavior: contain; }
 .media-viewer__stage { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; }
 .media-viewer__stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 /* No photograph to show (still encoding, failed, no variant, a failed load):
@@ -5271,7 +5277,7 @@ dialog.media-viewer::backdrop { background: #0f141a; }
   padding: 0.75rem 0.875rem;
   background: var(--navy);
 }
-.media-viewer__controls #viewerClose { margin-left: auto; }
+.media-viewer__controls :is(#viewerClose, .media-viewer__close) { margin-left: auto; }
 /* The outlined secondary button on dark material: same shape and height (44px
    on touch), white edge and label instead of the white surface. */
 .media-viewer .btn-secondary {
@@ -5288,6 +5294,20 @@ dialog.media-viewer::backdrop { background: #0f141a; }
   color: #fff;
 }
 .media-viewer .btn-secondary:where(:not([aria-disabled='true'])):active { background-color: rgb(255 255 255 / 20%); }
+/* Selected toggle inside the picker preview: inverted white surface on navy (11.5:1). */
+.media-viewer .media-viewer__select[aria-pressed='true'] {
+  border-color: #fff;
+  background-color: #fff;
+  color: var(--navy);
+}
+.media-viewer .media-viewer__select[aria-pressed='true']:hover {
+  border-color: #fff;
+  background-color: rgb(255 255 255 / 90%);
+  color: var(--navy);
+}
+.media-viewer .media-viewer__select[aria-pressed='true']:active {
+  background-color: rgb(255 255 255 / 80%);
+}
 /* At the first and last photo a step control stays focusable (aria-disabled,
    never disabled) and holds its resting look under hover. */
 .media-viewer .btn-secondary[aria-disabled='true'] {
@@ -5304,7 +5324,7 @@ dialog.media-viewer::backdrop { background: #0f141a; }
   .media-viewer__plate { flex-direction: row; align-items: flex-end; justify-content: space-between; }
   .media-viewer__caption { padding: 0.875rem 0 0.875rem 1.25rem; }
   .media-viewer__controls { flex: none; flex-wrap: nowrap; padding: 0.875rem 1.25rem 0.875rem 1.5rem; }
-  .media-viewer__controls #viewerClose { margin-left: 0.5rem; }
+  .media-viewer__controls :is(#viewerClose, .media-viewer__close) { margin-left: 0.5rem; }
 }
 /* A short, wide viewport — a phone on its side, a zoomed laptop — has no height
    to give: the plate stands beside the photograph instead of under it. */
@@ -5314,7 +5334,7 @@ dialog.media-viewer::backdrop { background: #0f141a; }
   .media-viewer__plate { flex-direction: column; align-items: stretch; justify-content: space-between; max-height: none; }
   .media-viewer__caption { padding: 0.75rem 0.875rem 0; }
   .media-viewer__controls { flex-wrap: wrap; padding: 0.75rem 0.875rem; }
-  .media-viewer__controls #viewerClose { margin-left: auto; }
+  .media-viewer__controls :is(#viewerClose, .media-viewer__close) { margin-left: auto; }
   .media-viewer .btn-secondary { min-width: 0; padding-inline: 0.625rem; }
 }
 /* Motion only for those who have not asked for less: the viewer and each new
