@@ -1653,7 +1653,10 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   one row; on short wide screens it stands beside the photo. A photo without a ready variant
   shows its status in a dashed frame, never a broken image. Only a fade, and only without a
   reduced-motion preference. **F** on a focused tile opens it fullscreen; the hint sits with
-  the other shortcuts. The laptop inspector pins within the workspace and scrolls independently.
+  the other shortcuts. The modal library picker (`MediaPicker`) reuses this same fullscreen viewer
+  (opened via **Space** or **F** on a focused tile, or the toolbar **Preview** button; **Enter**
+  selects in the grid), adding an inverted-white **Select** toggle (`aria-pressed`) beside
+  Previous / Next / Close and showing selection state in the caption line. The laptop inspector pins within the workspace and scrolls independently.
   Enter opens the focused photo without changing bulk selection; **Photo details** also moves
   focus into the panel. On phones an unmodified photo tap reveals the panel from its top.
   Back to photos asks before discarding unsaved metadata and restores the photo's grid focus.

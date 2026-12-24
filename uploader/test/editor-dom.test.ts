@@ -3029,6 +3029,32 @@ describe('editor.html inline script against its own markup', () => {
       expect(document.activeElement).toBe(el('enHeroLibrary'));
     });
 
+  it('does not steal focus to the mobile inspector when Escape closes a nested modal above an open dialog', async () => {
+      const { el, document } = await loadEditor({ mobile: true });
+      el('inspectorToggle').click();
+      expect(document.body!.classList.contains('editor-inspector-open')).toBe(true);
+      const picker = document.createElement('dialog');
+      const pickerBtn = document.createElement('button');
+      picker.appendChild(pickerBtn);
+      document.body!.appendChild(picker);
+      picker.showModal();
+      pickerBtn.focus();
+
+      const preview = document.createElement('dialog');
+      const previewClose = document.createElement('button');
+      preview.appendChild(previewClose);
+      document.body!.appendChild(preview);
+      preview.showModal();
+      preview.addEventListener('cancel', (ev) => { ev.preventDefault(); preview.close(); preview.remove(); pickerBtn.focus(); });
+
+      previewClose.fire('keydown', { key: 'Escape' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(picker.open).toBe(true);
+      expect(document.activeElement).toBe(pickerBtn);
+      picker.close();
+      picker.remove();
+    });
+
   it.each(['editorActionsMenu', 'publishChecklist'])('dismisses %s without changing the draft and restores focus on Escape', async (id) => {
       const { api, el, document } = await loadEditor();
       const before = api.buildPayload();
