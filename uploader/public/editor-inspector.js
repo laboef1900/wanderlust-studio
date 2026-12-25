@@ -183,6 +183,7 @@ window.EditorInspector = (function () {
         if (event.key === 'Escape') {
           setTimeout(function () {
             if (body.classList.contains('editor-inspector-open')
+                && !document.querySelector('dialog[open]')
                 && !inspector.contains(document.activeElement)) headerButton.focus();
           }, 0);
         }

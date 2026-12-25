@@ -39,7 +39,7 @@ This repo is the **Astro 7 static-site rebuild** of the current WordPress + Elem
   photo EXIF including GPS coordinates in the media library; reader comments (display name +
   body — email is not collected, IP is not stored) in the `comments` table and in DB dumps.
   Everything else is public content.
-- **Enabled profiles:** Web/API · Frontend · Database · Containers · AI (one narrow feature).
+- **Enabled profiles:** Web/API · Frontend · Database · Containers · AI (optional browser-direct authoring tools).
 - **Authoritative product documentation:** `docs/superpowers/specs/` (design specs) and
   `docs/superpowers/plans/` (phase plans) are the source of truth for scope.
 - **Architecture decisions:** No separate ADR directory. The dated specs in
@@ -56,12 +56,12 @@ The platform shares a unified brand palette, typography, and contrast rules acro
   - **Brand Navy:** `--color-navy`: `#142a42` (`site/`) / `--navy`: `#263b51` (`uploader/`).
   - **Typography:** Inter Variable / Inter (sans headings and body), IBM Plex Mono (data, labels, code).
 - **Public Blog (`site/`):** *Editorial Magazine & Expedition Log*
-  - Ink-on-paper aesthetic on light canvas (`--color-canvas: #fbfbfd`). Expedition accents: mono-tracked uppercase log labels (`tracking-log: 0.18em`), entry numbers (`N°XX`), coordinates, arrival stamps, contour textures, dashed route dividers.
+  - Ink-on-paper aesthetic on light canvas (`--color-paper: #fbfbfd`) with System / Light / Dark appearance support (`#686`; dark canvas `#111e2b`, light ink `#dbe4ed`, headings `#eef3f8`, accent `#ff5a4e`; photos, maps, and stamps stay physical). Expedition accents: mono-tracked uppercase log labels (`tracking-log: 0.18em`), entry numbers (`N°XX`), coordinates, arrival stamps, contour textures, dashed route dividers.
   - **The Opaque Plate Rule (Critical):** Text placed over photographs MUST have its own opaque or measured-floor plate (solid navy for white text, canvas for dark text); never rely on gradient scrims or backdrop blurs.
   - **No Generic Blog Tropes:** No dark-by-default themes, glassmorphism, bento grids, or pill CTAs.
   - **No Hardcoded Strings:** All UI copy lives in `site/src/i18n/ui.ts` (Golden Rule 7).
 - **Admin Studio (`uploader/public/`):** *Editorial Desk*
-  - Quiet, compact operating UI in vanilla HTML/CSS (`admin.css`). Light canvas (`--canvas: #f5f6f7`), white cards (`--surface: #fff`), steel-blue secondary chrome (`--studio-accent: #416486`).
+  - Quiet, compact operating UI in vanilla HTML/CSS (`admin.css`) with System / Light / Dark appearance support (`#686`). Light canvas (`--canvas: #f5f6f7`), white cards (`--surface: #fff`), steel-blue secondary chrome (`--studio-accent: #416486`); dark mode uses `#141b22` canvas and `#202932` surfaces.
   - Carries the brand accent colors (`--red: #d23b30`, `--navy: #263b51`) for primary brand touchpoints, headers/badges, and publish/destructive actions.
   - Clean operational surface: no decorative stamps, contour textures, or ornamental dividers in admin screens.
 
