@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { previewCsp, renderPreviewHtml } from '../src/preview.js';
+import { previewCsp, renderPagePreviewHtml, renderPreviewHtml } from '../src/preview.js';
 import { SHIKI_CSS } from '../../site/src/lib/shiki-classes.js';
 import type { PostPair } from '../src/posts.js';
-import { PREVIEW_BODY_SIZES } from '../../site/src/lib/body-images.js';
+import { BASIC_PAGE_BODY_SIZES, STORY_BODY_SIZES, STORY_OPENING_SIZES } from '../../site/src/lib/body-images.js';
 import { editorDocument } from './editor-dom-harness.js';
 
 /** The app's own image base — what server.ts passes as the gallery allow-list. */
@@ -96,21 +96,143 @@ describe('renderPreviewHtml', () => {
     expect(html).toContain('alt="Old town"');
   });
 
-  it.each(['de', 'en'] as const)('renders inline %s hints for the standalone preview, not either story column', async (locale) => {
+  it.each(['de', 'en'] as const)('renders inline %s hints matching StoryPage opening and remainder columns', async (locale) => {
     const p = pair();
     const src = `${ORIGIN}/trips/bukarest/preview-body`;
     p[locale].bodyMarkdown = `![First](${src})\n\n## Next\n\nText ![Second](${src}) after.`;
     p[locale].images = { [src]: { width: 3000, height: 2000 } };
     const html = await renderPreviewHtml(p, locale, ORIGIN);
     const { document } = editorDocument(html);
-    const pictures = document.querySelectorAll('picture[data-body-image]');
-    expect(pictures).toHaveLength(2);
-    for (const picture of pictures) {
-      const sources = picture.querySelectorAll('source');
-      expect(sources).toHaveLength(2);
-      for (const source of sources) expect(source.getAttribute('sizes')).toBe(PREVIEW_BODY_SIZES);
+    expect(document.querySelector('.story-reading')?.getAttribute('data-story-layout')).toBe('journal');
+    const openingPics = document.querySelector('.story-opening')!.querySelectorAll('picture[data-body-image]');
+    const restPics = document.querySelector('.story-rest')!.querySelectorAll('picture[data-body-image]');
+    expect(openingPics).toHaveLength(1);
+    expect(restPics).toHaveLength(1);
+    for (const source of openingPics[0]!.querySelectorAll('source')) {
+      expect(source.getAttribute('sizes')).toBe(STORY_OPENING_SIZES);
+    }
+    for (const source of restPics[0]!.querySelectorAll('source')) {
+      expect(source.getAttribute('sizes')).toBe(STORY_BODY_SIZES);
     }
     expect(html).not.toContain('<script');
+  });
+
+  it('selects essay layout for two or more galleries and uses STORY_BODY_SIZES', async () => {
+    const p = pair();
+    const a = `${ORIGIN}/trips/bukarest/a`;
+    const b = `${ORIGIN}/trips/bukarest/b`;
+    p.de.bodyMarkdown = `Intro.\n\n\`\`\`gallery\n${a}\n\`\`\`\n\n![Inline](${a})\n\n\`\`\`gallery\n${b}\n\`\`\``;
+    p.de.images = {
+      [a]: { width: 1600, height: 1200, alt: 'A' },
+      [b]: { width: 1600, height: 1200, alt: 'B' },
+    };
+    const html = await renderPreviewHtml(p, 'de', ORIGIN);
+    const { document } = editorDocument(html);
+    expect(document.querySelector('.story-reading')?.getAttribute('data-story-layout')).toBe('essay');
+    expect(document.querySelector('.story-spread')).toBeNull();
+    expect(document.querySelector('.story-rest')).toBeNull();
+    const pictures = document.querySelectorAll('picture[data-body-image]');
+    expect(pictures).toHaveLength(1);
+    const sources = pictures[0]!.querySelectorAll('source');
+    expect(sources.length).toBeGreaterThan(0);
+    for (const source of sources) expect(source.getAttribute('sizes')).toBe(STORY_BODY_SIZES);
+  });
+
+  it('selects itinerary layout for two or more visible stops, skipping via points', async () => {
+    const p = pair();
+    p.shared.stops = [
+      { name: 'Budapest', lat: 47.4979, lng: 19.0402 },
+      { name: 'Border pass', lat: 46.18, lng: 21.31, via: true },
+      { name: 'Bukarest', lat: 44.4268, lng: 26.1025 },
+    ];
+    p.shared.route = 'Nachtzug durch Transsilvanien';
+    const html = await renderPreviewHtml(p, 'de', ORIGIN);
+    const { document } = editorDocument(html);
+    expect(document.querySelector('.story-reading')?.getAttribute('data-story-layout')).toBe('itinerary');
+    expect(document.querySelector('.story-spread')).toBeNull();
+    const expanded = document.querySelector('.story-itinerary-map')!.querySelector('details');
+    expect(expanded?.hasAttribute('open')).toBe(true);
+    const stopTexts = [...document.querySelector('.story-stops__list--expanded')!.querySelectorAll('li')].map((li) => li.textContent);
+    expect(stopTexts).toEqual(['Budapest', 'Bukarest']);
+    expect(html).toContain('Nachtzug durch Transsilvanien');
+  });
+
+  it('renders the arrival stamp matching region shape and hides it when countryCode is outstanding', async () => {
+    const europeHtml = await renderPreviewHtml(pair(), 'de', ORIGIN);
+    expect(europeHtml).toContain('class="story-hero__stamp"');
+    expect(europeHtml).toContain('viewBox="0 0 124 72"'); // rect for europe
+    expect(europeHtml).toContain('03 10 2024');
+    expect(europeHtml).toContain('RUMÄNIEN');
+
+    const asia = pair();
+    asia.shared.region = 'asia';
+    asia.shared.countryCode = 'JP';
+    asia.de.country = 'Japan';
+    const asiaHtml = await renderPreviewHtml(asia, 'de', ORIGIN);
+    expect(asiaHtml).toContain('viewBox="0 0 100 100"'); // circle outside europe
+    expect(asiaHtml).toContain('★ EINREISE ★');
+
+    const draftCountry = pair();
+    draftCountry.shared.countryCode = 'XX';
+    expect(await renderPreviewHtml(draftCountry, 'de', ORIGIN)).not.toContain('class="story-hero__stamp"');
+  });
+
+  it('renders table of contents when there are multiple h2 headings and omits excerpt lede', async () => {
+    const p = pair();
+    p.de.bodyMarkdown = 'Intro.\n\n## Anreise\n\nText.\n\n## Altstadt\n\nMehr Text.';
+    const html = await renderPreviewHtml(p, 'de', ORIGIN);
+    const { document } = editorDocument(html);
+    const toc = document.querySelector('#story-contents');
+    expect(toc).not.toBeNull();
+    const links = [...toc!.querySelectorAll('a')].map((a) => ({ href: a.getAttribute('href'), text: a.textContent }));
+    expect(links).toEqual([
+      { href: '#anreise', text: 'Anreise' },
+      { href: '#altstadt', text: 'Altstadt' },
+    ]);
+    // StoryPage does not render excerpt as a visible body lede.
+    expect(document.querySelector('.lede')).toBeNull();
+    expect(html).not.toContain(p.de.excerpt);
+  });
+
+  it('omits table of contents when there is at most one h2 heading', async () => {
+    const html = await renderPreviewHtml(pair(), 'de', ORIGIN);
+    expect(html).not.toContain('id="story-contents"');
+  });
+
+  it('renders the companion language link only when otherLocaleAvailable is set', async () => {
+    const withoutLink = await renderPreviewHtml(pair(), 'de', ORIGIN);
+    expect(withoutLink).not.toContain('?locale=en');
+    const withLink = await renderPreviewHtml(pair(), 'de', ORIGIN, undefined, { otherLocaleAvailable: true });
+    expect(withLink).toContain('href="?locale=en"');
+    expect(withLink).toContain('Read this story in English');
+  });
+
+  it('suppresses hero alt when it duplicates the title, while preserving titleImage alt', async () => {
+    const p = pair();
+    p.de.heroImage.alt = 'bukarest im herbst';
+    const html = await renderPreviewHtml(p, 'de', ORIGIN);
+    expect(html).toContain('alt=""');
+    p.de.titleImage = { src: `${ORIGIN}/trips/bukarest/title`, width: 2000, height: 800, alt: 'Bukarest im Herbst' };
+    const withTitleImg = await renderPreviewHtml(p, 'de', ORIGIN);
+    expect(withTitleImg).toContain('alt="Bukarest im Herbst"');
+  });
+
+  it('renders page previews with BasicPage sizing and dark-mode color-scheme meta', async () => {
+    const src = `${ORIGIN}/pages/about/photo`;
+    const html = await renderPagePreviewHtml({
+      key: 'contact',
+      status: 'draft',
+      updatedAt: null,
+      de: { locale: 'de', slug: 'kontakt', title: 'Kontakt', bodyMarkdown: `![Desk](${src})`, images: { [src]: { width: 1600, height: 1200 } } },
+      en: { locale: 'en', slug: 'contact', title: 'Contact', bodyMarkdown: 'Hello.', images: {} },
+    }, 'de', ORIGIN);
+    const { document } = editorDocument(html);
+    expect(html).toContain('<meta name="color-scheme" content="light dark">');
+    const pics = document.querySelectorAll('picture[data-body-image]');
+    expect(pics).toHaveLength(1);
+    for (const source of pics[0]!.querySelectorAll('source')) {
+      expect(source.getAttribute('sizes')).toBe(BASIC_PAGE_BODY_SIZES);
+    }
   });
 
   it('renders JPEG-only body references without requesting nonexistent modern variants', async () => {
@@ -340,10 +462,10 @@ describe('renderPreviewHtml', () => {
 });
 
 describe('previewCsp', () => {
-  it('denies everything but self/base-origin images and the inline styles the page needs', () => {
+  it('denies everything but self/base-origin images, self fonts and the inline styles the page needs', () => {
     const csp = previewCsp('https://img.example.com/');
     expect(csp).toBe(
-      "default-src 'none'; img-src 'self' https://img.example.com; style-src 'unsafe-inline'; " +
+      "default-src 'none'; img-src 'self' https://img.example.com; font-src 'self'; style-src 'unsafe-inline'; " +
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
   });
@@ -353,12 +475,11 @@ describe('previewCsp', () => {
   });
 });
 
-describe('preview gallery CSS mirrors the site stylesheet', () => {
+describe('preview stylesheet mirrors the site stylesheet', () => {
   // preview.ts is standalone: it inlines its own STYLE and links no site CSS,
-  // so the gallery rules have to be hand-copied. This is the anti-drift guard
-  // — if global.css grows or renames a .jgal selector and STYLE doesn't, draft
-  // previews silently render galleries as a stacked column of full-width
-  // images. (The .keyfacts block is the existing precedent for the mirroring.)
+  // so the tokens and gallery rules have to be hand-copied. These are the
+  // anti-drift guards — if global.css changes a token or .jgal selector and
+  // STYLE doesn't, draft previews silently diverge from the live article.
   const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
   it('declares every .jgal selector that global.css does', async () => {
@@ -370,5 +491,29 @@ describe('preview gallery CSS mirrors the site stylesheet', () => {
     const selectors = [...globalCss.matchAll(/^\s*\.jgal[^{]*/gm)].map((m) => m[0].trim());
     expect(selectors.length).toBeGreaterThan(0);
     for (const selector of selectors) expect(previewSrc).toContain(selector);
+  });
+
+  it('mirrors the site design tokens from global.css', () => {
+    const globalCss = read('../../site/src/styles/global.css');
+    const previewSrc = read('../src/preview.ts');
+    const tokens = [
+      '--color-paper',
+      '--color-canvas',
+      '--color-navy',
+      '--color-heading',
+      '--color-ink',
+      '--color-brand-red',
+      '--color-brand-red-light',
+      '--color-accent',
+      '--tracking-log',
+      '--container-story-wide',
+      '--container-story-rail',
+      '--container-story-column',
+    ];
+    for (const token of tokens) {
+      const match = new RegExp(`^\\s*(${token}:\\s*[^;]+;)`, 'm').exec(globalCss);
+      expect(match, `missing ${token} in global.css`).not.toBeNull();
+      expect(previewSrc).toContain(match![1]);
+    }
   });
 });

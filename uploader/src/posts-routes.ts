@@ -279,11 +279,16 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     const pair = await posts.get(req.params.tk);
     if (!pair) return reply.code(404).send({ error: 'post not found' });
     const galleryMetadata = await loadGalleryMetadata(pair, cfg.media, imageBase);
+    const otherLocale: 'de' | 'en' = locale === 'de' ? 'en' : 'de';
+    const otherPost = pair[otherLocale];
+    const otherLocaleAvailable = mode.locales.includes(otherLocale)
+      && !otherPost.omitted
+      && (otherPost.title.trim() !== '' || otherPost.bodyMarkdown.trim() !== '');
     return reply
       .type('text/html; charset=utf-8')
       .header('cache-control', 'no-store')
       .header('content-security-policy', previewPolicy)
-      .send(await renderPreviewHtml(pair, locale, imageBase, galleryMetadata[locale]));
+      .send(await renderPreviewHtml(pair, locale, imageBase, galleryMetadata[locale], { otherLocaleAvailable }));
   });
 
   const upsert = async (req: FastifyRequest, reply: FastifyReply, tk: string) => {

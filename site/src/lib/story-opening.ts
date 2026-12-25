@@ -1,13 +1,18 @@
-import type { MarkdownHeading } from 'astro';
 import type { Element } from 'hast';
 import { unified } from 'unified';
 import rehypeParse from 'rehype-parse';
 import { EXIT, SKIP, visit } from 'unist-util-visit';
 
+export interface StoryHeading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
 const parser = unified().use(rehypeParse, { fragment: true });
 
 /** Only count gallery containers emitted by the renderer, never individual images. */
-export function storySections(html: string, headings: readonly MarkdownHeading[], stops: readonly { via?: boolean }[] = []) {
+export function storySections(html: string, headings: readonly StoryHeading[], stops: readonly { via?: boolean }[] = []) {
   let visible = 0;
   for (const stop of stops) {
     if (!stop.via && ++visible === 2) return { kind: 'itinerary' as const, opening: html, rest: '' };
@@ -43,7 +48,7 @@ export function storySections(html: string, headings: readonly MarkdownHeading[]
  * returns the body whole rather than cutting in a guessed place. Parsing only
  * locates source offsets: the already-sanitized HTML is never reserialized.
  */
-export function splitOpening(html: string, headings: readonly MarkdownHeading[], tree = parser.parse(html)): { opening: string; rest: string } {
+export function splitOpening(html: string, headings: readonly StoryHeading[], tree = parser.parse(html)): { opening: string; rest: string } {
   const whole = { opening: html, rest: '' };
   if (headings.length === 0) return whole;
   const rootHeadings = tree.children.filter((node): node is Element =>

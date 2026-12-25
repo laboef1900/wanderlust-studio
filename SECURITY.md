@@ -1804,7 +1804,7 @@ author storing a payload in a draft that an admin then previews would run script
 cookie against `POST /users`, `GET /backups/*` and `POST /posts/:tk/publish`. Since #124 the
 preview reply carries a deny-by-default **Content-Security-Policy** (`previewCsp` in
 `uploader/src/preview.ts`): `default-src 'none'; img-src 'self' <PUBLIC_BASE_URL origin>;
-style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The page
+font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The page
 is static markup with one inline `<style>` and no scripts, so a sanitizer regression that lets a
 `<script>` through becomes a blocked no-op on the admin origin rather than session XSS. Side
 effect, accepted: a draft that references an image on any other origin shows it broken in the

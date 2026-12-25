@@ -6465,6 +6465,7 @@ describe('GET /posts/:tk/preview', () => {
     const csp = String(res.headers['content-security-policy']);
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("img-src 'self' https://img.simonswanderlust.com");
+    expect(csp).toContain("font-src 'self'");
     expect(csp).toContain("style-src 'unsafe-inline'");
     expect(csp).not.toContain('script-src');
     // Other admin JSON routes stay without one — the policy is preview-specific.

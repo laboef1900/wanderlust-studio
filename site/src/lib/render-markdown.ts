@@ -45,11 +45,22 @@ function getRenderer(): Promise<Renderer> {
   return rendererPromise;
 }
 
+export interface MarkdownHeading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
+/** Render post-body Markdown to the same HTML and heading metadata the site build emits. */
+export async function renderMarkdownWithHeadings(markdown: string): Promise<{ html: string; headings: MarkdownHeading[] }> {
+  const renderer = await getRenderer();
+  const { code, metadata } = await renderer.render(markdown);
+  return { html: code, headings: metadata.headings };
+}
+
 /** Render post-body Markdown to the same HTML the site build emits. */
 export async function renderMarkdown(markdown: string): Promise<string> {
-  const renderer = await getRenderer();
-  const { code } = await renderer.render(markdown);
-  return code;
+  return (await renderMarkdownWithHeadings(markdown)).html;
 }
 
 /** Astro removes the src of local Markdown images in favour of a private
