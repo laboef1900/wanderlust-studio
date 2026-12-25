@@ -95,17 +95,17 @@ const jsonLd = serializeJsonLd(
         </span>
       </div>
     )}
+    {
+      trip.data.keyFacts && Object.keys(trip.data.keyFacts).length > 0 && (
+        <KeyFacts facts={trip.data.keyFacts} country={trip.data.country} locale={locale} />
+      )
+    }
     <div class="story-reading" data-story-layout={split.kind}>
       {itinerary && <div class="mx-auto max-w-story-wide"><StoryMiniMap trip={trip} locale={locale} expanded /></div>}
       <div class={journal ? 'story-spread' : 'mx-auto max-w-3xl'}>
         <div class:list={{ 'story-rail': journal }}>
           <div class={journal ? 'story-rail__stack' : 'mb-8'}>
             <Toc headings={headings} locale={locale} />
-            {
-              trip.data.keyFacts && (
-                <KeyFacts facts={trip.data.keyFacts} country={trip.data.country} locale={locale} />
-              )
-            }
             {!itinerary && <StoryMiniMap trip={trip} locale={locale} />}
           </div>
         </div>
@@ -229,11 +229,10 @@ const jsonLd = serializeJsonLd(
 
     /* A wide gallery in the opening spans the whole spread from the column's
      * left edge, instead of centring on the column — which, with the column
-     * left of centre, would push it past the viewport's left edge. Not
-     * mirrored into preview.ts (its parity test scrapes global.css only): the
-     * draft preview has no rail, so it keeps the centred break-out. The
-     * article must stay a plain block (no overflow/contain/flow-root) or the
-     * clearance stops seeing the rail. */
+     * left of centre, would push it past the viewport's left edge. Mirrored
+     * alongside the desktop rail in uploader/src/preview.ts. The article must
+     * stay a plain block (no overflow/contain/flow-root) or the clearance
+     * stops seeing the rail. */
     .story-spread :global(.jgal--breakout),
     .story-spread :global(.jgal--slider) {
       --jgal-w: 100cqw;

@@ -143,8 +143,9 @@ components:
     height: "44px"
   panel-keyfacts:
     backgroundColor: "{colors.canvas}"
-    textColor: "{colors.ink}"
-    padding: "12px 0"
+    textColor: "{colors.heading}"
+    rounded: "{rounded.lg}"
+    padding: "20px"
   panel-toc:
     backgroundColor: "{colors.canvas}"
     textColor: "{colors.navy}"
@@ -555,7 +556,8 @@ the final hints after splitting the opening from the remainder:
 
 About uses its own grid: below `64rem`, `100vw - 2.5rem`; above it,
 `(min(100vw, 72rem) - 5.5rem) × 2.2 / 3.2`, capped at 731.5px.
-Standalone preview uses `min(100vw, 46rem) - 2.5rem`, capped at 696px.
+Draft article preview shares the story opening/remainder envelopes (`STORY_OPENING_SIZES`
+and `STORY_BODY_SIZES`), while page preview uses `BASIC_PAGE_BODY_SIZES` (`45.5rem` max).
 The rem geometry follows CSS and the shared gallery `COLUMN_WIDTH`; nested prose
 may be narrower, so these are containing-column envelopes. Galleries keep their
 existing per-row/slider hints, and authored pictures keep their sanitized choices.
@@ -1045,9 +1047,8 @@ caption (even when gallery captions are hidden).
   whenever `-translate-y-*` is animated.
 - **Do** keep every interactive target a padded `min-h-[44px]` box (WCAG 2.2 SC
   2.5.8) — nine controls on the homepage were once under 24×24.
-- **Do** set every mono uppercase label with `tracking-log` (0.18em).
-  `KeyFacts.astro` retains `tracking-wider` on fact keys; other story metadata
-  and pagination use the shared log register.
+- **Do** set every mono uppercase label with `tracking-log` (0.18em), including
+  `KeyFacts.astro` fact keys, story metadata, and pagination.
 - **Do** re-derive both `object-fit: cover` branches when touching a `sizes`
   string — width leads above 3:2, `height × 1.5` below it.
 - **Do** extend `storyGridSpans` and its test when changing the mosaic, so the

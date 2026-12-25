@@ -5,7 +5,7 @@ import rehypeParse from 'rehype-parse';
 import rehypeStringify from 'rehype-stringify';
 import { STORY_BODY_SIZES, transformBodyImages } from './body-images';
 import { MARKDOWN_OPTIONS } from './render-markdown';
-import { splitOpening } from './story-opening';
+import { splitOpening, storySections } from './story-opening';
 
 const h = (depth: number, slug: string, text = slug) => `<h${depth} id="${slug}">${text}</h${depth}>`;
 const heading = (depth: number, slug: string) => ({ depth, slug, text: slug });
@@ -127,6 +127,11 @@ describe('splitOpening', () => {
       const rendered = await (await renderer).render('> ## Zitat des Tages\n> Ein Satz.\n\nIntro-Absatz.');
       const html = await sanitize(rendered.code);
       expect(splitOpening(html, rendered.metadata.headings)).toEqual({ opening: html, rest: '' });
+    });
+
+    it('ignores null or malformed stops in storySections without throwing', () => {
+      expect(storySections('<p>Intro</p>', [], [null, undefined, { via: true }, { via: false }]).kind).toBe('journal');
+      expect(storySections('<p>Intro</p>', [], [null, {}, {}]).kind).toBe('itinerary');
     });
   });
 });
