@@ -3684,10 +3684,14 @@ describe('Story review in the real editor', () => {
     expect(JSON.parse(payload.messages.find((message) => message.role === 'user')!.content)).toEqual(snapshot);
     expect(h.el('reviewLocale').textContent).toContain(locale.toUpperCase());
     expect(h.el('reviewSemantic').getAttribute('aria-busy')).toBe('true');
+    expect(h.el('runReviewSpinner').hidden).toBe(false);
+    expect(h.el('runReview').classList.contains('btn-secondary')).toBe(false);
     provider.resolve(completion(reviewResult()));
     await settle();
 
     expect(h.el('reviewSemantic').getAttribute('aria-busy')).toBe('false');
+    expect(h.el('runReviewSpinner').hidden).toBe(true);
+    expect(h.el('runReview').classList.contains('btn-secondary')).toBe(true);
     expect(required(h.el('reviewSemantic'), '[data-review-criterion="practicalDetails"]').textContent)
       .toContain(reviewResult().practicalDetails.missingAspects[0]);
     expect(required(h.el('reviewSemantic'), '[data-review-criterion="internalLinks"]').textContent).toContain('Suggestion');
@@ -3799,6 +3803,7 @@ describe('Story review in the real editor', () => {
     expect(h.el(locale === 'de' ? 'slugFieldDe' : 'slugFieldEn').value).toBe(expected);
     expect(h.dirtyCalls()).toBe(dirtyBefore + 1);
     expect(title.disabled).toBe(true);
+    expect(title.closest('.review-suggestion')!.classList.contains('review-suggestion--applied')).toBe(true);
     expect(h.el('storyReviewDialog').open).toBe(true);
     const excerpt = required(h.el('reviewSemantic'), '[data-review-action="excerpt"]');
     expect(excerpt.disabled).toBe(false);
@@ -3806,6 +3811,7 @@ describe('Story review in the real editor', () => {
     expect(h.el(locale + 'Excerpt').value).toBe(reviewResult().excerpt.suggestedExcerpt);
     expect(h.dirtyCalls()).toBe(dirtyBefore + 2);
     expect(excerpt.disabled).toBe(true);
+    expect(excerpt.closest('.review-suggestion')!.classList.contains('review-suggestion--applied')).toBe(true);
     const after = h.api.buildPayload();
     expect(after[locale === 'de' ? 'en' : 'de']).toEqual(before[locale === 'de' ? 'en' : 'de']);
     expect(after.de.bodyMarkdown).toBe(before.de.bodyMarkdown);
@@ -4161,6 +4167,7 @@ describe('Story review in the real editor', () => {
     notesInput(h).value = 'Notes only';
     notesInput(h).fire('input');
     expect(updateButton(h).disabled).toBe(false);
+    expect(updateStatus(h).textContent).toBe('');
     updateButton(h).click();
     await settle();
     expect(provider.calls).toHaveLength(1);
@@ -4332,6 +4339,7 @@ describe('Story review in the real editor', () => {
     expect(preview.value).toBe(hostile + '\n\nShorter.');
     expect(updateCard(h).querySelectorAll('img, script, [onerror]')).toEqual([]);
     const diff = required(updateCard(h), '.review-update-diff');
+    expect(diff.tabIndex).toBe(0);
     expect(diff.textContent).toContain(hostile);
     expect(diff.querySelector('img')).toBeNull();
     expect(updateCard(h).querySelector('.review-update-diff__warning')).not.toBeNull();
@@ -4351,7 +4359,12 @@ describe('Story review in the real editor', () => {
     await settle();
     provider.calls[0]!.result.resolve({ markdown: '## Hi\n\nA new practical paragraph.' });
     await settle();
-    const apply = required(updateCard(h), '[data-review-action="applyMarkdown"]');
+    const actions = required(updateCard(h), '.review-update-preview__actions');
+    const apply = required(actions, '[data-review-action="applyMarkdown"]');
+    const feedback = required(actions, '.review-update-preview__feedback');
+    expect(apply.classList.contains('review-update-preview__apply')).toBe(true);
+    expect(apply.classList.contains('btn-secondary')).toBe(false);
+    expect(feedback.hidden).toBe(true);
     apply.click();
     await settle();
     const after = h.api.buildPayload();
@@ -4364,7 +4377,10 @@ describe('Story review in the real editor', () => {
     expect(after.shared).toEqual(before.shared);
     expect(apply.disabled).toBe(true);
     expect(apply.textContent).toMatch(/applied/i);
-    expect(updateCard(h).querySelector('[data-review-action="undoMarkdown"]')).not.toBeNull();
+    expect(feedback.hidden).toBe(false);
+    expect(feedback.textContent).toMatch(/applied/i);
+    const undo = required(actions, '[data-review-action="undoMarkdown"]');
+    expect(undo.classList.contains('btn-secondary')).toBe(true);
     h.el('closeReview').click();
     h.flushDialogEvents();
   });
@@ -4409,6 +4425,7 @@ describe('Story review in the real editor', () => {
     expect(h.api.buildPayload().de.bodyMarkdown).toBe(before);
     expect(undo.disabled).toBe(true);
     expect(updateStatus(h).textContent).toMatch(/undo|back/i);
+    expect(required(updateCard(h), '.review-update-preview__feedback').textContent).toMatch(/undo|back/i);
     h.el('closeReview').click();
     h.flushDialogEvents();
   });
@@ -4443,6 +4460,8 @@ describe('Story review Follow-up', () => {
     notesInput(h).fire('input');
     const log = h.el('reviewConversation');
     expect(log.getAttribute('role')).toBe('log');
+    expect(h.el('reviewAskTurns').hidden).toBe(false);
+    expect(h.el('reviewAskTurns').textContent).toContain('0 of 6');
     const turns: AskRequest['history'] = [];
     for (let i = 0; i < 6; i++) {
       const question = `Question <b>${i}</b>?`;
@@ -4455,6 +4474,7 @@ describe('Story review Follow-up', () => {
       expect(log.children[i]!.textContent).toContain(reply);
       expect(log.querySelector('img, a, b')).toBeNull();
       expect(h.el('reviewQuestion').value).toBe('');
+      expect(h.el('reviewAskTurns').textContent).toContain(`${i + 1} of 6`);
       expect(h.document.activeElement).toBe(i === 5 ? h.el('runReview') : h.el('reviewQuestion'));
     }
     expect(h.el('reviewAskStatus').textContent).toMatch(/fresh review/i);

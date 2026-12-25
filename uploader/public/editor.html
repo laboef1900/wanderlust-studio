@@ -685,7 +685,10 @@
           <div id="reviewSemantic" class="review-results"></div>
         </section>
         <section id="reviewFollowUp" class="story-review__section review-follow-up" aria-labelledby="reviewFollowUpHeading" hidden>
-          <h3 id="reviewFollowUpHeading"></h3>
+          <div class="review-follow-up__head">
+            <h3 id="reviewFollowUpHeading"></h3>
+            <p id="reviewAskTurns" class="review-count" hidden></p>
+          </div>
           <p id="reviewFollowUpIntro" class="story-review__advisory"></p>
           <div id="reviewConversation" role="log" aria-labelledby="reviewFollowUpHeading" aria-live="polite" aria-relevant="additions"></div>
           <label id="reviewQuestionLabel" class="review-answer__label" for="reviewQuestion"></label>
@@ -700,7 +703,7 @@
       </div>
       <footer class="story-review__footer">
         <p id="reviewFooterNote" class="muted"></p>
-        <button id="runReview" type="button" class="btn-secondary" aria-describedby="reviewDestination reviewData" disabled></button>
+        <button id="runReview" type="button" class="btn-icon" aria-describedby="reviewDestination reviewData" disabled><span id="runReviewSpinner" class="review-spinner" aria-hidden="true" hidden></span><span id="runReviewLabel"></span></button>
       </footer>
     </dialog>
     <dialog id="gpxDialog" class="gpx-dialog" aria-labelledby="gpxDialogHeading">

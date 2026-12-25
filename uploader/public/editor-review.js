@@ -64,13 +64,15 @@ window.EditorReview = (function () {
     const trigger = byId('reviewStory');
     const closeButton = byId('closeReview');
     const runButton = byId('runReview');
+    const runSpinner = byId('runReviewSpinner');
+    const runLabel = byId('runReviewLabel') || runButton;
     const instant = byId('reviewInstant');
     const semantic = byId('reviewSemantic');
     const status = byId('reviewStatus');
     const copy = EditorCopy.en;
     const destination = byId('reviewDestination');
     byId('reviewData').textContent = copy.reviewData;
-    runButton.textContent = copy.reviewPrepare;
+    runLabel.textContent = copy.reviewPrepare;
     const criterionTitle = {
       title: copy.reviewCriterionTitle,
       excerpt: copy.reviewCriterionExcerpt,
@@ -88,6 +90,7 @@ window.EditorReview = (function () {
     const askButton = byId('reviewAsk');
     const cancelAsk = byId('reviewCancelAsk');
     const askStatus = byId('reviewAskStatus');
+    const askTurns = byId('reviewAskTurns');
     const log = byId('reviewConversation');
     for (const id of ['reviewFollowUpHeading', 'reviewFollowUpIntro', 'reviewQuestionLabel', 'reviewAsk', 'reviewCancelAsk']) {
       byId(id).textContent = copy[id];
@@ -111,6 +114,8 @@ window.EditorReview = (function () {
       if (active) active.controller.abort();
       active = null;
       semantic.setAttribute('aria-busy', 'false');
+      if (runSpinner) runSpinner.hidden = true;
+      runButton.classList.remove('btn-secondary');
       destination.textContent = '';
       destination.hidden = true;
       runButton.disabled = true;
@@ -154,6 +159,7 @@ window.EditorReview = (function () {
       status.replaceChildren();
       status.className = 'review-status';
       semantic.setAttribute('aria-busy', loading ? 'true' : 'false');
+      if (runSpinner) runSpinner.hidden = !loading;
       if (loading) {
         const spinner = element('span', 'review-spinner');
         spinner.setAttribute('aria-hidden', 'true');
@@ -164,7 +170,8 @@ window.EditorReview = (function () {
 
     function unavailable(message, settings) {
       runButton.disabled = false;
-      runButton.textContent = active?.prepared ? copy.reviewStart : copy.reviewPrepare;
+      runButton.classList.remove('btn-secondary');
+      runLabel.textContent = active?.prepared ? copy.reviewStart : copy.reviewPrepare;
       say(message, false);
       status.className = 'review-status notice-warn';
       status.appendChild(element('span', 'status-badge review-badge review-badge--warn', 'Warning'));
@@ -269,9 +276,11 @@ window.EditorReview = (function () {
         for (const other of semantic.querySelectorAll('[data-review-action="' + field + '"]')) {
           other.disabled = false;
           other.textContent = label;
+          other.closest('.review-suggestion')?.classList.remove('review-suggestion--applied');
         }
         button.disabled = true;
         button.textContent = 'Applied ' + field;
+        group.classList.add('review-suggestion--applied');
         say('Suggested ' + field + ' applied to this draft. Nothing has been saved; other suggestions still refer to the reviewed snapshot.', false);
       });
       group.appendChild(button);
@@ -289,6 +298,9 @@ window.EditorReview = (function () {
       request.updateStatus = null;
       request.disclosure = null;
       request.previewContainer = null;
+      request.previewActions = null;
+      request.previewButtons = null;
+      request.previewFeedback = null;
       request.applyButton = null;
       request.undoButton = null;
       request.updatePromptInvalid = false;
@@ -327,6 +339,7 @@ window.EditorReview = (function () {
       discloseAsk(request.conversation);
       questionInput.lang = locale;
       followUp.hidden = false;
+      runButton.classList.add('btn-secondary');
       renderAskState(request);
     }
 
@@ -338,12 +351,19 @@ window.EditorReview = (function () {
       questionInput.value = '';
       log.replaceChildren();
       askStatus.textContent = '';
+      if (askTurns) { askTurns.textContent = ''; askTurns.hidden = true; }
       byId('reviewAskDisclosure').textContent = '';
     }
 
     function renderAskState(request) {
       if (!request.conversation) return;
-      const full = request.conversation.history.length >= window.LLM.FOLLOW_UP_LIMITS.turns;
+      const limit = window.LLM.FOLLOW_UP_LIMITS.turns;
+      const used = request.conversation.history.length;
+      const full = used >= limit;
+      if (askTurns && copy.reviewAskTurns) {
+        askTurns.textContent = copy.reviewAskTurns.replace('{used}', String(used)).replace('{max}', String(limit));
+        askTurns.hidden = false;
+      }
       questionInput.disabled = !!request.operation || full;
       askButton.disabled = questionInput.disabled || !questionInput.value.trim();
       if (full) askStatus.textContent = copy.reviewAskLimit;
@@ -631,6 +651,10 @@ window.EditorReview = (function () {
         setUpdateStatus(request, copy.reviewUpdateNeedsAnswer, false);
       } else {
         request.updateButton.disabled = false;
+        if (request.updateStatus?.textContent === copy.reviewUpdateNeedsAnswer) {
+          request.updateStatus.replaceChildren();
+          request.updateStatus.className = 'review-status review-update__status';
+        }
       }
     }
 
@@ -643,6 +667,9 @@ window.EditorReview = (function () {
     function clearUpdatePreview(request) {
       if (request.previewContainer) request.previewContainer.replaceChildren();
       if (request.undoButton) { request.undoButton.remove(); request.undoButton = null; }
+      request.previewActions = null;
+      request.previewButtons = null;
+      request.previewFeedback = null;
       request.applyButton = null;
       request.applied = false;
     }
@@ -818,6 +845,7 @@ window.EditorReview = (function () {
       }
       const diff = element('pre', 'review-update-diff');
       diff.setAttribute('aria-label', copy.reviewUpdateDiffLabel);
+      diff.tabIndex = 0;
       for (const line of lines) {
         diff.appendChild(element('span', 'review-update-diff__line review-update-diff__line--' +
           (line.added ? 'added' : line.removed ? 'removed' : 'context'),
@@ -833,14 +861,32 @@ window.EditorReview = (function () {
       preview.value = updated;
       request.previewContainer.appendChild(previewLabel);
       request.previewContainer.appendChild(preview);
-      const apply = element('button', 'btn-secondary', copy.reviewUpdateApply);
+      const previewActions = element('div', 'review-update-preview__actions');
+      const previewButtons = element('div', 'review-update-preview__buttons');
+      const apply = element('button', 'review-update-preview__apply', copy.reviewUpdateApply);
       apply.type = 'button';
       apply.dataset.reviewAction = 'applyMarkdown';
       apply.addEventListener('click', () => { if (request.applyButton === apply) applyMarkdown(request, updated); });
-      request.previewContainer.appendChild(apply);
+      previewButtons.appendChild(apply);
+      previewActions.appendChild(previewButtons);
+      const previewFeedback = element('p', 'review-update-preview__feedback', '');
+      previewFeedback.hidden = true;
+      previewActions.appendChild(previewFeedback);
+      request.previewContainer.appendChild(previewActions);
+      request.previewActions = previewActions;
+      request.previewButtons = previewButtons;
+      request.previewFeedback = previewFeedback;
       request.applyButton = apply;
       setUpdateStatus(request, copy.reviewUpdateReady, false);
       renderUpdateState(request);
+    }
+
+    function setPreviewFeedback(request, message, warn) {
+      const el = request.previewFeedback;
+      if (!el) return;
+      el.textContent = message;
+      el.className = 'review-update-preview__feedback' + (warn ? ' notice-warn' : '');
+      el.hidden = !message;
     }
 
     function applyMarkdown(request, updated) {
@@ -851,6 +897,7 @@ window.EditorReview = (function () {
           current.story.markdown !== request.updateSnapshot.story.markdown) {
         request.applyButton.disabled = true;
         setUpdateStatus(request, copy.reviewUpdateApplyStale, false, 'notice-warn');
+        setPreviewFeedback(request, copy.reviewUpdateApplyStale, true);
         return;
       }
       applying = true;
@@ -865,13 +912,14 @@ window.EditorReview = (function () {
       request.applyButton.disabled = true;
       request.applyButton.textContent = copy.reviewUpdateApplied;
       setUpdateStatus(request, copy.reviewUpdateAppliedStatus, false);
+      setPreviewFeedback(request, copy.reviewUpdateAppliedStatus, false);
       void renderInstant(request, options.capture().story);
       if (request.undoButton) { request.undoButton.remove(); request.undoButton = null; }
       const undo = element('button', 'btn-secondary', copy.reviewUpdateUndo);
       undo.type = 'button';
       undo.dataset.reviewAction = 'undoMarkdown';
       undo.addEventListener('click', () => { if (request.undoButton === undo) undoMarkdown(request, updated); });
-      request.previewContainer.appendChild(undo);
+      (request.previewButtons || request.previewActions || request.previewContainer).appendChild(undo);
       request.undoButton = undo;
     }
 
@@ -881,6 +929,7 @@ window.EditorReview = (function () {
       if (current.story.markdown !== updated) {
         request.undoButton.disabled = true;
         setUpdateStatus(request, copy.reviewUpdateUndoUnavailable, false, 'notice-warn');
+        setPreviewFeedback(request, copy.reviewUpdateUndoUnavailable, true);
         return;
       }
       applying = true;
@@ -898,6 +947,7 @@ window.EditorReview = (function () {
         request.applyButton.textContent = copy.reviewUpdateApply;
       }
       setUpdateStatus(request, copy.reviewUpdateUndone, false);
+      setPreviewFeedback(request, copy.reviewUpdateUndone, false);
       void renderInstant(request, options.capture().story);
     }
 
@@ -928,7 +978,7 @@ window.EditorReview = (function () {
     function disclose(prepared) {
       destination.textContent = disclosureText(copy.reviewDestination, prepared);
       destination.hidden = false;
-      runButton.textContent = copy.reviewStart;
+      runLabel.textContent = copy.reviewStart;
       runButton.disabled = false;
     }
 
@@ -1010,7 +1060,11 @@ window.EditorReview = (function () {
       byId('reviewLocale').textContent = request.snapshot.story.locale === 'de' ? 'Deutsch · DE' : 'English · EN';
       if (!dialog.open) dialog.showModal();
       void renderInstant(request);
-      dialog.querySelector('.story-review__body').scrollTop = 0;
+      if (approved) {
+        byId('reviewSemanticHeading')?.scrollIntoView?.({ block: 'start' });
+      } else {
+        dialog.querySelector('.story-review__body').scrollTop = 0;
+      }
       say(copy.reviewPreparing, true);
       closeButton.focus();
       void review(request, approved);
