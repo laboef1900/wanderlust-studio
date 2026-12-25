@@ -1493,21 +1493,28 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   Markdown mode exposes the underlying fence.
 - **Story review** (#630) opens as a centered modal (`dialog.story-review`, sized like the
   translation dialog: `min(56rem, 100vw - 2rem)`, sticky header and footer, a scrolling body;
-  nearly full screen on phones), not a side panel. Quick checks come first, then the editorial
-  cards: Title, Excerpt, Headings, Practical details, **Alt text** (its own card with an optional
-  list of images to describe) and Internal links. When Practical details lists missing items,
-  each item gets a labelled answer field plus one optional **Additional notes** field, a plain
-  disclosure of the separate AI request, and **Update article with AI** / **Cancel update**
-  (secondary buttons). The reply appears inside the modal as a summary line (lines and
-  characters added and removed, with a warning when text is removed), a plain-text line diff
-  marked with + and − (never colour alone) and a readonly Markdown preview; only **Apply
-  updated article** changes the body of the active language, and **Undo update** restores it.
-  Nothing is saved or published from the dialog. Closing it discards typed answers, which the
-  dialog says. All of its copy comes from `editor.chrome.*` in `site/src/i18n/ui.ts`.
+  nearly full screen on phones), not a side panel. Quick checks come first in a compact
+  multi-column grid on desktop, then the editorial cards: Title, Excerpt, Headings, Practical
+  details, **Alt text** (its own card with an optional list of images to describe) and Internal
+  links. **Review with AI** leads as the primary navy button in the footer (with an inline
+  spinner while running) and steps down to secondary once editorial results arrive. Applied
+  Title/Excerpt suggestions carry a calm confirmation highlight. When Practical details lists
+  missing items, each item gets a labelled answer field plus one optional **Additional notes**
+  field, a plain disclosure of the separate AI request, and **Update article with AI** /
+  **Cancel update** (secondary buttons). The reply appears inside the modal as a summary line
+  (lines and characters added and removed, with a warning when text is removed), a keyboard-
+  scrollable plain-text line diff marked with + and − (never colour alone), a readonly Markdown
+  preview, and a sticky preview action bar where **Apply updated article** is the dialog's
+  primary navy button with inline apply/undo feedback beside it; only **Apply updated article**
+  changes the body of the active language, and **Undo update** (secondary, beside it) restores
+  it. Nothing is saved or published from the dialog. Closing it discards typed answers, which
+  the dialog says. All of its copy comes from `editor.chrome.*` in `site/src/i18n/ui.ts`.
 - After a completed Story review, **Follow-up** sits below all findings, independently of
-  Practical details. Its labelled composer and plain-text transcript are for questions, not
-  facts to insert. **Ask** names its destination and what it sends. Replies are announced
-  without moving focus; closing the review discards the conversation.
+  Practical details, with a tabular turn counter beside its heading. Its labelled composer and
+  plain-text transcript (distinct mono labels for author questions and model replies, never chat
+  bubbles) are for questions, not facts to insert. **Ask** names its destination and what it
+  sends. Replies are announced without moving focus; closing the review discards the
+  conversation.
 - While an explicit translation runs, its button and the editor trigger show progress.
   The status names the target language; reduced motion keeps the indicator static.
   Cancel and the final status remain available without implying the draft has changed.

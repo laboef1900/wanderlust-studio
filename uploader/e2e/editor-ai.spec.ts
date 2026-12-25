@@ -342,7 +342,7 @@ test('separate multi-turn questions from facts, redisclose before sending histor
   await expect(question).toBeFocused();
   await page.setViewportSize({ width: 320, height: 800 });
   await log.scrollIntoViewIfNeeded();
-  for (const node of [log, follow, page.locator('#storyReviewDialog')]) {
+  for (const node of [log, follow, page.locator('.story-review__body'), page.locator('#storyReviewDialog')]) {
     expect(await node.evaluate(n => n.scrollWidth <= n.clientWidth)).toBe(true);
   }
   await page.screenshot({ path: info.outputPath('phone-follow-up.png') });
