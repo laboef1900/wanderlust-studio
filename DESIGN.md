@@ -555,7 +555,8 @@ the final hints after splitting the opening from the remainder:
 
 About uses its own grid: below `64rem`, `100vw - 2.5rem`; above it,
 `(min(100vw, 72rem) - 5.5rem) × 2.2 / 3.2`, capped at 731.5px.
-Standalone preview uses `min(100vw, 46rem) - 2.5rem`, capped at 696px.
+Draft article preview shares the story opening/remainder envelopes (`STORY_OPENING_SIZES`
+and `STORY_BODY_SIZES`), while page preview uses `BASIC_PAGE_BODY_SIZES` (`45.5rem` max).
 The rem geometry follows CSS and the shared gallery `COLUMN_WIDTH`; nested prose
 may be narrower, so these are containing-column envelopes. Galleries keep their
 existing per-row/slider hints, and authored pictures keep their sanitized choices.

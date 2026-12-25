@@ -138,7 +138,7 @@ describe('renderPreviewHtml', () => {
     for (const source of sources) expect(source.getAttribute('sizes')).toBe(STORY_BODY_SIZES);
   });
 
-  it('selects itinerary layout for two or more visible stops, skipping via points', async () => {
+  it('selects itinerary layout for two or more visible stops, skipping via points, and keeps route GPX-only', async () => {
     const p = pair();
     p.shared.stops = [
       { name: 'Budapest', lat: 47.4979, lng: 19.0402 },
@@ -146,15 +146,79 @@ describe('renderPreviewHtml', () => {
       { name: 'Bukarest', lat: 44.4268, lng: 26.1025 },
     ];
     p.shared.route = 'Nachtzug durch Transsilvanien';
-    const html = await renderPreviewHtml(p, 'de', ORIGIN);
-    const { document } = editorDocument(html);
+    const withoutGpx = await renderPreviewHtml(p, 'de', ORIGIN);
+    const { document } = editorDocument(withoutGpx);
     expect(document.querySelector('.story-reading')?.getAttribute('data-story-layout')).toBe('itinerary');
     expect(document.querySelector('.story-spread')).toBeNull();
     const expanded = document.querySelector('.story-itinerary-map')!.querySelector('details');
     expect(expanded?.hasAttribute('open')).toBe(true);
     const stopTexts = [...document.querySelector('.story-stops__list--expanded')!.querySelectorAll('li')].map((li) => li.textContent);
     expect(stopTexts).toEqual(['Budapest', 'Bukarest']);
-    expect(html).toContain('Nachtzug durch Transsilvanien');
+    expect(withoutGpx).not.toContain('Nachtzug durch Transsilvanien');
+
+    const withGpx = await renderPreviewHtml(p, 'de', ORIGIN, undefined, { hasGpxTrack: true });
+    expect(withGpx).toContain('Nachtzug durch Transsilvanien');
+  });
+
+  it('tolerates null, non-object, and blank-named entries in untyped draft stops without crashing or switching layout', async () => {
+    const p = pair();
+    p.shared.stops = [
+      null as unknown as { name: string; lat: number; lng: number },
+      { name: '   ', lat: 0, lng: 0 },
+      { name: '', lat: 0, lng: 0 },
+      42 as unknown as { name: string; lat: number; lng: number },
+    ];
+    const html = await renderPreviewHtml(p, 'de', ORIGIN);
+    const { document } = editorDocument(html);
+    expect(document.querySelector('.story-reading')?.getAttribute('data-story-layout')).toBe('journal');
+    expect(document.querySelector('.story-itinerary-map')).toBeNull();
+  });
+
+  it('keeps an empty-rail journal draft in one continuous column without splitting into a 66rem remainder', async () => {
+    const p = pair();
+    const src = `${ORIGIN}/trips/bukarest/solo`;
+    p.en.keyFacts = {};
+    p.shared.coordinates = { lat: 0, lng: 0, generated: { v: 1, details: ['date', 'countryCode', 'region', 'coordinates'] } };
+    p.en.bodyMarkdown = `### Part 1\n\n![Photo](${src})\n\n### Part 2\n\nSecond section.`;
+    p.en.images = { [src]: { width: 1600, height: 1200 } };
+    const html = await renderPreviewHtml(p, 'en', ORIGIN);
+    const { document } = editorDocument(html);
+    expect(document.querySelector('.story-spread')).toBeNull();
+    expect(document.querySelector('.story-rest')).toBeNull();
+    expect(document.querySelector('.story-column')).not.toBeNull();
+    expect(html).toContain('Second section.');
+    for (const source of document.querySelector('picture[data-body-image]')!.querySelectorAll('source')) {
+      expect(source.getAttribute('sizes')).toBe(BASIC_PAGE_BODY_SIZES);
+    }
+  });
+
+  it('hides date and stamp when date or region is outstanding or date is an invalid calendar rollover', async () => {
+    const rollover = pair();
+    rollover.shared.date = '2024-02-31';
+    const rolloverHtml = await renderPreviewHtml(rollover, 'de', ORIGIN);
+    expect(rolloverHtml).not.toContain('class="story-hero__stamp"');
+    expect(rolloverHtml).not.toContain('MÄR 2024');
+
+    const outstandingDate = pair();
+    outstandingDate.shared.coordinates = { lat: 44.4268, lng: 26.1025, generated: { v: 1, details: ['date'] } };
+    const dateHtml = await renderPreviewHtml(outstandingDate, 'de', ORIGIN);
+    expect(dateHtml).not.toContain('OKT 2024');
+    expect(dateHtml).not.toContain('class="story-hero__stamp"');
+
+    const outstandingRegion = pair();
+    outstandingRegion.shared.coordinates = { lat: 44.4268, lng: 26.1025, generated: { v: 1, details: ['region'] } };
+    expect(await renderPreviewHtml(outstandingRegion, 'de', ORIGIN)).not.toContain('class="story-hero__stamp"');
+  });
+
+  it('tolerates non-string hero.src, non-object keyFacts, and empty draft titles', async () => {
+    const p = pair();
+    p.de.title = '   ';
+    p.de.heroImage = { src: 123 as unknown as string, width: 1600, height: 900, alt: 'x' };
+    p.de.keyFacts = ['not', 'a', 'record'] as unknown as Record<string, string>;
+    const html = await renderPreviewHtml(p, 'de', ORIGIN);
+    expect(html).toContain('(untitled)');
+    expect(html).not.toContain('class="hero"');
+    expect(html).not.toContain('class="keyfacts"');
   });
 
   it('renders the arrival stamp matching region shape and hides it when countryCode is outstanding', async () => {
@@ -217,17 +281,25 @@ describe('renderPreviewHtml', () => {
     expect(withTitleImg).toContain('alt="Bukarest im Herbst"');
   });
 
-  it('renders page previews with BasicPage sizing and dark-mode color-scheme meta', async () => {
+  it('renders page previews with BasicPage sizing, XSS sanitization, and dark-mode color-scheme meta', async () => {
     const src = `${ORIGIN}/pages/about/photo`;
     const html = await renderPagePreviewHtml({
       key: 'contact',
       status: 'draft',
       updatedAt: null,
-      de: { locale: 'de', slug: 'kontakt', title: 'Kontakt', bodyMarkdown: `![Desk](${src})`, images: { [src]: { width: 1600, height: 1200 } } },
+      de: {
+        locale: 'de',
+        slug: 'kontakt',
+        title: '<script>x</script>Kontakt',
+        bodyMarkdown: `![Desk](${src})\n\n<script>alert(1)</script>`,
+        images: { [src]: { width: 1600, height: 1200 } },
+      },
       en: { locale: 'en', slug: 'contact', title: 'Contact', bodyMarkdown: 'Hello.', images: {} },
     }, 'de', ORIGIN);
     const { document } = editorDocument(html);
     expect(html).toContain('<meta name="color-scheme" content="light dark">');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;x&lt;/script&gt;Kontakt');
     const pics = document.querySelectorAll('picture[data-body-image]');
     expect(pics).toHaveLength(1);
     for (const source of pics[0]!.querySelectorAll('source')) {

@@ -33,6 +33,8 @@ import { ui } from '../../site/src/i18n/ui.js';
 export interface PreviewRenderOptions {
   /** Whether the companion locale exists and is enabled, to render the language link. */
   otherLocaleAvailable?: boolean;
+  /** Whether a GPX track is attached to this story (route caption is GPX-only, #512). */
+  hasGpxTrack?: boolean;
 }
 
 // @ai-warning: several fields escaped here (hero.alt, keyFacts labels/values,
@@ -53,18 +55,21 @@ function escapeHtml(s: unknown): string {
 
 /**
  * Parse a YYYY-MM-DD trip date to local midnight (mirrors postgres-loader.ts),
- * so dateLabel and Stamp never shift to the previous day on hosts west of UTC.
+ * rejecting calendar rollovers (e.g. 2024-02-31) and UTC-shifting fallbacks.
  */
 function parseLocalDate(raw: unknown): Date | undefined {
-  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  if (typeof raw !== 'string') return undefined;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (m) {
-    const d = new Date(2000, 0, 1);
-    d.setFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    return Number.isNaN(d.getTime()) ? undefined : d;
+  if (!m) return undefined;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(2000, 0, 1);
+  d.setFullYear(year, month - 1, day);
+  if (Number.isNaN(d.getTime()) || d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return undefined;
   }
-  const d = new Date(raw);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+  return d;
 }
 
 /** Suppress hero alt only when it repeats the story title (mirrors trips.ts:heroAltOf). */
@@ -76,7 +81,7 @@ function resolvedHeroAlt(hero: HeroImage, isTitleImage: boolean, title: string):
 
 /** Hero <picture> mirroring StoryHero.astro + RemoteImage.astro; empty for the draft '' placeholder. */
 function heroHtml(hero: HeroImage | undefined, isTitleImage: boolean, title: string): string {
-  if (!hero || !hero.src) return '';
+  if (!hero || typeof hero.src !== 'string' || hero.src.trim() === '') return '';
   // @ai-warning: heroImage is typed {width,height: number} but comes from the
   // posts.hero_image jsonb column, and draft saves only run validateDraft
   // (title + slug) — so width/height may be ANY JSON value here, including a
@@ -183,7 +188,8 @@ function tocHtml(headings: readonly MarkdownHeading[], locale: Locale, open: boo
 
 /** Key facts disclosure mirroring site/src/components/KeyFacts.astro. */
 function keyFactsHtml(facts: Record<string, string> | undefined, country: string, locale: Locale, open: boolean): string {
-  const entries = Object.entries(facts ?? {});
+  if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return '';
+  const entries = Object.entries(facts);
   if (entries.length === 0) return '';
   const heading = [ui[locale]['story.keyFactsAbout'], String(country ?? '').trim()].filter(Boolean).join(' ');
   const rows = entries
@@ -197,18 +203,32 @@ function keyFactsHtml(facts: Record<string, string> | undefined, country: string
     </details>`;
 }
 
+/** Valid reader-visible (non-via, named) stops from untyped draft jsonb. */
+function validVisibleStops(stops: PostShared['stops']): Array<{ name: string; via?: false }> {
+  if (!Array.isArray(stops)) return [];
+  const valid: Array<{ name: string; via?: false }> = [];
+  for (const s of stops as readonly unknown[]) {
+    if (!s || typeof s !== 'object') continue;
+    const stop = s as { name?: unknown; via?: unknown };
+    if (stop.via || typeof stop.name !== 'string') continue;
+    const name = stop.name.trim();
+    if (name !== '') valid.push({ name });
+  }
+  return valid;
+}
+
 /** Script-free route/stops disclosure mirroring site/src/components/StoryMiniMap.astro. */
 function routeDisclosureHtml(
   shared: PostShared,
+  visibleStops: readonly { name: string }[],
   locale: Locale,
   hasCoords: boolean,
+  hasGpxTrack: boolean,
   expanded: boolean,
   open: boolean,
 ): string {
-  const visibleStops = Array.isArray(shared.stops)
-    ? shared.stops.filter((s) => s && typeof s.name === 'string' && !s.via && s.name.trim() !== '')
-    : [];
-  const routeText = typeof shared.route === 'string' ? shared.route.trim() : '';
+  // #512: StoryMiniMap.astro renders the route caption only when a GPX track is attached.
+  const routeText = hasGpxTrack && typeof shared.route === 'string' ? shared.route.trim() : '';
   if (visibleStops.length === 0 && routeText === '' && !hasCoords) return '';
 
   const sections: string[] = [];
@@ -367,7 +387,9 @@ const STYLE = `
     line-height: 1.5;
   }
 
-  .story-body h4 {
+  .story-body h4,
+  .story-body h5,
+  .story-body h6 {
     font-size: 1em;
     margin-top: 1.7777778em;
     margin-bottom: 0.4444444em;
@@ -382,6 +404,7 @@ const STYLE = `
     text-decoration: none;
   }
   .story-body a:hover { text-decoration: underline; }
+  .page-preview .story-body a { text-decoration: underline; text-underline-offset: 2px; }
 
   .story-body strong { font-weight: 600; color: var(--color-heading); }
 
@@ -394,9 +417,12 @@ const STYLE = `
     font-style: italic;
     font-weight: 500;
     color: var(--color-heading);
+    quotes: "\\201C""\\201D""\\2018""\\2019";
   }
   .story-body blockquote > :first-child { margin-top: 0; }
   .story-body blockquote > :last-child { margin-bottom: 0; }
+  .story-body blockquote p:first-of-type::before { content: open-quote; }
+  .story-body blockquote p:last-of-type::after { content: close-quote; }
 
   .story-body ul,
   .story-body ol {
@@ -411,7 +437,21 @@ const STYLE = `
   .story-body li::marker {
     color: color-mix(in oklab, var(--color-ink) 55%, transparent);
   }
+  .story-body > :is(ul, ol) > li p { margin-block: 0.8888889em; }
+  .story-body > :is(ul, ol) > li > p:first-child { margin-top: 1.3333333em; }
+  .story-body > :is(ul, ol) > li > p:last-child { margin-bottom: 1.3333333em; }
   .story-body :is(ul, ol) :is(ul, ol) { margin-block: 0.8888889em; }
+
+  .story-body dl { margin-block: 1.3333333em; }
+  .story-body dt {
+    margin-top: 1.3333333em;
+    font-weight: 600;
+    color: var(--color-heading);
+  }
+  .story-body dd {
+    margin: 0.6666667em 0 0;
+    padding-inline-start: 1.5555556em;
+  }
 
   .story-body hr {
     border: 0;
@@ -421,16 +461,16 @@ const STYLE = `
 
   .story-body figure { margin-block: 1.7777778em; margin-inline: 0; }
   .story-body figure.my-8 { margin-block: 2rem; }
-  .story-body figure > * { margin-block: 0; }
   .story-body img {
     display: block;
     max-width: 100%;
     height: auto;
-    border-radius: 0.5rem;
     margin-block: 1.7777778em;
   }
   .story-body picture { display: block; margin-block: 1.7777778em; }
-  .story-body picture > img { margin-block: 0; width: 100%; }
+  .story-body picture > img { margin-block: 0; }
+  .story-body picture[data-body-image] > img { width: 100%; border-radius: 0.5rem; }
+  .story-body figure > * { margin-block: 0; }
   .story-body figcaption {
     font-size: 0.8888889em;
     line-height: 1.5;
@@ -444,6 +484,9 @@ const STYLE = `
     font-weight: 600;
     color: var(--color-heading);
   }
+  .story-body code::before,
+  .story-body code::after { content: "\`"; }
+  .story-body :is(a, h1, h2, h3, h4, blockquote, thead th) code { color: inherit; }
   .story-body pre {
     overflow-x: auto;
     font-family: var(--font-mono);
@@ -452,12 +495,16 @@ const STYLE = `
     margin-block: 2em;
     border-radius: 0.375rem;
     padding: 1em 1.5em;
+    background-color: light-dark(#1f2937, rgb(0 0 0 / 50%));
+    color: light-dark(#e5e7eb, #d1d5db);
   }
   .story-body pre code {
     font-weight: inherit;
     font-size: inherit;
     color: inherit;
   }
+  .story-body pre code::before,
+  .story-body pre code::after { content: none; }
 
   .story-body table {
     width: 100%;
@@ -686,11 +733,17 @@ const STYLE = `
     color: var(--color-heading);
   }
   /* Without JS to auto-collapse on narrow viewports, only stick the compact
-     closed strip below lg so an open TOC never covers the reading viewport. */
-  .story-contents:not([open]) {
-    position: sticky;
-    top: 0.5rem;
-    z-index: 20;
+     closed strip below lg so an open TOC never covers the reading viewport
+     and desktop TOCs always stay static regardless of open/closed state. */
+  @media (width < 64rem) {
+    .story-contents:not([open]) {
+      position: sticky;
+      top: 0.5rem;
+      z-index: 20;
+    }
+    .story-reading:has(.story-contents:not([open])) .story-body :is(h2, h3, h4, h5, h6) {
+      scroll-margin-top: 5rem;
+    }
   }
   .story-contents summary {
     min-height: 44px;
@@ -735,19 +788,14 @@ const STYLE = `
     .story-contents summary:hover,
     .story-contents a:hover { color: var(--color-accent); }
   }
-  .story-body :is(h2, h3, h4, h5, h6) { scroll-margin-top: 5rem; }
+  .story-body :is(h2, h3, h4, h5, h6) { scroll-margin-top: 2rem; }
   .story-rail details:not(.story-contents),
   .story-rail details:not(.story-contents) > summary { scroll-margin-top: 4rem; }
-  .story-reading:has(.story-contents[open]) .story-body :is(h2, h3, h4, h5, h6) {
-    scroll-margin-top: calc(min(60vh, 24rem) + 5rem);
-  }
   @media (width >= 64rem) {
     .story-contents { position: static; z-index: auto; }
     .story-contents summary { padding-inline: 0; }
     .story-contents nav { max-height: none; overflow: visible; padding-inline: 0; }
     .story-contents a { padding-inline: 0.25rem; margin-inline: -0.25rem; }
-    .story-body :is(h2, h3, h4, h5, h6),
-    .story-reading:has(.story-contents[open]) .story-body :is(h2, h3, h4, h5, h6),
     .story-rail details:not(.story-contents),
     .story-rail details:not(.story-contents) > summary { scroll-margin-top: 2rem; }
   }
@@ -903,7 +951,7 @@ ${SHIKI_CSS}
 /**
  * Content-Security-Policy for the preview reply. The page is static markup
  * with one inline <style>, bundled same-origin fonts, and inline `style`
- * attributes on gallery items / stamp / hero focus — nothing else is needed,
+ * attributes on gallery items / hero focus — nothing else is needed,
  * so everything else is denied: a future sanitizer regression that lets a
  * `<script>` through lands on the author's admin origin as a no-op instead of
  * as session XSS. Images come from the app's own image base (plus 'self',
@@ -958,8 +1006,8 @@ export async function renderPreviewHtml(
     schedule: () => setImmediate(),
   }, galleryMetadata);
 
-  const stops = Array.isArray(shared.stops) ? shared.stops : [];
-  const split = storySections(transformed, headings, stops);
+  const visibleStops = validVisibleStops(shared.stops);
+  const split = storySections(transformed, headings, visibleStops);
   const itinerary = split.kind === 'itinerary';
 
   const outstanding = outstandingDetails(shared);
@@ -982,20 +1030,26 @@ export async function renderPreviewHtml(
   const showStamp = Boolean(
     parsedDate
     && !outstanding.includes('countryCode')
+    && !outstanding.includes('region')
     && typeof shared.countryCode === 'string'
     && shared.countryCode.trim() !== '',
   );
 
+  const hasGpxTrack = Boolean(options?.hasGpxTrack);
   const railOpen = split.kind === 'journal';
   const toc = tocHtml(headings, locale, railOpen);
   const facts = keyFactsHtml(post.keyFacts, country, locale, railOpen);
-  const routeInRail = !itinerary ? routeDisclosureHtml(shared, locale, hasCoords, false, railOpen) : '';
-  const itineraryRoute = itinerary ? routeDisclosureHtml(shared, locale, hasCoords, true, true) : '';
+  const routeInRail = !itinerary ? routeDisclosureHtml(shared, visibleStops, locale, hasCoords, hasGpxTrack, false, railOpen) : '';
+  const itineraryRoute = itinerary ? routeDisclosureHtml(shared, visibleStops, locale, hasCoords, hasGpxTrack, true, true) : '';
   const stackHtml = [toc, facts, routeInRail].filter(Boolean).join('\n          ');
   const journal = split.kind === 'journal' && stackHtml !== '';
 
-  const opening = resizeBodyImages(split.opening, journal ? STORY_OPENING_SIZES : STORY_BODY_SIZES);
-  const rest = resizeBodyImages(split.rest, STORY_BODY_SIZES);
+  // When a journal draft has no rail furniture at all, keep the whole body in
+  // one 48rem column rather than jumping from 48rem opening to 66rem remainder.
+  const opening = journal
+    ? resizeBodyImages(split.opening, STORY_OPENING_SIZES)
+    : resizeBodyImages(split.kind === 'journal' ? transformed : split.opening, split.kind === 'journal' ? BASIC_PAGE_BODY_SIZES : STORY_BODY_SIZES);
+  const rest = journal ? resizeBodyImages(split.rest, STORY_BODY_SIZES) : '';
 
   const banner = ui[locale]['editor.chrome.publicationPreview'];
   const rawTitle = String(post.title ?? '');

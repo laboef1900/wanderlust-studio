@@ -12,10 +12,10 @@ export interface StoryHeading {
 const parser = unified().use(rehypeParse, { fragment: true });
 
 /** Only count gallery containers emitted by the renderer, never individual images. */
-export function storySections(html: string, headings: readonly StoryHeading[], stops: readonly { via?: boolean }[] = []) {
+export function storySections(html: string, headings: readonly StoryHeading[], stops: readonly ({ via?: boolean } | null | undefined)[] = []) {
   let visible = 0;
   for (const stop of stops) {
-    if (!stop.via && ++visible === 2) return { kind: 'itinerary' as const, opening: html, rest: '' };
+    if (stop && typeof stop === 'object' && !stop.via && ++visible === 2) return { kind: 'itinerary' as const, opening: html, rest: '' };
   }
   const tree = parser.parse(html);
   let galleries = 0;

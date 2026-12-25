@@ -6423,8 +6423,29 @@ describe('GET /posts/:tk/preview', () => {
     const tk = created.json().translationKey;
     const de = await b.app.inject({ method: 'GET', url: `/posts/${tk}/preview`, cookies: cookie });
     expect(de.body).toContain('Entwurf Bukarest');
+    expect(de.body).toContain('href="?locale=en"');
     const en = await b.app.inject({ method: 'GET', url: `/posts/${tk}/preview?locale=en`, cookies: cookie });
     expect(en.body).toContain('Bucharest draft');
+    expect(en.body).toContain('href="?locale=de"');
+  });
+
+  it('omits the companion language link when the companion locale is blank or omitted', async () => {
+    const b = build();
+    const { cookie } = await authed(b);
+    const blankEn = draft();
+    blankEn.en.title = '';
+    blankEn.en.bodyMarkdown = '';
+    const createdBlank = await injectAuthoring(b.app, { method: 'POST', url: '/posts', headers: { 'content-type': 'application/json' }, cookies: cookie, payload: blankEn });
+    const deBlank = await b.app.inject({ method: 'GET', url: `/posts/${createdBlank.json().translationKey}/preview?locale=de`, cookies: cookie });
+    expect(deBlank.body).not.toContain('href="?locale=en"');
+
+    const omittedEn = draft();
+    omittedEn.de.slug = 'bukarest-nur-de';
+    omittedEn.en.slug = 'bucharest-omitted';
+    (omittedEn.en as { omitted?: boolean }).omitted = true;
+    const createdOmitted = await injectAuthoring(b.app, { method: 'POST', url: '/posts', headers: { 'content-type': 'application/json' }, cookies: cookie, payload: omittedEn });
+    const deOmitted = await b.app.inject({ method: 'GET', url: `/posts/${createdOmitted.json().translationKey}/preview?locale=de`, cookies: cookie });
+    expect(deOmitted.body).not.toContain('href="?locale=en"');
   });
 
   it('404 for an unknown translation key', async () => {

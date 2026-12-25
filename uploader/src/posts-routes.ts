@@ -284,11 +284,12 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     const otherLocaleAvailable = mode.locales.includes(otherLocale)
       && !otherPost.omitted
       && (otherPost.title.trim() !== '' || otherPost.bodyMarkdown.trim() !== '');
+    const hasGpxTrack = Boolean(cfg.gpx && (await cfg.gpx.get(req.params.tk)).geometry);
     return reply
       .type('text/html; charset=utf-8')
       .header('cache-control', 'no-store')
       .header('content-security-policy', previewPolicy)
-      .send(await renderPreviewHtml(pair, locale, imageBase, galleryMetadata[locale], { otherLocaleAvailable }));
+      .send(await renderPreviewHtml(pair, locale, imageBase, galleryMetadata[locale], { otherLocaleAvailable, hasGpxTrack }));
   });
 
   const upsert = async (req: FastifyRequest, reply: FastifyReply, tk: string) => {
