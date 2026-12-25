@@ -186,21 +186,20 @@ function tocHtml(headings: readonly MarkdownHeading[], locale: Locale, open: boo
     </details>`;
 }
 
-/** Key facts disclosure mirroring site/src/components/KeyFacts.astro. */
-function keyFactsHtml(facts: Record<string, string> | undefined, country: string, locale: Locale, open: boolean): string {
+/** Full-width key facts card mirroring site/src/components/KeyFacts.astro. */
+function keyFactsHtml(facts: Record<string, string> | undefined, country: string, locale: Locale): string {
   if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return '';
   const entries = Object.entries(facts);
   if (entries.length === 0) return '';
-  const heading = [ui[locale]['story.keyFactsAbout'], String(country ?? '').trim()].filter(Boolean).join(' ');
+  const label = [ui[locale]['story.keyFactsAbout'], String(country ?? '').trim()].filter(Boolean).join(' ');
   const rows = entries
-    .map(([label, value]) => `<div class="keyfacts__row"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
-    .join('\n        ');
-  return `<details class="story-disclosure story-keyfacts"${open ? ' open' : ''}>
-      <summary>${escapeHtml(heading)}</summary>
-      <dl class="keyfacts">
-        ${rows}
-      </dl>
-    </details>`;
+    .map(([key, value]) => `<div class="keyfacts__row"><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`)
+    .join('\n      ');
+  return `<section class="story-keyfacts" aria-label="${escapeHtml(label)}">
+    <dl class="keyfacts">
+      ${rows}
+    </dl>
+  </section>`;
 }
 
 /** Valid reader-visible (non-via, named) stops from untyped draft jsonb. */
@@ -801,7 +800,39 @@ const STYLE = `
   }
   @media print { .story-contents { display: none; } }
 
-  /* ── KeyFacts.astro & StoryMiniMap.astro disclosures ──────────────────── */
+  /* ── KeyFacts.astro card & StoryMiniMap.astro disclosures ─────────────── */
+  .story-keyfacts {
+    margin: 0 auto 2rem;
+    max-width: var(--container-story-wide);
+  }
+  .keyfacts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    column-gap: 1.5rem;
+    row-gap: 1rem;
+    margin: 0;
+    padding: 1.25rem;
+    border: 1px solid color-mix(in oklab, var(--color-heading) 20%, transparent);
+    border-radius: 0.5rem;
+    background: var(--color-canvas);
+  }
+  .keyfacts__row { min-width: 0; overflow-wrap: anywhere; }
+  .keyfacts dt {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1rem;
+    letter-spacing: var(--tracking-log);
+    text-transform: uppercase;
+    color: color-mix(in oklab, var(--color-heading) 70%, transparent);
+  }
+  .keyfacts dd {
+    margin: 0.25rem 0 0;
+    font-size: 1rem;
+    line-height: 1.5;
+    font-weight: 600;
+    color: var(--color-heading);
+  }
+
   .story-disclosure {
     margin-bottom: 1.5rem;
     border-bottom: 1px solid color-mix(in oklab, var(--color-heading) 15%, transparent);
@@ -821,33 +852,6 @@ const STYLE = `
   @media (hover: hover) {
     .story-disclosure > summary:hover { color: var(--color-accent); }
   }
-
-  .keyfacts {
-    display: grid;
-    column-gap: 2rem;
-    row-gap: 1rem;
-    margin: 0;
-    padding: 0.5rem 0 1.25rem;
-    font-size: 0.875rem;
-    line-height: 1.5rem;
-  }
-  @media (width >= 40rem) {
-    .keyfacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-  @media (width >= 64rem) {
-    .keyfacts { grid-template-columns: minmax(0, 1fr); }
-  }
-  .keyfacts__row { min-width: 0; overflow-wrap: anywhere; }
-  .keyfacts dt {
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    line-height: 1rem;
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--color-heading);
-  }
-  .keyfacts dd { margin: 0.25rem 0 0; color: var(--color-ink); }
 
   .story-stops {
     margin-bottom: 1.25rem;
@@ -1038,10 +1042,10 @@ export async function renderPreviewHtml(
   const hasGpxTrack = Boolean(options?.hasGpxTrack);
   const railOpen = split.kind === 'journal';
   const toc = tocHtml(headings, locale, railOpen);
-  const facts = keyFactsHtml(post.keyFacts, country, locale, railOpen);
+  const facts = keyFactsHtml(post.keyFacts, country, locale);
   const routeInRail = !itinerary ? routeDisclosureHtml(shared, visibleStops, locale, hasCoords, hasGpxTrack, false, railOpen) : '';
   const itineraryRoute = itinerary ? routeDisclosureHtml(shared, visibleStops, locale, hasCoords, hasGpxTrack, true, true) : '';
-  const stackHtml = [toc, facts, routeInRail].filter(Boolean).join('\n          ');
+  const stackHtml = [toc, routeInRail].filter(Boolean).join('\n          ');
   const journal = split.kind === 'journal' && stackHtml !== '';
 
   // When a journal draft has no rail furniture at all, keep the whole body in
@@ -1098,6 +1102,7 @@ export async function renderPreviewHtml(
   </div>
 </header>
 <main class="story-main">
+  ${facts}
   <div class="story-reading" data-story-layout="${split.kind}">
     ${itineraryRoute ? `<div class="story-itinerary-map">${itineraryRoute}</div>` : ''}
     <div class="${journal ? 'story-spread' : 'story-column'}">

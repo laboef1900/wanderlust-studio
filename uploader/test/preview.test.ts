@@ -448,8 +448,12 @@ describe('renderPreviewHtml', () => {
     expect(html).toContain('Plain text.');
   });
 
-  it('renders key facts entries', async () => {
+  it('renders key facts as a full-width card above the story reading area', async () => {
     const html = await renderPreviewHtml(pair(), 'de', ORIGIN);
+    const { document } = editorDocument(html);
+    const section = document.querySelector('section.story-keyfacts');
+    expect(section?.getAttribute('aria-label')).toBe('Fakten über Rumänien');
+    expect(document.querySelector('.story-rail')?.querySelector('.keyfacts')).toBeNull();
     expect(html).toContain('<dt>Währung</dt>');
     expect(html).toContain('<dd>Leu</dd>');
   });
