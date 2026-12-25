@@ -115,6 +115,7 @@ window.EditorReview = (function () {
       active = null;
       semantic.setAttribute('aria-busy', 'false');
       if (runSpinner) runSpinner.hidden = true;
+      runLabel.textContent = copy.reviewPrepare;
       runButton.classList.remove('btn-secondary');
       destination.textContent = '';
       destination.hidden = true;
@@ -155,11 +156,11 @@ window.EditorReview = (function () {
       if (!applying && (active || dialog.open)) close(false);
     }
 
-    function say(message, loading) {
+    function say(message, loading, spinButton) {
       status.replaceChildren();
       status.className = 'review-status';
       semantic.setAttribute('aria-busy', loading ? 'true' : 'false');
-      if (runSpinner) runSpinner.hidden = !loading;
+      if (runSpinner) runSpinner.hidden = !(loading && spinButton);
       if (loading) {
         const spinner = element('span', 'review-spinner');
         spinner.setAttribute('aria-hidden', 'true');
@@ -844,6 +845,7 @@ window.EditorReview = (function () {
         request.previewContainer.appendChild(element('p', 'notice-warn review-update-diff__warning', copy.reviewUpdateShrinkWarning));
       }
       const diff = element('pre', 'review-update-diff');
+      diff.setAttribute('role', 'region');
       diff.setAttribute('aria-label', copy.reviewUpdateDiffLabel);
       diff.tabIndex = 0;
       for (const line of lines) {
@@ -908,6 +910,7 @@ window.EditorReview = (function () {
         applying = false;
       }
       if (!owns(request)) return;
+      const focused = document.activeElement === request.applyButton;
       request.applied = true;
       request.applyButton.disabled = true;
       request.applyButton.textContent = copy.reviewUpdateApplied;
@@ -921,6 +924,7 @@ window.EditorReview = (function () {
       undo.addEventListener('click', () => { if (request.undoButton === undo) undoMarkdown(request, updated); });
       (request.previewButtons || request.previewActions || request.previewContainer).appendChild(undo);
       request.undoButton = undo;
+      if (focused) undo.focus({ preventScroll: true });
     }
 
     function undoMarkdown(request, updated) {
@@ -940,11 +944,13 @@ window.EditorReview = (function () {
         applying = false;
       }
       if (!owns(request)) return;
+      const focused = document.activeElement === request.undoButton;
       request.applied = false;
       request.undoButton.disabled = true;
       if (request.applyButton) {
         request.applyButton.disabled = false;
         request.applyButton.textContent = copy.reviewUpdateApply;
+        if (focused) request.applyButton.focus({ preventScroll: true });
       }
       setUpdateStatus(request, copy.reviewUpdateUndone, false);
       setPreviewFeedback(request, copy.reviewUpdateUndone, false);
@@ -1021,7 +1027,7 @@ window.EditorReview = (function () {
         apiKey = config.aiApiKey;
         config.aiApiKey = null;
         configured = true;
-        say('Reviewing this draft with the configured model… Quick checks are ready below their headings.', true);
+        say('Reviewing this draft with the configured model… Quick checks are ready below their headings.', true, true);
         const result = await window.LLM.reviewStory(config.aiBaseUrl, config.aiModel, config.reviewPrompt,
           request.snapshot.story, apiKey, config.reviewTimeoutMs, request.controller.signal);
         if (!owns(request)) return;
@@ -1059,13 +1065,15 @@ window.EditorReview = (function () {
       active = request;
       byId('reviewLocale').textContent = request.snapshot.story.locale === 'de' ? 'Deutsch · DE' : 'English · EN';
       if (!dialog.open) dialog.showModal();
-      void renderInstant(request);
+      const instantDone = renderInstant(request);
       if (approved) {
-        byId('reviewSemanticHeading')?.scrollIntoView?.({ block: 'start' });
+        void instantDone.then(() => {
+          if (owns(request)) byId('reviewSemanticHeading')?.scrollIntoView?.({ block: 'start' });
+        });
       } else {
         dialog.querySelector('.story-review__body').scrollTop = 0;
       }
-      say(copy.reviewPreparing, true);
+      say(copy.reviewPreparing, true, Boolean(approved));
       closeButton.focus();
       void review(request, approved);
     }
