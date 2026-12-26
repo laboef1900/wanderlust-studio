@@ -539,6 +539,19 @@ Irreversible operations (`DELETE /media/items/*`, `PATCH`/`DELETE /media/folders
 
 ## Statistics
 
+**Upgrading an enabled site:** turn tracking off before deploying. Update the privacy notice
+in every published language and rebuild the journal to publish the revised consent controls
+before re-enabling. The switch starts both measurements, including on older pages.
+
+Overall traffic counts eligible HTML responses by page, language and Zurich day, plus a
+separate 404 total without paths. No visitor IDs or browser storage are needed for this.
+Readers can allow or decline additional measurement and change their choice in the footer.
+Either choice lasts six months in that browser. Declining stops beacons, not overall counters.
+The latter can miss cached visits or dropped batches and include automated requests.
+Coverage compares measured views with server views on overlapping dates, not the share
+of readers who consented. It can exceed 100%. The first day may be partial. Older beacon
+data may predate consent and is never backfilled into overall traffic.
+
 Tracking starts **off**. After upgrading, publish or rebuild once to add the deferred script
 to the current journal and its 404 page. Review your privacy notice and Traefik logging, then
 open **Statistics** as an admin to turn collection on. Further changes take effect without
@@ -551,8 +564,9 @@ it. The app never downloads this file. Without it, countries appear as unknown.
 
 The Desk shows seven days. Statistics compares 7 days, 30 days or 12 months including today
 with the preceding period. Days follow Europe/Zurich. A returning reader counts again the
-next day. Expand a story to compare languages. CSV contains daily counts, not visitor IDs.
-Broken links are separate from views and limited to 200 distinct paths a day. Collection
+next day. Expand a story to compare languages. CSV separates server views and 404s (blank
+before counting began) from measured views and daily visitors. Detailed broken-link
+reports are separate from the pathless counter and limited to 200 distinct paths a day. Collection
 skips signed-in browsers, bots, DNT and Global Privacy Control. Turning tracking off keeps
 history and daily cleanup running. Raw views expire after 90 calendar days; daily totals stay
 in Postgres and are not included in Studio's content backups.

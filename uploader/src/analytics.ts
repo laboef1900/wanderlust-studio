@@ -19,7 +19,30 @@ export interface PageView {
 }
 
 interface Totals { views: number; visitors: number }
+export interface TrafficCount {
+  day: string;
+  path: string;
+  kind: 'story' | 'journey' | 'destination' | 'page' | 'missing';
+  locale: 'de' | 'en' | null;
+  translationKey: string | null;
+  views: number;
+}
+
+interface TrafficTotals { views: number; storyViews: number; missing: number }
+interface Ranking { name: string; views: number }
+
 export interface Statistics {
+  traffic: {
+    since: string | null;
+    comparable: boolean;
+    current: TrafficTotals;
+    previous: TrafficTotals;
+    daily: { day: string; views: number; missing: number }[];
+    stories: Statistics['stories'];
+    journeys: Ranking[];
+    destinations: Ranking[];
+    languages: Ranking[];
+  };
   current: Totals;
   previous: Totals;
   daily: (Totals & { day: string })[];
@@ -35,6 +58,7 @@ export interface Statistics {
 }
 
 export interface AnalyticsStore {
+  countTraffic(batch: TrafficCount[]): Promise<void>;
   view(event: PageView, visitor: (salt: Buffer) => Buffer): Promise<void>;
   missing(path: string): Promise<void>;
   maintain(): Promise<void>;

@@ -738,14 +738,17 @@ inventory is available. `/wp-content/uploads/*` image URLs are intentionally **n
 
 ## Reader statistics
 
-The static journal loads a deferred same-origin beacon from the app. Changing the admin-only
-Statistics switch takes effect without a build. Fastify validates the blog origin and checks
+The admin-only Statistics switch controls two independent series. After serving public HTML,
+Fastify batches daily page counts and pathless 404 totals, including when consent is declined.
+The static journal only sends detailed measurements through the deferred same-origin beacon
+after opt-in. The server counts never include beacons as additional views. Changing the switch
+takes effect without a build. Fastify validates the blog origin and checks
 the active release's HTML paths, using that release's language metadata and private publication
 manifest for story attribution. A missing manifest loses attribution, not a page or a build.
 No analytics database query runs on the page-serving path. The optional country lookup reads
 a local MMDB; there are no outgoing requests.
 
-Postgres holds raw views for 90 Zurich calendar days. On startup and at local midnight the app
+Postgres keeps server counters separately from the 90 Zurich calendar days of raw beacon views. On startup and at local midnight the app
 expires old visitor salts, rolls up completed days and prunes expired rows. Daily visitor
 counts are distinct within one day only. Permanent daily aggregates cover the chart and
 breakdowns; missing hits are counted separately by day and path. This operational history

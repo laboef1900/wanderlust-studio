@@ -203,6 +203,7 @@ const BOOTSTRAP_COLUMNS: Record<string, Record<string, string>> = {
   analytics_daily_stories: { day: 'date', translation_key: 'text', locale: 'text', path: 'text', views: 'integer' },
   analytics_daily_dimensions: { day: 'date', dimension: 'text', name: 'text', views: 'integer' },
   analytics_missing: { day: 'date', path: 'text', hits: 'integer', last_seen: 'timestamp with time zone' },
+  analytics_traffic: { day: 'date', kind: 'text', path: 'text', locale: 'text', translation_key: 'text', views: 'bigint' },
 };
 const COMMENT_METADATA = ['decision_source', 'decision_reason', 'ai_verdict', 'ai_confidence', 'spam_at', 'check_due', 'check_id'];
 const ADDITIVE_COLUMNS: Record<string, readonly string[]> = { posts: ['published_snapshot','published_at','categories','tags','scheduled_at','title_image','seo_title','featured','comments_enabled','omitted','last_save_id','last_save_by','stop_route'], pages: ['slug','status','published_at','last_save_id','last_save_by'], media: ['format','encoding','focal_length','focal_length_35mm','f_number','iso','exposure_time'], comments: ['is_author', 'check_attempts', ...COMMENT_METADATA] };
@@ -216,6 +217,7 @@ const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
   journeys: ['published_snapshot', 'published_at'], journey_locales: ['hero_image', 'published_at'],
   analytics_salt: ['salt'],
   analytics_views: ['translation_key','locale','referrer','utm_source','utm_medium','utm_campaign'],
+  analytics_traffic: ['locale','translation_key'],
 };
 const PRIMARY_KEYS: Record<string, readonly string[]> = {
   users: ['id'], sessions: ['id'], posts: ['id'], post_revisions: ['id'], post_routes: ['translation_key'],
@@ -228,7 +230,7 @@ const PRIMARY_KEYS: Record<string, readonly string[]> = {
   upload_receipts: ['user_id','upload_id'],
   analytics_salt: ['singleton'], analytics_views: ['id'], analytics_daily: ['day'],
   analytics_daily_stories: ['day','translation_key','locale','path'], analytics_daily_dimensions: ['day','dimension','name'],
-  analytics_missing: ['day','path'],
+  analytics_missing: ['day','path'], analytics_traffic: ['day','kind','path'],
 };
 const BOOTSTRAP_DEFAULTS: Record<string, Record<string, string>> = {
   users: { is_admin: 'false', created_at: 'now()' }, sessions: { created_at: 'now()' },
@@ -343,6 +345,12 @@ const BOOTSTRAP_CHECKS: Record<string, { columns: readonly string[]; expression:
     { columns: ['salt'], expression: '((salt IS NULL) OR (octet_length(salt) = 32))' },
   ],
   analytics_views: [{ columns: ['visitor'], expression: '(octet_length(visitor) = 32)' }],
+  analytics_traffic: [
+    { columns: ['kind'], expression: "(kind = ANY (ARRAY['story'::text, 'journey'::text, 'destination'::text, 'page'::text, 'missing'::text]))" },
+    { columns: ['locale'], expression: "((locale IS NULL) OR (locale = ANY (ARRAY['de'::text, 'en'::text])))" },
+    { columns: ['views'], expression: '(views > 0)' },
+    { columns: ['kind', 'path'], expression: "((kind = 'missing'::text) = (path = ''::text))" },
+  ],
 };
 interface BootstrapConstraint {
   kind: string; columns: string[]; expression: string | null;
