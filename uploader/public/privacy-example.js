@@ -2,7 +2,7 @@ import { privacyDefaults, renderPrivacy } from './privacy-template.js';
 
 // Page-local only: never persist controller or contract details in Settings.
 // The form itself holds shared fields while switching editor tabs.
-const translations = { de: {}, en: {} };
+const translations = new Map();
 const localized = ['hosting_country', 'ai_countries', 'ai_transfer_safeguard', 'supervisory_authority'];
 let previous;
 
@@ -35,7 +35,7 @@ export function openPrivacyExample(locale, { template, defaults, siteName, provi
   // resets the affected switches; a different provider needs its own terms.
   if (!previous || previous.providerId !== providerId || previous.ai_provider !== defaults.ai_provider) {
     for (const name of ['ai_contracting_party', 'ai_retention_days']) fields[name].value = '';
-    for (const values of Object.values(translations)) {
+    for (const values of translations.values()) {
       delete values.ai_countries;
       delete values.ai_transfer_safeguard;
     }
@@ -44,7 +44,8 @@ export function openPrivacyExample(locale, { template, defaults, siteName, provi
     if (previous?.[name] !== defaults[name]) fields[name].checked = defaults[name];
   }
   previous = { ...defaults, providerId };
-  for (const name of localized) fields[name].value = translations[locale][name] ?? '';
+  const answers = translations.get(locale);
+  for (const name of localized) fields[name].value = answers?.[name] ?? '';
   function blocks() {
     const hosting = fields.hosting.value;
     return {
@@ -95,7 +96,7 @@ export function openPrivacyExample(locale, { template, defaults, siteName, provi
   dialog.showModal();
   return new Promise(resolve => {
     dialog.onclose = () => {
-      for (const name of localized) translations[locale][name] = fields[name].value;
+      translations.set(locale, Object.fromEntries(localized.map(name => [name, fields[name].value])));
       dialog.onclose = form.onsubmit = form.onchange = back.onclick = null;
       preview.replaceChildren();
       resolve(dialog.returnValue === 'insert' ? result : null);
