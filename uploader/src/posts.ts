@@ -22,6 +22,7 @@ import {
 } from '../public/expedition-details.js';
 import { DEFAULT_LANGUAGE, assertLanguageNamespace, memoryLanguageStore, pgLanguageStore, readLanguage, type LanguageConfig, type LanguageState, type LanguageStore } from './language.js';
 import { namespaceOf, reservation } from '../../site/src/lib/reserved-routes.js';
+import { isSeoTitle } from '../../site/src/lib/seo-title.js';
 import { lockContentNamespaces, registerMemoryClaims, memorySlugOwner } from './content-namespace.js';
 import { registerMemoryJourneyPosts, scrubMemoryJourneyReferences, scrubJourneyReferences } from './journey-cleanup.js';
 import type { Publication, PublicationFact } from './publication-contract.js';
@@ -61,6 +62,7 @@ export type ImageDims = ImageMeta;
 export type PostStatus = 'draft' | 'published';
 export interface PostLocale {
   locale: Locale; slug: string; title: string; excerpt: string; country: string;
+  seoTitle?: string;
   heroImage: HeroImage; bodyMarkdown: string; images: Record<string, ImageDims>;
   titleImage?: HeroImage;
   keyFacts?: Record<string, string>;
@@ -235,11 +237,15 @@ function assertDraftLanguage(language: LanguageState, baseUpdatedAt?: Date): voi
   }
 }
 
+/** Narrow projection for local Quick checks; never send other manuscripts. */
+interface TitleCandidate { translationKey: string; title: string; seoTitle: string | null }
+
 export interface PostStore {
   readonly language: LanguageStore;
   /** Preflight only; upsertDraft repeats the check under its transaction. */
   pageSlugOwner(locale: Locale, slug: string): Promise<string | null>;
   list(): Promise<PostSummary[]>;
+  titleCandidates(locale: Locale): Promise<TitleCandidate[]>;
   /**
    * Distinct `countryCode`s of stories (any status) with two or more stops —
    * the countries bundled street routing must cover. Never the import placeholder.
@@ -434,6 +440,10 @@ export function validateDraft(pair: unknown, language: LanguageConfig = DEFAULT_
     if (l.omitted !== undefined && typeof l.omitted !== 'boolean') throw new PostError(`${locale}.omitted must be a boolean`, 'invalid_post');
     if (locale === language.primary && l.omitted === true) throw new PostError('primary locale cannot be omitted', 'invalid_post');
     for (const f of ['slug', 'title', 'excerpt', 'country', 'bodyMarkdown']) optString(l, f, locale);
+    const seoTitle = typeof l.seoTitle === 'string' ? l.seoTitle.trim() : l.seoTitle;
+    if (seoTitle !== undefined && seoTitle !== '' && !isSeoTitle(seoTitle)) {
+      throw new PostError(`${locale}.seoTitle must be a single line of at most 120 characters`, 'invalid_post');
+    }
     if (l.heroImage !== undefined && !isPlainObject(l.heroImage)) throw new PostError(`${locale}.heroImage must be an object`);
     if (l.titleImage !== undefined && !isPlainObject(l.titleImage)) throw new PostError(`${locale}.titleImage must be an object`);
     if (l.images !== undefined && !isPlainObject(l.images)) throw new PostError(`${locale}.images must be an object`);
@@ -457,6 +467,7 @@ function validateLocale(p: PostLocale): void {
   const name = localeName(p.locale);
   checkSlug(p.slug, p.locale);
   if (!p.title.trim()) throw new PostError(`${name}: title required`);
+  if (p.seoTitle !== undefined && !isSeoTitle(p.seoTitle)) throw new PostError(`${name}: invalid seoTitle`);
   if (!p.excerpt.trim()) throw new PostError(`${name}: excerpt required`);
   if (!p.country.trim()) throw new PostError(`${name}: country required`);
   if (!p.bodyMarkdown.trim()) throw new PostError(`${name}: body required`);
@@ -726,7 +737,9 @@ async function draftWithDefaults(pair: DraftPostPair, language: LanguageConfig, 
         throw new PostError(`${locale}: titleImage.src must be an HTTP(S) image base URL without credentials, query or fragment`);
       }
     }
+    const seoTitle = l.seoTitle?.trim();
     const filled: PostLocale = {
+      ...(seoTitle ? { seoTitle } : {}),
       ...(l.titleImage !== undefined ? { titleImage: l.titleImage } : {}),
       ...(l.keyFacts !== undefined ? { keyFacts: l.keyFacts } : {}),
       locale,
@@ -772,6 +785,7 @@ function memorySnapshot(pair: PostPair, locale: Locale): Record<string, unknown>
   const row = pair[locale], shared = pair.shared;
   return JSON.parse(JSON.stringify({
     translation_key: pair.translationKey, locale, slug: row.slug, title: row.title,
+    seo_title: row.seoTitle ?? null,
     date: shared.date, country: row.country, country_code: shared.countryCode,
     region: shared.region, excerpt: row.excerpt, hero_image: row.heroImage,
     title_image: row.titleImage ?? null, coordinates: shared.coordinates,
@@ -790,7 +804,7 @@ export function snapshotDraftDiffers(snapshot: Record<string, unknown>, working:
   // #513: like `track`, merged only at Publish; its own signal is stop_route_changed.
   delete published.stop_route;
   const defaults: Record<string, unknown> = {
-    title_image: null, featured: false, categories: [], tags: [], scheduled_at: null,
+    title_image: null, seo_title: null, featured: false, categories: [], tags: [], scheduled_at: null,
   };
   for (const [key, value] of Object.entries(defaults)) {
     if (!Object.hasOwn(published, key) && isDeepStrictEqual(draft[key], value)) delete draft[key];
@@ -916,6 +930,18 @@ export function memoryPostStore(opts: MemoryPostStoreOptions = {}): PostStore {
         if ((p.shared.stops?.length ?? 0) >= 2 && p.shared.countryCode && !isPlaceholderCountryCode(p.shared.countryCode)) codes.add(p.shared.countryCode.toUpperCase());
       }
       return [...codes].sort();
+    },
+    async titleCandidates(locale) {
+      const rows: TitleCandidate[] = [];
+      for (const [translationKey, post] of byKey) {
+        const { title, seoTitle } = post[locale];
+        if (title || seoTitle) rows.push({ translationKey, title, seoTitle: seoTitle ?? null });
+        const live = post.snapshotContent[locale];
+        if (post.rowStatus[locale] === 'published' && typeof live?.title === 'string') {
+          rows.push({ translationKey, title: live.title, seoTitle: typeof live.seo_title === 'string' ? live.seo_title : null });
+        }
+      }
+      return rows;
     },
     async list() {
       return language.runExclusive(async (mode) => {
@@ -1189,6 +1215,7 @@ interface PostRow extends PublicationRow {
   country: string; country_code: string; region: string; excerpt: string;
   hero_image: HeroImage; coordinates: StoredPoint;
   title_image: HeroImage | null;
+  seo_title: string | null;
   stops: PostShared['stops'] | null; route: string | null; key_facts: Record<string, string> | null;
   stop_route: unknown;
   body_markdown: string; images: Record<string, ImageDims>; status: PostStatus; updated_at: Date;
@@ -1232,6 +1259,7 @@ interface PublicationRow {
 // covers replacement/removal instead of trying to recreate public geometry.
 const ABSENT_DEFAULTS_SQL = `array_remove(ARRAY[
   CASE WHEN NOT published_snapshot ? 'title_image' AND title_image IS NULL THEN 'title_image' END,
+  CASE WHEN NOT published_snapshot ? 'seo_title' AND seo_title IS NULL THEN 'seo_title' END,
   CASE WHEN NOT published_snapshot ? 'featured' AND featured = false THEN 'featured' END,
   CASE WHEN NOT published_snapshot ? 'categories' AND categories = '{}'::text[] THEN 'categories' END,
   CASE WHEN NOT published_snapshot ? 'tags' AND tags = '{}'::text[] THEN 'tags' END,
@@ -1327,7 +1355,12 @@ function dateText(date: string | null | undefined): string {
 }
 
 function rowLocale(r: PostRow): PostLocale {
-  return { locale: r.locale, omitted: r.omitted, publishedAt: r.published_at, slug: r.slug, title: r.title, excerpt: r.excerpt, country: r.country, heroImage: r.hero_image, ...(r.title_image ? { titleImage: r.title_image } : {}), bodyMarkdown: r.body_markdown, images: r.images ?? {}, ...(r.key_facts ? { keyFacts: r.key_facts } : {}) };
+  return {
+    locale: r.locale, omitted: r.omitted, publishedAt: r.published_at, slug: r.slug, title: r.title,
+    ...(r.seo_title !== null ? { seoTitle: r.seo_title } : {}),
+    excerpt: r.excerpt, country: r.country, heroImage: r.hero_image, ...(r.title_image ? { titleImage: r.title_image } : {}),
+    bodyMarkdown: r.body_markdown, images: r.images ?? {}, ...(r.key_facts ? { keyFacts: r.key_facts } : {}),
+  };
 }
 function rowShared(r: PostRow): PostShared {
   const d = dateText(r.date);
@@ -1363,7 +1396,8 @@ function localeParams(tk: string, status: string, shared: PostShared, p: PostLoc
     shared.stops?.length ? JSON.stringify(shared.stops) : null, shared.route ?? null, p.keyFacts ? JSON.stringify(p.keyFacts) : null,
     p.bodyMarkdown, JSON.stringify(p.images), status,
     shared.categories ?? [], shared.tags ?? [], shared.scheduledAt ? new Date(shared.scheduledAt) : null,
-    shared.featured ?? false, shared.commentsEnabled ?? true, p.titleImage ? JSON.stringify(p.titleImage) : null, p.omitted ?? false];
+    shared.featured ?? false, shared.commentsEnabled ?? true, p.titleImage ? JSON.stringify(p.titleImage) : null,
+    p.omitted ?? false, p.seoTitle ?? null];
 }
 
 async function readPostRows(client: DbPool | DbClient, tk: string, lock = false): Promise<PostRow[]> {
@@ -1436,8 +1470,8 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
     await client.query(
       `INSERT INTO posts (translation_key, locale, slug, title, date, country, country_code, region,
          excerpt, hero_image, coordinates, stops, route, key_facts, body_markdown, images, status,
-         categories, tags, scheduled_at, featured, comments_enabled, title_image, omitted, id, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25, now())`,
+         categories, tags, scheduled_at, featured, comments_enabled, title_image, omitted, seo_title, id, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26, now())`,
       [...localeParams(tk, status, shared, p), randomUUID()],
     );
   }
@@ -1448,7 +1482,7 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
     const res = await client.query(
       `UPDATE posts SET slug=$3, title=$4, date=$5, country=$6, country_code=$7, region=$8, excerpt=$9,
          hero_image=$10, coordinates=$11, stops=$12, route=$13, key_facts=$14, body_markdown=$15, images=$16,
-         status=$17, categories=$18, tags=$19, scheduled_at=$20, featured=$21, comments_enabled=$22, title_image=$23, omitted=$24
+         status=$17, categories=$18, tags=$19, scheduled_at=$20, featured=$21, comments_enabled=$22, title_image=$23, omitted=$24, seo_title=$25
        WHERE translation_key=$1 AND locale=$2`,
       localeParams(tk, status, shared, p),
     );
@@ -1471,6 +1505,17 @@ export function pgPostStore(pool: DbPool, options: PgPostStoreOptions = {}): Pos
         [PLACEHOLDER_COUNTRY_CODE],
       );
       return rows.map((row) => row.code);
+    },
+    async titleCandidates(locale) {
+      // A draft rename must not hide a collision with the still-published title.
+      return (await pool.query<TitleCandidate>(
+        `SELECT translation_key AS "translationKey", title, seo_title AS "seoTitle"
+           FROM posts WHERE locale=$1 AND (title<>'' OR seo_title IS NOT NULL)
+         UNION ALL
+         SELECT translation_key, published_snapshot->>'title', published_snapshot->>'seo_title'
+           FROM posts WHERE locale=$1 AND status='published' AND published_snapshot IS NOT NULL`,
+        [locale],
+      )).rows;
     },
     async list() {
       return consistentRead(async (client, language) => {

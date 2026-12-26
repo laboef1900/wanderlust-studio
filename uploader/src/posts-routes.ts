@@ -286,8 +286,15 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     );
   });
 
-  app.get('/posts', { preHandler: requireAuth }, async (_req, reply) => {
+  app.get<{ Querystring: { titleLocale?: unknown } }>('/posts', { preHandler: requireAuth }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
+    const { titleLocale } = req.query;
+    if (titleLocale !== undefined) {
+      if ((titleLocale !== 'de' && titleLocale !== 'en') || !(await language.get()).locales.includes(titleLocale)) {
+        return reply.code(400).send({ error: 'Invalid title locale' });
+      }
+      return posts.titleCandidates(titleLocale);
+    }
     const observation = await publication.read();
     const rows = await posts.list();
     return rows.map((row) => ({ ...row, publication: publication.from(observation, row.translationKey) }));

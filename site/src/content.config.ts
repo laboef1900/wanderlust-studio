@@ -7,6 +7,7 @@ import { publicTrackSchema } from './lib/public-track';
 import { publicStopRouteSchema } from './lib/public-stop-route';
 import { postgresJourneysLoader } from './lib/journeys-loader';
 import { pageDataSchema } from './lib/page-content';
+import { storySeoTitleSchema } from './lib/story-seo-title';
 import { postgresNavigationLoader, navigationSchema } from './lib/navigation-loader';
 
 const storyImage = z.object({
@@ -31,6 +32,9 @@ const trips = defineCollection({
       countryCode: z.string().length(2),
       region: z.enum(regions),
       translationKey: z.string(),
+      // Optional published `<title>` override for the story document only; unset
+      // keeps the default title + site-name suffix. Never an H1, og:title or feed input.
+      seoTitle: storySeoTitleSchema,
       excerpt: z.string(),
       heroImage: storyImage,
       titleImage: storyImage.optional(),
