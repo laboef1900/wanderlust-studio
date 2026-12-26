@@ -25,7 +25,9 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
   username/password accounts in Postgres). The only exceptions are `POST /login`, first-run
   `POST /setup` (guarded by a zero-users check, a setup lock, and the login rate limiter),
   the public `GET`/`POST /comments` (#206: no session preHandler by design, Origin equality,
-  signed single-use token, honeypot, dedicated limits, pre-moderation — see `SECURITY.md` *Public comments*).
+  signed single-use token, honeypot, dedicated limits, pre-moderation — see `SECURITY.md` *Public comments*),
+  and the owner-approved, default-off `POST /api/analytics` and `/api/analytics/404` (2026-12-26;
+  see `SECURITY.md` *Optional reader statistics*). The reports and toggle require admin access.
   Never infer safety from the HTTP method.
 - **Authorization** — Authorize the exact action and resource in every handler, reads included.
   Publish, rebuild, page edits, settings, backups, user management, and the irreversible media

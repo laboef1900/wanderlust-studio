@@ -53,7 +53,10 @@ import { configuredOriginRoles, validateCanonicalRoles, type OriginRoles } from 
  * v14 adds journeys, locale publication history and ordered membership.
  * v15 adds the private `posts.stop_route` (#513) and allows `published_snapshot.stop_route`;
  * older dumps restore it as NULL and must not carry either.
- * v16 preserves manual finality, moderation evidence and the spam retention
+ * v16 adds the per-language story search title: nullable `posts.seo_title` (working copy) and the
+ * optional frozen `published_snapshot.seo_title`, carried independently per locale row. Older dumps
+ * carry no override (restored NULL, snapshots untouched); a pre-v16 dump with a value is refused.
+ * v17 preserves manual finality, moderation evidence and the spam retention
  * clock. In-flight checks, budget counters and form credentials are not content.
  * v7 added media `format` + `encoding`, preserving JPEG-only sets and their
  * snapped retry/recovery profile across restore.
@@ -73,8 +76,10 @@ import { configuredOriginRoles, validateCanonicalRoles, type OriginRoles } from 
  * docs/superpowers/specs/2026-11-11-issue-570-media-details-design.md, *Backup format*.
  * @ai-warning Bumping this ALSO requires widening the allow-list guard below.
  */
-export const DUMP_VERSION = 16;
-const MODERATION_DUMP_VERSION = 16;
+export const DUMP_VERSION = 17;
+const MODERATION_DUMP_VERSION = 17;
+/** First version carrying `posts.seo_title` and `published_snapshot.seo_title`. */
+export const SEO_TITLE_DUMP_VERSION = 16;
 /** First version carrying `posts.stop_route` and `published_snapshot.stop_route`. */
 export const STOP_ROUTE_DUMP_VERSION = 15;
 export const JOURNEYS_DUMP_VERSION = 14;
@@ -85,7 +90,7 @@ export const IDENTITY_DUMP_VERSION = 11;
 /** First version carrying the private `post_routes` table. */
 export const ROUTES_DUMP_VERSION = 10;
 /** Every version `readDump` accepts — an allow-list, not a minimum. */
-export const SUPPORTED_DUMP_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+export const SUPPORTED_DUMP_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 export const BACKUP_FILE_RE = /^db-\d{8}-\d{6}\.json\.gz$/;
 export const IMAGES_ARCHIVE_RE = /^images-\d{8}-\d{6}\.tar$/;
 /**

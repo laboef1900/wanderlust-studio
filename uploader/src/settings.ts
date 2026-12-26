@@ -111,6 +111,7 @@ export interface Settings {
   commentCheckDailyLimit: number;
   /** Literal words and phrases, matched case-insensitively, that make a comment more suspicious. */
   commentSpamWords: string[];
+  analyticsEnabled: boolean;
 }
 
 export class SettingsError extends Error {}
@@ -175,6 +176,7 @@ export function defaultSettings(): Settings {
     commentCheckPrompt: DEFAULT_COMMENT_CHECK_PROMPT,
     commentCheckDailyLimit: COMMENT_CHECK_DEFAULT_DAILY_LIMIT,
     commentSpamWords: [...DEFAULT_COMMENT_SPAM_WORDS],
+    analyticsEnabled: false,
   };
 }
 
@@ -253,6 +255,7 @@ const FIELD_CHECKS: { [K in keyof Settings]: (v: unknown) => string | null } = {
   commentCheckDailyLimit: (v) => intInRange(v, COMMENT_CHECK_DAILY_LIMIT_MIN, COMMENT_CHECK_DAILY_LIMIT_MAX)
     ? null : `Comment check daily limit must be a whole number between ${COMMENT_CHECK_DAILY_LIMIT_MIN} and ${COMMENT_CHECK_DAILY_LIMIT_MAX}.`,
   commentSpamWords: commentSpamWordsError,
+  analyticsEnabled: (v) => typeof v === 'boolean' ? null : 'Statistics must be on or off.',
 };
 
 const SETTINGS_KEYS = Object.keys(FIELD_CHECKS) as (keyof Settings)[];

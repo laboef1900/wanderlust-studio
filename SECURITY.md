@@ -2136,7 +2136,12 @@ the journeys spec §21; this documentation records no production migration or re
 - Version 15 (`STOP_ROUTE_DUMP_VERSION`, #513) adds the private `posts.stop_route` and any
   published `stop_route`; see *Editor stop routing* above for validation. Pre-v15 formats restore
   it as NULL and are refused if they carry route data.
-- Version 16 retains moderation source, reason, verdict, confidence and spam entry time.
+- Version 16 adds `seo_title` to working posts and published snapshots. Capture and restore
+  validate both as optional trimmed, single-line text of at most 120 Unicode code points.
+  Earlier formats cannot carry a non-null override. The public story renders only the
+  published copy, escaped as text. Duplicate checks read titles through authenticated
+  `GET /posts?titleLocale=de|en` and never send drafts to a search provider.
+- Version 17 retains moderation source, reason, verdict, confidence and spam entry time.
   No outstanding checks, form secrets, spent nonces or IP-derived identifiers are exported.
   Restoring older spam starts a full retention period, never deletion based on post age.
 - **Coherent recovery generations (#296):** freeze new author/admin/public mutations and
@@ -2209,7 +2214,7 @@ the journeys spec §21; this documentation records no production migration or re
   This guidance reconfirms the unchanged [GPX storage-owner boundary](#gpx-routes--private-source-and-public-snapshot):
   exclusive ownership and absence of app sessions are mandatory, never bypassed by killing
   sessions or disabling fencing.
-  Current v16 recovery replaces `users`, `posts`, `pages`, `media`, `media_folders`,
+  Current v17 recovery replaces `users`, `posts`, `pages`, `media`, `media_folders`,
   `app_secrets`, `comments`, `post_routes`, `site_identity`, `site_identity_assets`,
   `site_language`, `site_nav`, `journeys`, `journey_locales` and `journey_members`,
   with manifest-paired private originals. Older versions retain their documented exceptions.

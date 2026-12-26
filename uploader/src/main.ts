@@ -299,6 +299,7 @@ function quiesceWork(): Promise<void> {
   clearInterval(housekeepingTimer);
   return quiescing ??= Promise.allSettled([
     commentChecks.quiesce(),
+    stopAnalytics(),
     app.quiesceMutations(), uploads.quiesce(), gpx.close(), publicTrackWorker.close(), builder.quiesce(), encodeQueue.quiesce(), importJobs.quiesce(), dbBackup.quiesce(),
   ]).then((results) => {
     if (results.some((result) => result.status === 'rejected')) console.error('Background storage work stopped with errors; restart recovery is required.');

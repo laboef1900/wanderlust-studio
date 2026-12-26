@@ -115,6 +115,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       commentCheckPrompt: s.commentCheckPrompt, commentCheckPromptDefault: DEFAULT_COMMENT_CHECK_PROMPT,
       commentCheckDailyLimit: s.commentCheckDailyLimit,
       commentSpamWords: s.commentSpamWords, commentSpamWordsDefault: [...DEFAULT_COMMENT_SPAM_WORDS],
+      analyticsEnabled: s.analyticsEnabled,
       geocodingSearchUrl: s.geocodingSearchUrl,
       routingCarUrl: s.routingCarUrl, routingBikeUrl: s.routingBikeUrl, routingFootUrl: s.routingFootUrl,
     };

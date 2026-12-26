@@ -205,7 +205,7 @@ const BOOTSTRAP_COLUMNS: Record<string, Record<string, string>> = {
   analytics_missing: { day: 'date', path: 'text', hits: 'integer', last_seen: 'timestamp with time zone' },
 };
 const COMMENT_METADATA = ['decision_source', 'decision_reason', 'ai_verdict', 'ai_confidence', 'spam_at', 'check_due', 'check_id'];
-const ADDITIVE_COLUMNS: Record<string, readonly string[]> = { posts: ['published_snapshot','published_at','categories','tags','scheduled_at','title_image','featured','comments_enabled','omitted','last_save_id','last_save_by','stop_route'], pages: ['slug','status','published_at','last_save_id','last_save_by'], media: ['format','encoding','focal_length','focal_length_35mm','f_number','iso','exposure_time'], comments: ['is_author', 'check_attempts', ...COMMENT_METADATA] };
+const ADDITIVE_COLUMNS: Record<string, readonly string[]> = { posts: ['published_snapshot','published_at','categories','tags','scheduled_at','title_image','seo_title','featured','comments_enabled','omitted','last_save_id','last_save_by','stop_route'], pages: ['slug','status','published_at','last_save_id','last_save_by'], media: ['format','encoding','focal_length','focal_length_35mm','f_number','iso','exposure_time'], comments: ['is_author', 'check_attempts', ...COMMENT_METADATA] };
 const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
   posts: ['title_image','seo_title','stops','stop_route','route','key_facts','published_snapshot','published_at','scheduled_at','last_save_id','last_save_by'],
   pages: ['published_at','last_save_id','last_save_by'], upload_receipts: ['reason','result'],

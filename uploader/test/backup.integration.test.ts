@@ -698,6 +698,25 @@ maybe('backup round-trip (Postgres)', () => {
       expect((await posts.get(tk))?.shared.commentsEnabled).toBe(false);
     });
 
+    it('restores v16 SEO titles but starts a fresh retention period for pre-moderation spam', async () => {
+      await pool.query('DELETE FROM comments');
+      await pool.query('DELETE FROM posts');
+      const { translationKey } = await pgPostStore(pool).upsertDraft(pair('legacy-spam'));
+      await pool.query("UPDATE posts SET seo_title='Alpenwanderung' WHERE locale='de'");
+      const file = join(dir, await dumpDatabase(pool, dir));
+      const dump = readDump(file);
+      expect(dump.version).toBeGreaterThan(16);
+      const id = randomUUID();
+      dump.tables.comments = [{ id, translation_key: translationKey, locale: 'de', name: 'Reader', body: 'Offer',
+        status: 'spam', is_author: false, created_at: '2020-01-01T00:00:00.000Z' }];
+      writeFileSync(file, gzipSync(JSON.stringify({ ...dump, version: 16 })));
+      await pool.query('DELETE FROM posts');
+      await restoreDatabase(pool, file);
+      expect((await pool.query("SELECT seo_title FROM posts WHERE locale='de'")).rows[0].seo_title).toBe('Alpenwanderung');
+      expect((await pool.query(`SELECT status, spam_at > now() - interval '1 minute' AS fresh
+        FROM comments WHERE id=$1`, [id])).rows[0]).toEqual({ status: 'spam', fresh: true });
+    });
+
     it('restore does not trust comment rows: unknown status → pending, non-boolean is_author → false, email dropped', async () => {
       const now = new Date().toISOString();
       const post = {
