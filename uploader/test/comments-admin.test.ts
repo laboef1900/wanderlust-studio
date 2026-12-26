@@ -16,7 +16,11 @@ import type { EncodeQueue } from '../src/encode-queue.js';
 import type { DbBackup } from '../src/backup.js';
 import { memorySecretsStore } from '../src/secrets.js';
 import { publishedLocalesFor } from '../src/published-locales.js';
-import { memoryCommentAdminStore, pgCommentAdminStore, withPublicLocaleMetadata, type AdminComment, type CommentAdminStore } from '../src/comments-admin.js';
+import {
+  AUTHOR_SPAM_MESSAGE, SPAM_REPLY_MESSAGE, SPAM_RETENTION_HOURS, isRecheckEligible,
+  memoryCommentAdminStore, pgCommentAdminStore, withPublicLocaleMetadata, type AdminComment, type CommentAdminStore,
+} from '../src/comments-admin.js';
+import type { CommentChecks } from '../src/comment-checks.js';
 import { createPool, ensureSchema, type DbPool } from '../src/db.js';
 import { pgCommentStore } from '../src/comments.js';
 import { publishTokens } from './publish-tokens.js';
@@ -30,6 +34,13 @@ beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'cadm-')); });
 function fakeSettings(): SettingsStore {
   let cur: Settings = { ...defaultSettings() };
   return { get: () => ({ ...cur }), update: (p) => { cur = validate({ ...cur, ...p }); return { ...cur }; } };
+}
+
+/** Only the routes' gate matters here, so Comment check is switched without the Settings page's provider rules. */
+function checkSettings(): SettingsStore & { enable(): void } {
+  const store = fakeSettings();
+  let on = false;
+  return { ...store, get: () => ({ ...store.get(), commentCheckEnabled: on }), enable() { on = true; } };
 }
 
 const queue: EncodeQueue = {
@@ -48,7 +59,8 @@ const backup: DbBackup = {
 function pending(over: Partial<AdminComment> = {}): AdminComment {
   return {
     id: randomUUID(), translationKey: 'tk1', locale: 'de', name: 'Reader', email: null,
-    body: 'Hello there', status: 'pending', isAuthor: false, createdAt: new Date('2026-09-01T00:00:00Z'), ...over,
+    body: 'Hello there', status: 'pending', isAuthor: false, createdAt: new Date('2026-09-01T00:00:00Z'),
+    decisionSource: null, decisionReason: null, aiVerdict: null, aiConfidence: null, spamAt: null, checkQueued: false, ...over,
   };
 }
 
@@ -81,6 +93,8 @@ const ID = '11111111-2222-4333-8444-555555555555';
 const ROUTES = [
   ['GET', '/moderation/comments'],
   ['POST', `/moderation/comments/${ID}/status`],
+  ['POST', `/moderation/comments/${ID}/recheck`],
+  ['POST', '/moderation/comments/bulk-delete'],
   ['DELETE', `/moderation/comments/${ID}`],
   ['POST', `/moderation/comments/${ID}/reply`],
 ] as const;
@@ -109,6 +123,7 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
     const admin = await authed(b, true);
     for (const [method, url] of [
       ['POST', '/moderation/comments/not-a-uuid/status'],
+      ['POST', '/moderation/comments/not-a-uuid/recheck'],
       ['DELETE', '/moderation/comments/not-a-uuid'],
       ['POST', '/moderation/comments/not-a-uuid/reply'],
     ] as const) {
@@ -131,19 +146,100 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
     expect(list[0]).toMatchObject({ name: 'Reader', status: 'pending', isAuthor: false, translationKey: 'tk1', locale: 'de', email: 'r@example.com' });
     const approved = await b.app.inject({ method: 'GET', url: '/moderation/comments?status=approved', cookies: admin });
     expect(approved.json().comments.map((c: { name: string }) => c.name)).toEqual(['Approved one']);
-    expect((await b.app.inject({ method: 'GET', url: '/moderation/comments?status=spam', cookies: admin })).statusCode).toBe(400);
+    expect((await b.app.inject({ method: 'GET', url: '/moderation/comments?status=spam', cookies: admin })).json())
+      .toEqual({ comments: [], hasMore: false });
+    expect((await b.app.inject({ method: 'GET', url: '/moderation/comments?status=rejected', cookies: admin })).statusCode).toBe(400);
   });
 
-  it('pages through tied timestamps for two independent admins without mutating rows', async () => {
+  it('lists how a comment was judged as plain text, with its deletion date and no worker state', async () => {
+    const b = build();
+    const admin = await authed(b, true);
+    const reason = '<img src=x onerror=alert(1)> see https://spam.example/buy';
+    const spamAt = new Date('2026-12-01T00:00:00Z');
+    b.store.add(pending({ status: 'spam', decisionSource: 'ai', decisionReason: reason, aiVerdict: 'spam', aiConfidence: 0.97, spamAt }));
+    b.store.add(pending({ status: 'spam', createdAt: new Date('2026-09-02T00:00:00Z') }));
+    const res = await b.app.inject({ method: 'GET', url: '/moderation/comments?status=spam', cookies: admin });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+    const [row, unknown] = res.json().comments;
+    expect(SPAM_RETENTION_HOURS).toBe(720);
+    expect(row).toMatchObject({
+      status: 'spam', decisionSource: 'ai', decisionReason: reason, aiVerdict: 'spam', aiConfidence: 0.97,
+      spamAt: spamAt.toISOString(), spamExpiresAt: '2026-12-31T00:00:00.000Z', canRecheck: false,
+    });
+    // Old spam of unknown entry time has no date to disclose, and no source.
+    expect(unknown).toMatchObject({ decisionSource: null, spamAt: null, spamExpiresAt: null });
+    for (const key of ['checkDue', 'checkId', 'checkAttempts', 'senderHash']) expect(row).not.toHaveProperty(key);
+  });
+
+  it('offers Check again only for undecided pending reader comments, with a worker and the setting on', async () => {
+    const settings = checkSettings();
+    const checks: CommentChecks = { wake: vi.fn(), recheck: vi.fn(async () => true), test: vi.fn(async () => 'failed' as const) };
+    const rows = [
+      pending({ name: 'undecided' }),
+      pending({ name: 'unsure', decisionSource: 'ai', aiVerdict: 'unsure', aiConfidence: 0.4, decisionReason: 'Too short to tell' }),
+      pending({ name: 'manual', decisionSource: 'manual' }),
+      pending({ name: 'rule', decisionSource: 'rule', decisionReason: 'Two weak signals together' }),
+      pending({ name: 'queued', checkQueued: true }),
+      pending({ name: 'author', isAuthor: true }),
+    ];
+    const eligible = async (b: B, cookies: { sid: string }, status = 'pending') => {
+      const res = await b.app.inject({ method: 'GET', url: `/moderation/comments?status=${status}`, cookies });
+      return Object.fromEntries(res.json().comments.map((c: { name: string; canRecheck: boolean }) => [c.name, c.canRecheck]));
+    };
+    const b = build({ settings, commentChecks: checks });
+    rows.forEach((row) => b.store.add(row));
+    b.store.add(pending({ name: 'approved', status: 'approved' }));
+    const admin = await authed(b, true);
+    expect(Object.values(await eligible(b, admin))).toEqual([false, false, false, false, false, false]);
+    settings.enable();
+    expect(await eligible(b, admin)).toEqual({ undecided: true, unsure: true, manual: false, rule: false, queued: false, author: false });
+    expect(await eligible(b, admin, 'approved')).toEqual({ approved: false });
+    expect(rows.map(isRecheckEligible)).toEqual([true, true, false, false, false, false]);
+    // Enabled but nothing to ask: no button.
+    const bare = build({ settings });
+    bare.store.add(pending({ name: 'undecided' }));
+    expect(await eligible(bare, await authed(bare, true))).toEqual({ undecided: false });
+  });
+
+  it('queues Check again through the worker only, only while checks are on, and only for what it accepts', async () => {
+    const settings = checkSettings();
+    const c = pending();
+    const recheck = vi.fn(async (id: string) => id === c.id);
+    const b = build({ settings, commentChecks: { wake: vi.fn(), recheck, test: vi.fn(async () => 'failed' as const) } });
+    b.store.add(c);
+    const admin = await authed(b, true);
+    const post = (id: string) => b.app.inject({ method: 'POST', url: `/moderation/comments/${id}/recheck`, cookies: admin });
+    const off = await post(c.id);
+    expect(off.statusCode).toBe(409);
+    expect(off.json()).toEqual({ error: 'comment checks are turned off' });
+    expect(recheck).not.toHaveBeenCalled();
+    settings.enable();
+    const queued = await post(c.id);
+    expect(queued.statusCode).toBe(202);
+    expect(queued.json()).toEqual({ id: c.id, queued: true });
+    expect(recheck).toHaveBeenCalledExactlyOnceWith(c.id);
+    const refused = await post(ID);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toEqual({ error: 'this comment cannot be checked now' });
+    // A comment row is never altered by the route itself: the worker owns that write.
+    expect(b.store.all()[0]).toEqual(c);
+    const bare = build({ settings });
+    expect((await bare.app.inject({ method: 'POST', url: `/moderation/comments/${c.id}/recheck`, cookies: await authed(bare, true) })).statusCode).toBe(409);
+    const closed = build({ settings, commentsAdmin: undefined, commentChecks: { wake: vi.fn(), recheck, test: vi.fn(async () => 'failed' as const) } });
+    expect((await closed.app.inject({ method: 'POST', url: `/moderation/comments/${c.id}/recheck`, cookies: await authed(closed, true) })).statusCode).toBe(503);
+  });
+
+  it.each(['approved', 'spam'] as const)('pages through tied timestamps for two independent admins without mutating rows (%s)', async (status) => {
     const b = build();
     const admins = [await authed(b, true), await authed(b, true, 'second-admin')];
-    const rows = moderationRows(551, 'approved');
+    const rows = moderationRows(551, status);
     for (const row of [...rows].reverse()) b.store.add(row);
     b.store.add(pending());
     for (const cookies of admins) {
       const ids: string[] = [];
       for (let offset = 0; offset < rows.length; offset += 50) {
-        const res = await b.app.inject({ method: 'GET', url: `/moderation/comments?status=approved&offset=${offset}`, cookies });
+        const res = await b.app.inject({ method: 'GET', url: `/moderation/comments?status=${status}&offset=${offset}`, cookies });
         expect(res.statusCode).toBe(200);
         expect(res.headers['cache-control']).toBe('no-store');
         expect(Object.keys(res.json()).sort()).toEqual(['comments', 'hasMore']);
@@ -152,7 +248,7 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
         ids.push(...res.json().comments.map((c: AdminComment) => c.id));
       }
       expect(ids).toEqual(rows.map((c) => c.id));
-      const beyond = await b.app.inject({ method: 'GET', url: '/moderation/comments?status=approved&offset=600', cookies });
+      const beyond = await b.app.inject({ method: 'GET', url: `/moderation/comments?status=${status}&offset=600`, cookies });
       expect(beyond.json()).toEqual({ comments: [], hasMore: false });
     }
     expect(b.store.all()).toHaveLength(552);
@@ -168,7 +264,7 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
       'offset=', 'offset=-1', 'offset=1.5', 'offset=1e2', 'offset=%2B50',
       'offset=%2050', 'offset=0x32', 'offset=NaN', 'offset=Infinity',
       'offset=0&offset=50', 'offset=9007199254740942', 'offset=9007199254740992',
-      'status=spam&offset=-1', 'status=pending&status=approved',
+      'status=rejected&offset=-1', 'status=pending&status=approved',
     ]) {
       const url = '/moderation/comments?' + query;
       expect((await b.app.inject({ method: 'GET', url })).statusCode).toBe(401);
@@ -177,7 +273,7 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
       expect(res.statusCode, query).toBe(400);
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.json()).toEqual({ error: query.startsWith('status=')
-        ? 'status must be pending or approved' : 'invalid pagination' });
+        ? 'status must be pending, approved or spam' : 'invalid pagination' });
     }
     expect(list).not.toHaveBeenCalled();
     const valid = await b.app.inject({ method: 'GET', url: '/moderation/comments?offset=9007199254740941', cookies: admin });
@@ -193,7 +289,7 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
     const res = await b.app.inject({ method: 'POST', url: `/moderation/comments/${c.id}/status`, cookies: admin, payload: { status: 'approved' } });
     expect(res.statusCode).toBe(200);
     expect(b.store.all().find((x) => x.id === c.id)?.status).toBe('approved');
-    expect((await b.app.inject({ method: 'POST', url: `/moderation/comments/${c.id}/status`, cookies: admin, payload: { status: 'spam' } })).statusCode).toBe(400);
+    expect((await b.app.inject({ method: 'POST', url: `/moderation/comments/${c.id}/status`, cookies: admin, payload: { status: 'rejected' } })).statusCode).toBe(400);
     expect((await b.app.inject({ method: 'POST', url: `/moderation/comments/${ID}/status`, cookies: admin, payload: { status: 'approved' } })).statusCode).toBe(404);
   });
 
@@ -248,6 +344,94 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
     await b.app.close();
   });
 
+  it('marking spam is a final manual decision; Not spam returns a permanently manual pending comment', async () => {
+    const b = build();
+    const admin = await authed(b, true);
+    const c = pending({ decisionSource: 'ai', decisionReason: 'Looks bulk', aiVerdict: 'unsure', aiConfidence: 0.5, checkQueued: true });
+    b.store.add(c);
+    const post = (status: string) => b.app.inject({ method: 'POST', url: `/moderation/comments/${c.id}/status`, cookies: admin, payload: { status } });
+    const queue = async () => (await b.app.inject({ method: 'GET', url: '/moderation/comments', cookies: admin })).json().comments;
+    expect((await post('spam')).json()).toEqual({ id: c.id, status: 'spam' });
+    const spam = b.store.all()[0]!;
+    expect(spam).toMatchObject({
+      status: 'spam', decisionSource: 'manual', decisionReason: null, aiVerdict: null, aiConfidence: null, checkQueued: false,
+    });
+    expect(spam.spamAt).toBeInstanceOf(Date);
+    // Marking spam again is not a new entry: the retention clock keeps its start.
+    expect((await post('spam')).statusCode).toBe(200);
+    expect(b.store.all()[0]!.spamAt).toEqual(spam.spamAt);
+    expect((await post('pending')).statusCode).toBe(200);
+    const restored = b.store.all()[0]!;
+    expect(restored).toMatchObject({ status: 'pending', decisionSource: 'manual', decisionReason: null, spamAt: null, checkQueued: false });
+    expect(isRecheckEligible(restored)).toBe(false);
+    expect((await queue())[0]).toMatchObject({ status: 'pending', decisionSource: 'manual', canRecheck: false });
+    expect((await post('approved')).statusCode).toBe(200);
+    expect(b.store.all()[0]).toMatchObject({ status: 'approved', decisionSource: 'manual' });
+  });
+
+  it('never marks an author reply as spam and never lets anyone answer a spam comment', async () => {
+    const b = build();
+    const admin = await authed(b, true);
+    const parent = pending();
+    const reply = pending({ isAuthor: true, status: 'approved', name: 'Simon' });
+    b.store.add(parent);
+    b.store.add(reply);
+    const refused = await b.app.inject({ method: 'POST', url: `/moderation/comments/${reply.id}/status`, cookies: admin, payload: { status: 'spam' } });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toEqual({ error: AUTHOR_SPAM_MESSAGE });
+    expect(b.store.all().find((row) => row.id === reply.id)).toEqual(reply);
+    await b.app.inject({ method: 'POST', url: `/moderation/comments/${parent.id}/status`, cookies: admin, payload: { status: 'spam' } });
+    const answered = await b.app.inject({ method: 'POST', url: `/moderation/comments/${parent.id}/reply`, cookies: admin, payload: { body: 'Thanks!' } });
+    expect(answered.statusCode).toBe(400);
+    expect(answered.json()).toEqual({ error: SPAM_REPLY_MESSAGE });
+    expect(b.store.all()).toHaveLength(2);
+  });
+
+  it('bulk delete removes only the selected rows still in the status the moderator saw, never an author reply', async () => {
+    const b = build();
+    const admin = await authed(b, true);
+    const [s1, s2, s3] = [1, 2, 3].map(() => pending({ status: 'spam' }));
+    const restored = pending({ name: 'Restored by another admin' });
+    const reader = pending({ status: 'approved', name: 'Approved reader' });
+    const author = pending({ status: 'approved', isAuthor: true, name: 'Simon' });
+    for (const row of [s1!, s2!, s3!, restored, reader, author]) b.store.add(row);
+    const bulk = (status: string, ids: unknown) => b.app.inject({
+      method: 'POST', url: '/moderation/comments/bulk-delete', cookies: admin, payload: { status, ids },
+    });
+    // The spam view showed s1, s2 and the comment another admin has since restored; one id is gone already.
+    const first = await bulk('spam', [s1!.id, s2!.id, restored.id, ID, s1!.id.toUpperCase()]);
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ deleted: 2, skipped: 2 });
+    expect(b.store.all().map((row) => row.name).sort()).toEqual(['Approved reader', 'Reader', 'Restored by another admin', 'Simon']);
+    const second = await bulk('approved', [reader.id, author.id]);
+    expect(second.json()).toEqual({ deleted: 1, skipped: 1 });
+    expect(b.store.all().some((row) => row.id === author.id)).toBe(true);
+    expect((await bulk('spam', [reader.id])).json()).toEqual({ deleted: 0, skipped: 1 });
+  });
+
+  it('bulk delete is bounded and validated before anything is deleted, after authorization', async () => {
+    const store = memoryCommentAdminStore([pending({ status: 'spam' })]);
+    const removeMany = vi.spyOn(store, 'removeMany');
+    const b = build({ commentsAdmin: store });
+    const admin = await authed(b, true);
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => `abcdef00-0000-4000-8000-${i.toString(16).padStart(12, '0')}`);
+    for (const payload of [
+      undefined, [], {}, { status: 'spam' }, { status: 'spam', ids: 'x' }, { status: 'spam', ids: [] },
+      { status: 'spam', ids: ['not-a-uuid'] }, { status: 'spam', ids: [ID, 7] }, { status: 'spam', ids: [null] },
+      { status: 'spam', ids: ids(51) }, { status: 'rejected', ids: [ID] }, { ids: [ID] }, { status: ['spam'], ids: [ID] },
+    ]) {
+      const res = await b.app.inject({ method: 'POST', url: '/moderation/comments/bulk-delete', cookies: admin, payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(removeMany).not.toHaveBeenCalled();
+    const full = await b.app.inject({ method: 'POST', url: '/moderation/comments/bulk-delete', cookies: admin, payload: { status: 'spam', ids: ids(50) } });
+    expect(full.json()).toEqual({ deleted: 0, skipped: 50 });
+    const closed = build({ commentsAdmin: undefined });
+    const closedAdmin = await authed(closed, true);
+    expect((await closed.app.inject({ method: 'POST', url: '/moderation/comments/bulk-delete', cookies: closedAdmin, payload: { status: 'spam', ids: [ID] } })).statusCode).toBe(503);
+    expect((await closed.app.inject({ method: 'POST', url: '/moderation/comments/bulk-delete', cookies: closedAdmin, payload: { status: 'spam', ids: [] } })).statusCode).toBe(400);
+  });
+
   it('answers 503 without a store, but only AFTER authz', async () => {
     const b = build({ commentsAdmin: undefined });
     expect((await b.app.inject({ method: 'GET', url: '/moderation/comments' })).statusCode).toBe(401);
@@ -256,7 +440,7 @@ describe('admin comment moderation routes (SPEC-ADM-001)', () => {
   });
 });
 
-function moderationRows(count: number, status: 'pending' | 'approved'): AdminComment[] {
+function moderationRows(count: number, status: 'pending' | 'approved' | 'spam'): AdminComment[] {
   return Array.from({ length: count }, (_, i) => pending({
     id: `abcdef00-0000-4000-8000-${i.toString(16).padStart(12, '0')}`,
     // Ties span several page boundaries, with a timestamp boundary inside a page.
@@ -297,14 +481,18 @@ for (const kind of ['memory', 'postgres'] as const) {
         return;
       }
       await pool.query(
-        `INSERT INTO comments (id, translation_key, locale, name, email, body, status, is_author, created_at)
-         SELECT id, "translationKey", locale, name, email, body, status, "isAuthor", "createdAt"
+        `INSERT INTO comments (id, translation_key, locale, name, email, body, status, is_author, created_at,
+           decision_source, decision_reason, ai_verdict, ai_confidence, spam_at, check_due)
+         SELECT id, "translationKey", locale, name, email, body, status, "isAuthor", "createdAt",
+           "decisionSource", "decisionReason", "aiVerdict", "aiConfidence", "spamAt", CASE WHEN "checkQueued" THEN now() END
          FROM jsonb_to_recordset($1::jsonb) AS x(id uuid, "translationKey" text, locale text,
-           name text, email text, body text, status text, "isAuthor" boolean, "createdAt" timestamptz)`,
+           name text, email text, body text, status text, "isAuthor" boolean, "createdAt" timestamptz,
+           "decisionSource" text, "decisionReason" text, "aiVerdict" text, "aiConfidence" double precision,
+           "spamAt" timestamptz, "checkQueued" boolean)`,
         [JSON.stringify(rows)],
       );
     }
-    it.each(['pending', 'approved'] as const)('traverses 551 %s rows exactly once in canonical UUID/timestamp order', async (status) => {
+    it.each(['pending', 'approved', 'spam'] as const)('traverses 551 %s rows exactly once in canonical UUID/timestamp order', async (status) => {
       const rows = moderationRows(551, status);
       // Mixed-case UUID spellings must compare as UUIDs, never locale collation.
       await seed([...rows].reverse().map((c, i) => ({ ...c, id: i % 2 ? c.id.toUpperCase() : c.id })));
@@ -348,6 +536,63 @@ for (const kind of ['memory', 'postgres'] as const) {
       expect(await store.list('pending', 100)).toEqual({ comments: [], hasMore: false });
       expect((await store.list('pending', 50)).comments).toHaveLength(49);
     });
+    it('records what decided a row, as stored, and only that the worker has a check waiting', async () => {
+      const at = new Date('2026-12-01T00:00:00Z');
+      await seed([
+        pending({ status: 'spam', decisionSource: 'rule', decisionReason: 'Filled trap field', spamAt: at }),
+        pending({ createdAt: new Date('2026-09-02T00:00:00Z'), decisionSource: 'ai', aiVerdict: 'unsure', aiConfidence: 0.55, decisionReason: 'Too short to tell' }),
+        pending({ createdAt: new Date('2026-09-03T00:00:00Z'), checkQueued: true }),
+      ]);
+      expect((await store.list('spam')).comments[0]).toMatchObject({
+        decisionSource: 'rule', decisionReason: 'Filled trap field', aiVerdict: null, aiConfidence: null, spamAt: at, checkQueued: false,
+      });
+      const queue = (await store.list('pending')).comments;
+      expect(queue[0]).toMatchObject({ decisionSource: 'ai', aiVerdict: 'unsure', aiConfidence: 0.55, decisionReason: 'Too short to tell', spamAt: null, checkQueued: false });
+      expect(queue[1]).toMatchObject({ decisionSource: null, checkQueued: true });
+    });
+    it('a manual status write is final: it clears every automatic fact and any queued check, and times spam entry', async () => {
+      const row = pending({ decisionSource: 'ai', decisionReason: 'Looks bulk', aiVerdict: 'spam', aiConfidence: 0.7, checkQueued: true });
+      await seed([row]);
+      expect(await store.setStatus(row.id, 'spam')).toBe(true);
+      const spam = (await store.list('spam')).comments[0]!;
+      expect(spam).toMatchObject({ decisionSource: 'manual', decisionReason: null, aiVerdict: null, aiConfidence: null, checkQueued: false });
+      expect(spam.spamAt).toBeInstanceOf(Date);
+      expect(await store.setStatus(row.id, 'spam')).toBe(true);
+      expect((await store.list('spam')).comments[0]!.spamAt).toEqual(spam.spamAt);
+      expect(await store.setStatus(row.id, 'pending')).toBe(true);
+      expect((await store.list('pending')).comments[0]).toMatchObject({ decisionSource: 'manual', spamAt: null, checkQueued: false });
+      expect(await store.setStatus(randomUUID(), 'spam')).toBe(false);
+      expect(await store.setStatus('not-a-uuid', 'spam')).toBe(false);
+      expect(await store.setStatus(row.id, 'rejected')).toBe(false);
+    });
+    it('an author reply cannot enter Spam, and a spam comment cannot be answered', async () => {
+      const reply = pending({ status: 'approved', isAuthor: true, name: 'Simon' });
+      const spam = pending({ status: 'spam', createdAt: new Date('2026-09-02T00:00:00Z') });
+      const live = pending({ createdAt: new Date('2026-09-03T00:00:00Z') });
+      await seed([reply, spam, live]);
+      await expect(store.setStatus(reply.id, 'spam')).rejects.toThrow(AUTHOR_SPAM_MESSAGE);
+      expect((await store.list('approved')).comments[0]).toMatchObject({ id: reply.id, status: 'approved', decisionSource: null });
+      await expect(store.replyAsAuthor(spam.id, 'Simon', 'Thanks')).rejects.toThrow(SPAM_REPLY_MESSAGE);
+      expect(await store.replyAsAuthor(randomUUID(), 'Simon', 'Thanks')).toBeNull();
+      expect(await store.replyAsAuthor(live.id, 'Simon', 'Thanks')).toMatchObject({ status: 'approved', isAuthor: true });
+      expect((await store.list('approved')).comments).toHaveLength(2);
+    });
+    it('removeMany deletes only selected rows still in the expected status, never author replies, and is bounded', async () => {
+      const spam = [1, 2, 3].map((i) => pending({ status: 'spam', createdAt: new Date(Date.UTC(2026, 0, i)) }));
+      const restored = pending({ createdAt: new Date('2026-02-01T00:00:00Z') });
+      const author = pending({ status: 'approved', isAuthor: true, createdAt: new Date('2026-02-02T00:00:00Z') });
+      await seed([...spam, restored, author]);
+      const selection = [spam[0]!.id.toUpperCase(), spam[1]!.id, restored.id, author.id, randomUUID()];
+      expect(await store.removeMany(selection, 'spam')).toBe(2);
+      expect(await store.removeMany([author.id], 'approved')).toBe(0);
+      expect((await store.list('spam')).comments.map((c) => c.id)).toEqual([spam[2]!.id]);
+      expect((await store.list('pending')).comments.map((c) => c.id)).toEqual([restored.id]);
+      expect((await store.list('approved')).comments.map((c) => c.id)).toEqual([author.id]);
+      for (const bad of [[], ['not-a-uuid'], Array.from({ length: 51 }, () => randomUUID())]) {
+        await expect(store.removeMany(bad, 'spam')).rejects.toThrow(/invalid (selection|comment id)/);
+      }
+      expect((await store.list('spam')).comments).toHaveLength(1);
+    });
 
     if (kind === 'postgres') {
       it.each(['delete', 'unapprove'] as const)('reaches oldest/newest through admin GET and %s takes effect on the next public GET without a build', async (action) => {
@@ -383,7 +628,7 @@ for (const kind of ['memory', 'postgres'] as const) {
           for (const target of [rows[0]!, rows[550]!]) {
             const url = '/comments?tk=' + target.translationKey;
             const before = (await b.app.inject({ method: 'GET', url })).json();
-            expect(Object.keys(before).sort()).toEqual(['comments', 'enabled']);
+            expect(before).toMatchObject({ enabled: true });
             expect(before.comments.length).toBeLessThanOrEqual(500);
             expect(before.comments.some((c: { id: string }) => c.id === target.id)).toBe(true);
             expect(Object.keys(before.comments[0]).sort()).toEqual(['authorName', 'body', 'createdAt', 'id', 'isAuthor', 'postedLocale']);

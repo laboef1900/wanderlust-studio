@@ -83,15 +83,63 @@ export function fixedWindowLimiter({ max, windowMs, maxKeys = DEFAULT_MAX_KEYS, 
   };
 }
 
+export interface RollingWindow { max: number; windowMs: number }
+
+export interface RollingLimitOptions {
+  /** Every window must have room: a request is allowed only if all of them do. */
+  windows: readonly RollingWindow[];
+  /** Hard cap on tracked keys, as for `fixedWindowLimiter` (#109). */
+  maxKeys?: number;
+  now?: () => number;
+}
+
 /**
- * Limiters for the public POST /comments route (comments spec decision 6):
- * 5 per IP per 15 min and 200 per hour process-wide. Each call builds FRESH
- * maps — never share them with the login limiter, or a comment flood would
- * lock the admin out of /login (and vice versa).
+ * Rolling (sliding) windows per key, no fixed boundary to straddle: each
+ * ALLOWED request is remembered by its time and counted for as long as the
+ * window is long. A refused request is not remembered, so hammering a locked
+ * key never extends its own lockout. A key keeps at most the longest window's
+ * `max` timestamps; the map is capped at `maxKeys`, ordered by each key's last
+ * allowed request, so expired keys are swept from the front and at the cap the
+ * longest-idle key is forgotten — a counter can be lost, nobody locked out.
+ */
+export function rollingWindowLimiter({ windows, maxKeys = DEFAULT_MAX_KEYS, now = () => Date.now() }: RollingLimitOptions): RateLimiter {
+  const longest = Math.max(...windows.map((w) => w.windowMs));
+  const entries = new Map<string, number[]>();
+  return {
+    check(key) {
+      const t = now();
+      const recent = (entries.get(key) ?? []).filter((hit) => t - hit < longest);
+      if (windows.some((w) => recent.filter((hit) => t - hit < w.windowMs).length >= w.max)) {
+        entries.set(key, recent);
+        return false;
+      }
+      entries.delete(key);
+      for (const [k, list] of entries) {
+        if (t - list[list.length - 1]! < longest && entries.size < maxKeys) break;
+        entries.delete(k);
+      }
+      recent.push(t);
+      entries.set(key, recent);
+      return true;
+    },
+  };
+}
+
+/** Per trusted request address for `POST /comments`: 3 per 10 minutes and 10 per 24 hours. */
+export const COMMENT_IP_WINDOWS: readonly RollingWindow[] = [
+  { max: 3, windowMs: 600_000 },
+  { max: 10, windowMs: 86_400_000 },
+];
+
+/**
+ * Limiters for the public POST /comments route: rolling `COMMENT_IP_WINDOWS`
+ * per trusted request address and a fixed 200 per hour process-wide ceiling.
+ * Each call builds FRESH maps — never share them with the login limiter, or a
+ * comment flood would lock the admin out of /login (and vice versa).
  */
 export function commentLimiters(now?: () => number): { ip: RateLimiter; global: RateLimiter } {
   return {
-    ip: fixedWindowLimiter({ max: 5, windowMs: 900_000, ...(now ? { now } : {}) }),
+    ip: rollingWindowLimiter({ windows: COMMENT_IP_WINDOWS, ...(now ? { now } : {}) }),
     global: fixedWindowLimiter({ max: 200, windowMs: 3_600_000, maxKeys: 1, ...(now ? { now } : {}) }),
   };
 }

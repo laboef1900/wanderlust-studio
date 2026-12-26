@@ -1,5 +1,6 @@
 /**
- * Reader-comments island (SPEC-UI-001; docs/superpowers/specs/2026-09-14-comments-design.md).
+ * Reader-comments island (SPEC-UI-001; docs/superpowers/specs/2026-09-14-comments-design.md,
+ * docs/superpowers/specs/2026-12-26-comment-spam.md).
  *
  * @ai-warning Comment fields are reader-authored. They reach the DOM ONLY via
  * `textContent` / text nodes — never any HTML-parsing sink (the invariant test
@@ -7,12 +8,26 @@
  * by splitting text (decision 4). The endpoint is the relative `/comments`
  * path (same origin, no third party, no absolute host baked into static HTML).
  *
- * Wire contract (issue #206 / #208): `GET /comments?tk=` → `{ enabled, comments }`;
- * `POST /comments` JSON `{ translationKey, postedLocale, authorName, body, website }`
- * → 201 pending (never optimistic-appended), 409 closed, 429 rate limited,
- * 403 unavailable (Origin check), 400 invalid.
+ * Wire contract (issue #206 / #208 / comment-spam spec):
+ * `GET /comments?tk=` → `{ enabled, token, checks, comments }` — `token` is the
+ * signed one-use form token (null for a closed thread), `checks` whether the
+ * automatic Comment check is on right now.
+ * `POST /comments` JSON `{ translationKey, postedLocale, authorName, body, website, token }`
+ * → 201 accepted (never optimistic-appended; the same answer for every accepted
+ * comment), 409 closed, 429 rate limited, 403 unavailable (Origin check),
+ * 400 invalid, 428 `{ token }` token missing/expired/used — never resent
+ * automatically: the typed text stays, the fresh token is kept and the reader
+ * is asked to send again; that explicit second send waits until the token is
+ * four seconds old, because the server treats a younger form as automated.
  */
 import { countLabel } from '../i18n/count';
+
+/**
+ * The server refuses (as Spam) a form token younger than four seconds. The
+ * island waits until 4.5 s after it RECEIVED a token — the margin covers
+ * latency, since the server stamped it earlier.
+ */
+export const FORM_SETTLE_MS = 4500;
 
 export interface CommentLabels {
   heading: string;
@@ -26,6 +41,8 @@ export interface CommentLabels {
   submitted: string;
   invalid: string;
   rateLimited: string;
+  /** A 428: the form token lapsed. The text is kept and the reader is asked to send again. */
+  retry: string;
   authorBadge: string;
   privacy: string;
   /** Contains `{n}`. */
@@ -43,6 +60,10 @@ export interface PublicComment {
 
 export interface CommentsPayload {
   enabled: boolean;
+  /** Signed one-use form token; null when the thread is closed. */
+  token: string | null;
+  /** The automatic Comment check is on right now. */
+  checks: boolean;
   comments: PublicComment[];
 }
 
@@ -65,7 +86,12 @@ export function parsePayload(raw: unknown): CommentsPayload | null {
       postedLocale: typeof r.postedLocale === 'string' ? r.postedLocale : '',
     });
   }
-  return { enabled: obj.enabled === true, comments };
+  return {
+    enabled: obj.enabled === true,
+    token: typeof obj.token === 'string' && obj.token !== '' ? obj.token : null,
+    checks: obj.checks === true,
+    comments,
+  };
 }
 
 function formatDate(iso: string, locale: string): string {
@@ -149,6 +175,15 @@ export interface CommentsOptions {
   locale: string;
   labels: CommentLabels;
   fetchImpl?: typeof fetch;
+  /** Clock and delay seams: the four-second rule is tested without waiting. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** A form token and the moment this page received it. */
+interface FormToken {
+  value: string;
+  at: number;
 }
 
 function setStatus(status: HTMLElement | null, text: string): void {
@@ -172,6 +207,8 @@ export function submitOutcome(status: number, labels: CommentLabels): string {
       return labels.closed;
     case 429:
       return labels.rateLimited;
+    case 428:
+      return labels.retry;
     case 400:
       return labels.invalid;
     case 403:
@@ -186,24 +223,35 @@ export async function initComments(root: HTMLElement, opts: CommentsOptions): Pr
   const form = root.querySelector<HTMLFormElement>('[data-comments-form]');
   const status = root.querySelector<HTMLElement>('[data-comments-status]');
   const closed = root.querySelector<HTMLElement>('[data-comments-closed]');
+  const checkActive = root.querySelector<HTMLElement>('[data-comments-check-active]');
   if (!list) return;
   const doFetch = opts.fetchImpl ?? fetch;
+  const now = opts.now ?? Date.now;
+  // Promise.withResolvers is too new for every reader's browser; the plain constructor is not.
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
   const qs = new URLSearchParams({ tk: opts.translationKey });
 
-  let payload: CommentsPayload | null = null;
-  try {
-    const res = await doFetch(`/comments?${qs.toString()}`, { headers: { accept: 'application/json' } });
-    if (res.ok) payload = parsePayload(await res.json());
-  } catch {
-    payload = null;
+  async function load(): Promise<CommentsPayload | null> {
+    try {
+      const res = await doFetch(`/comments?${qs.toString()}`, { headers: { accept: 'application/json' } });
+      return res.ok ? parsePayload(await res.json()) : null;
+    } catch {
+      return null;
+    }
   }
 
+  const payload = await load();
   if (!payload) {
     // The article above is static and unaffected; only the island degrades.
     paintNotice(list, 'comments__unavailable', opts.labels.unavailable);
     if (form) form.hidden = true;
     return;
   }
+
+  // The always-visible notice already says what a check means; this line adds
+  // that it is on right now, and follows every later answer from the server.
+  const showChecks = (on: boolean) => { if (checkActive) checkActive.hidden = !on; };
+  showChecks(payload.checks);
 
   paintComments(list, payload.comments, opts.labels, opts.locale);
   if (!form) return;
@@ -216,11 +264,65 @@ export async function initComments(root: HTMLElement, opts: CommentsOptions): Pr
     return;
   }
 
+  let token: FormToken | null = payload.token ? { value: payload.token, at: now() } : null;
+  let loading: Promise<FormToken | null> | null = null;
+
+  /** A new token from the server; one request at a time, however many callers wait. */
+  function reload(): Promise<FormToken | null> {
+    loading ??= load()
+      .then((fresh) => {
+        if (fresh) showChecks(fresh.checks);
+        token = fresh?.token ? { value: fresh.token, at: now() } : null;
+        return token;
+      })
+      .finally(() => { loading = null; });
+    return loading;
+  }
+
+  async function freshTokenOf(res: Response): Promise<FormToken | null> {
+    try {
+      const body: unknown = await res.json();
+      const value = typeof body === 'object' && body !== null && 'token' in body ? body.token : undefined;
+      return typeof value === 'string' && value !== '' ? { value, at: now() } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * One send per explicit submit. A token that is missing or that the server
+   * refused (expired, used) is never retried automatically: the text stays in
+   * the form, a fresh token is kept and the answer is 428 — "send again". That
+   * second, explicit send waits until its token is old enough. A token is never
+   * replaced just for its age: the server alone decides when one has expired.
+   * Resolves with the status to report, or null when no token can be had.
+   */
+  async function send(fields: Record<string, string>): Promise<number | null> {
+    if (loading) await loading;
+    if (!token) return (await reload()) ? 428 : null;
+    const current = token;
+    const wait = current.at + FORM_SETTLE_MS - now();
+    if (wait > 0) await sleep(wait);
+    const res = await doFetch('/comments', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ ...fields, token: current.value }),
+    });
+    if (res.status === 201) {
+      token = null;
+    } else if (res.status === 428) {
+      token = await freshTokenOf(res);
+      if (!token && !(await reload())) return null;
+    }
+    // Any other answer came ahead of the token check, so the token stays good.
+    return res.status;
+  }
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
     const data = new FormData(form);
-    const body = {
+    const fields = {
       translationKey: opts.translationKey,
       postedLocale: opts.locale,
       authorName: String(data.get('authorName') ?? ''),
@@ -229,15 +331,14 @@ export async function initComments(root: HTMLElement, opts: CommentsOptions): Pr
     };
     if (button) button.disabled = true;
     setStatus(status, opts.labels.submitting);
-    doFetch('/comments', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify(body),
-    })
-      .then((res) => {
-        setStatus(status, submitOutcome(res.status, opts.labels));
-        if (res.status === 201) form.reset();
-        if (res.status === 409) {
+    send(fields)
+      .then((code) => {
+        setStatus(status, code === null ? opts.labels.unavailable : submitOutcome(code, opts.labels));
+        if (code === 201) {
+          form.reset();
+          void reload();
+        }
+        if (code === 409) {
           form.hidden = true;
           if (closed) {
             closed.textContent = opts.labels.closed;

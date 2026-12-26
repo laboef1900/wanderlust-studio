@@ -10,7 +10,7 @@
   <body>
     <header class="cms-page-meta">
       <h1>Comments</h1>
-      <p class="lede">Reader comments wait here until you approve them. Replies you write are published as the author immediately.</p>
+      <p class="lede">Reader comments wait here until you approve them. Obvious spam is held back in Spam, where you can restore it. Replies you write are published as the author immediately.</p>
     </header>
 
     <main>
@@ -19,10 +19,17 @@
         <select id="statusFilter">
           <option value="pending">Pending</option>
           <option value="approved">Approved</option>
+          <option value="spam">Spam</option>
         </select>
       </div>
+      <p id="spamNote" class="muted" hidden></p>
       <p id="out" class="page-status" role="status"></p>
-      <ul id="list" class="comment-list"></ul>
+      <div id="bulkBar" class="bulk-bar comment-bulk" role="region" hidden>
+        <label class="comment-bulk__all"><input id="selectAll" type="checkbox" /><span id="selectAllText"></span></label>
+        <span id="selectionCount" aria-live="polite" aria-atomic="true"></span>
+        <button id="bulkDelete" type="button" class="btn-remove" disabled></button>
+      </div>
+      <ul id="list" class="comment-list" aria-busy="false"></ul>
       <nav id="pagination" class="comment-actions" hidden>
         <button id="previousPage" type="button" class="btn-secondary" disabled></button>
         <span id="pageIndicator" tabindex="-1" role="status"></span>
@@ -51,6 +58,10 @@
       $('previousPage').textContent = copy.commentsPrevious;
       $('nextPage').textContent = copy.commentsNext;
       $('pagination').setAttribute('aria-label', copy.commentsPagination);
+      $('spamNote').textContent = copy.commentsSpamNote;
+      $('bulkBar').setAttribute('aria-label', copy.commentsBulkRegion);
+      $('selectAllText').textContent = copy.commentsSelectAll;
+      $('bulkDelete').textContent = copy.commentsBulkDelete;
       const PAGE_SIZE = 50;
 
       // Page-lifetime only: changing views must not discard another reply.
@@ -66,6 +77,12 @@
       let offset = 0;
       let hasMore = false;
       let refreshFocus = null;
+      // Ticked rows of the loaded page only. A new view, page or load retires the
+      // selection's meaning; `selectionRevision` lets an open confirmation notice that.
+      const selected = new Set();
+      const boxes = new Map();
+      let selectionRevision = 0;
+      let bulkBusy = false;
 
       function focusedReplyControl() {
         const ids = [...renderedRows.keys()];
@@ -77,7 +94,7 @@
               id, index,
               // Neighbours at capture time: a row that leaves the list hands focus on.
               next: ids[position + 1] ?? null, previous: ids[position - 1] ?? null,
-              selection: document.activeElement === ta
+              selection: ta && document.activeElement === ta
                 ? [ta.selectionStart, ta.selectionEnd, ta.selectionDirection] : null,
             };
           }
@@ -126,6 +143,10 @@
         return await api('POST', '/moderation/comments/' + encodeURIComponent(c.id) + '/status', { status }) !== null;
       }
 
+      async function recheck(c) {
+        return await api('POST', '/moderation/comments/' + encodeURIComponent(c.id) + '/recheck') !== null;
+      }
+
       async function deleteComment(c) {
         const result = await api('DELETE', '/moderation/comments/' + encodeURIComponent(c.id));
         if (result !== null) replyDrafts.delete(c.id);
@@ -135,6 +156,135 @@
       async function confirmThen(opts, fn) {
         const ok = await AdminConfirm.ask(opts);
         return ok ? await fn() : false;
+      }
+
+      // Everything below paints server text (a reader's words, a provider's reason)
+      // with textContent only: plain text, never HTML, never a link.
+      const AI_VERDICT_KEYS = new Map([['ok', 'commentsVerdictOk'], ['spam', 'commentsVerdictSpam'], ['unsure', 'commentsVerdictUnsure']]);
+      /** One count in the right grammatical number: `one` is complete, `other` takes {n}. */
+      const many = (n, one, other) => (n === 1 ? text(one) : text(other, { n }));
+
+      /** "AI check: unsure · 62% confident": the verdict the server stored, nothing inferred. `spam` is the Spam view's wording. */
+      function aiLabel(c, spam) {
+        const verdictKey = AI_VERDICT_KEYS.get(c.aiVerdict);
+        if (!verdictKey || !Number.isFinite(c.aiConfidence)) return text(spam ? 'commentsSpamAiBare' : 'commentsStateAi');
+        return text(spam ? 'commentsSpamAi' : 'commentsAiVerdict', {
+          verdict: text(verdictKey), confidence: Math.round(Math.min(1, Math.max(0, c.aiConfidence)) * 100),
+        });
+      }
+
+      /** How this comment came to be where it is: { tone, label, note? }, or null when there is nothing to say. */
+      function reviewOf(c) {
+        if (c.status === 'approved') return null;
+        const source = c.decisionSource;
+        if (c.status === 'spam') {
+          const label = source === 'rule' ? text('commentsSpamRule') : source === 'ai' ? aiLabel(c, true)
+            : source === 'manual' ? text('commentsSpamManual') : text('commentsSpamUnknown');
+          return { tone: 'spam', label };
+        }
+        if (source === 'manual') return { tone: 'manual', label: text('commentsStateManual'), note: text('commentsStateManualNote') };
+        if (source === 'ai') {
+          const spam = c.aiVerdict === 'spam';
+          return { tone: spam ? 'warn' : 'idle', label: aiLabel(c, false), note: spam ? text('commentsAiSpamNote') : '' };
+        }
+        if (source === 'rule') return { tone: 'warn', label: text('commentsStateRule') };
+        return { tone: 'idle', label: text(c.checkQueued ? 'commentsStateQueued' : 'commentsStateNotChecked') };
+      }
+
+      /** Spam is deleted automatically; say when, from the server's own date when it has one. */
+      function retentionText(c) {
+        const since = c.spamAt ? text('commentsSpamSince', { since: AdminFormat.dateTime(c.spamAt) }) + ' ' : '';
+        return since + (c.spamExpiresAt
+          ? text('commentsSpamUntil', { until: AdminFormat.dateTime(c.spamExpiresAt) })
+          : text('commentsSpamRetention'));
+      }
+
+      function reviewBlock(c) {
+        const state = reviewOf(c);
+        if (!state) return null;
+        const block = el('div', undefined, 'comment__review');
+        const line = el('p', undefined, 'comment__state');
+        line.appendChild(el('span', state.label, 'status-badge comment-state comment-state--' + state.tone));
+        if (c.status === 'spam') line.appendChild(el('span', retentionText(c), 'muted'));
+        block.appendChild(line);
+        if (c.decisionReason) block.appendChild(el('p', text('commentsReason', { reason: c.decisionReason }), 'comment__reason'));
+        if (state.note) block.appendChild(el('p', state.note, 'muted'));
+        return block;
+      }
+
+      function selectBox(c) {
+        const label = el('label', undefined, 'comment__select');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = selected.has(c.id);
+        box.setAttribute('aria-label', text('commentsSelectLabel', { name: c.name }));
+        box.addEventListener('change', () => {
+          if (box.checked) selected.add(c.id); else selected.delete(c.id);
+          selectionRevision++;
+          syncBulk();
+        });
+        label.appendChild(box);
+        boxes.set(c.id, box);
+        return label;
+      }
+
+      function syncBulk() {
+        const total = boxes.size;
+        const chosen = [...boxes.keys()].filter((id) => selected.has(id)).length;
+        $('bulkBar').hidden = total === 0;
+        $('selectAll').checked = total > 0 && chosen === total;
+        $('selectAll').indeterminate = chosen > 0 && chosen < total;
+        $('selectionCount').textContent = chosen ? many(chosen, 'commentsSelectedOne', 'commentsSelectedMany') : '';
+        $('bulkDelete').disabled = chosen === 0 || bulkBusy;
+      }
+
+      // Only rows still on screen and ticked go, tagged with the status the moderator
+      // was looking at: the server skips any that someone else moved or decided since.
+      async function bulkDelete() {
+        if (bulkBusy || !loadedView || $('list').getAttribute('aria-busy') === 'true') return;
+        const status = loadedView.status;
+        const ids = [...boxes.keys()].filter((id) => selected.has(id));
+        if (ids.length === 0) return;
+        const revision = selectionRevision;
+        const view = filterRevision;
+        const request = viewRequest;
+        const ok = await AdminConfirm.ask({
+          title: many(ids.length, 'commentsBulkTitleOne', 'commentsBulkTitleMany'),
+          body: text(status === 'approved' ? 'commentsBulkBodyApproved' : 'commentsBulkBody'),
+          confirmLabel: many(ids.length, 'commentsBulkConfirmOne', 'commentsBulkConfirmMany'),
+          danger: true,
+        });
+        if (!ok) return;
+        if (revision !== selectionRevision) {
+          $('out').textContent = text('commentsBulkChanged');
+          return;
+        }
+        bulkBusy = true;
+        syncBulk();
+        $('out').textContent = text('commentsBulkDeleting');
+        try {
+          const result = await api('POST', '/moderation/comments/bulk-delete', { ids, status });
+          if (result === null) return;
+          const deleted = Number(result.deleted) || 0;
+          const skipped = Number(result.skipped) || 0;
+          if (skipped === 0) for (const id of ids) replyDrafts.delete(id);
+          const message = deleted === 0
+            ? text('commentsBulkNone')
+            : [many(deleted, 'commentsBulkDoneOne', 'commentsBulkDoneMany'),
+              skipped ? many(skipped, 'commentsBulkSkippedOne', 'commentsBulkSkippedMany') : ''].filter(Boolean).join(' ');
+          if (view === filterRevision) {
+            await load(null, message, true);
+            const active = document.activeElement;
+            if (active === document.body || active === $('bulkDelete')) {
+              ($('bulkBar').hidden ? $('statusFilter') : $('selectAll')).focus({ preventScroll: true });
+            }
+          } else if (request === viewRequest) $('out').textContent = message;
+        } catch (e) {
+          if (request === viewRequest) $('out').textContent = failure('delete the selected comments', e);
+        } finally {
+          bulkBusy = false;
+          syncBulk();
+        }
       }
 
       // Titles come from the posts list the admin can already read. A failed
@@ -159,6 +309,10 @@
         if (c.isAuthor) head.appendChild(el('span', ' (author)'));
         head.appendChild(el('span', ' · ' + storyLine(c), 'muted'));
         li.appendChild(head);
+        // Author replies are never spam and never part of a bulk delete.
+        if (!c.isAuthor) li.appendChild(selectBox(c));
+        const review = reviewBlock(c);
+        if (review) li.appendChild(review);
         if (c.publicLocale === false) {
           li.appendChild(el('p', SiteLanguage.text('CommentHidden', { language: SiteLanguage.names[c.locale] }), 'muted'));
         }
@@ -167,7 +321,8 @@
 
         const actions = el('div', undefined, 'comment-actions');
         const controls = [];
-        const act = (label, fn, variant, done, verb) => {
+        // `stay`: the control used may leave the row, so focus goes to the row's first action first.
+        const act = (label, fn, variant, done, verb, stay) => {
           const b = el('button', label);
           b.type = 'button';
           if (variant) b.className = variant;
@@ -178,7 +333,11 @@
             b.disabled = true;
             try {
               const changed = await fn();
-              if (changed && view === filterRevision) await load(focus, done, true);
+              if (changed && view === filterRevision) {
+                const active = document.activeElement;
+                if (stay && (active === b || active === document.body)) controls[0].focus({ preventScroll: true });
+                await load(focus, done, true);
+              }
             } catch (e) {
               if (request === viewRequest) $('out').textContent = failure(verb, e);
             }
@@ -188,18 +347,22 @@
           controls.push(b);
         };
         if (c.status === 'pending') act('Approve', () => setStatus(c, 'approved'), undefined, 'Comment approved.', 'approve the comment');
-        else act('Unapprove', () => setStatus(c, 'pending'), 'btn-secondary', 'Comment moved back to pending.', 'move the comment back to pending');
-        act('Spam', () => confirmThen({
-          title: 'Mark as spam?',
-          body: text(c.status === 'approved' ? 'commentsDeleteApprovedBody' : 'commentsDeleteBody', { name: c.name }),
-          confirmLabel: 'Delete as spam', danger: true,
-        }, () => deleteComment(c)), 'btn-remove', 'Comment deleted as spam.', 'delete the comment');
+        else if (c.status === 'approved') act('Unapprove', () => setStatus(c, 'pending'), 'btn-secondary', 'Comment moved back to pending.', 'move the comment back to pending');
+        else act(text('commentsNotSpam'), () => setStatus(c, 'pending'), 'btn-secondary', text('commentsRestored'), 'move the comment back to pending');
+        if (c.status !== 'spam' && !c.isAuthor) act(text('commentsMarkSpam'), () => setStatus(c, 'spam'), 'btn-secondary', text('commentsMarkedSpam'), 'mark the comment as spam');
+        if (c.canRecheck) act(text('commentsCheckAgain'), () => recheck(c), 'btn-secondary', text('commentsCheckQueued'), 'queue the check', true);
         act('Delete', () => confirmThen({
           title: 'Delete this comment?',
           body: text(c.status === 'approved' ? 'commentsDeleteApprovedBody' : 'commentsDeleteBody', { name: c.name }),
           confirmLabel: 'Delete', danger: true,
         }, () => deleteComment(c)), 'btn-remove', 'Comment deleted.', 'delete the comment');
         li.appendChild(actions);
+
+        // Nothing is answered in Spam: restore the comment first.
+        if (c.status === 'spam') {
+          renderedRows.set(c.id, { controls, ta: null, send: null });
+          return li;
+        }
 
         const form = el('form', undefined, 'comment-reply');
         const ta = el('textarea');
@@ -240,7 +403,7 @@
             pendingReplies.delete(c.id);
             send.disabled = false;
             const current = renderedRows.get(c.id);
-            if (current) current.send.disabled = false;
+            if (current?.send) current.send.disabled = false;
           }
           try {
             const result = await api('POST', '/moderation/comments/' + encodeURIComponent(c.id) + '/reply', { body });
@@ -251,7 +414,7 @@
             if (replyDrafts.get(c.id) === body) {
               replyDrafts.delete(c.id);
               const current = renderedRows.get(c.id);
-              if (current) current.ta.value = '';
+              if (current?.ta) current.ta.value = '';
             }
             if (view === filterRevision) {
               focusRequest = viewRequest + 1;
@@ -282,6 +445,7 @@
           filterRevision++;
           refreshFocus = null;
         }
+        if (!loadedView || status !== loadedView.status || offset !== loadedView.offset) selected.clear();
         loadedView = view;
         const isCurrent = () => request === viewRequest
           && view.status === $('statusFilter').value && view.offset === offset;
@@ -297,6 +461,10 @@
             ? ul.getAttribute('aria-busy') === 'true' ? refreshFocus : fallbackFocus
             : null);
         renderedRows.clear();
+        boxes.clear();
+        selectionRevision++;
+        syncBulk();
+        $('spamNote').hidden = status !== 'spam';
         ul.replaceChildren();
         ul.setAttribute('aria-busy', 'true');
         $('out').textContent = 'Loading ' + status + ' comments…';
@@ -307,6 +475,8 @@
           ]);
           if (!isCurrent() || !data) return;
           for (const c of data.comments) ul.appendChild(row(c));
+          for (const id of [...selected]) if (!boxes.has(id)) selected.delete(id);
+          syncBulk();
           hasMore = data.hasMore === true;
           $('previousPage').disabled = view.offset === 0;
           $('nextPage').disabled = !hasMore;
@@ -317,6 +487,8 @@
           if (document.activeElement === document.body) restoreReplyFocus(refreshFocus);
         } catch (e) {
           if (!isCurrent()) return;
+          selected.clear();
+          syncBulk();
           $('out').textContent = e.message === 'invalid pagination'
             ? copy.commentsPaginationError : failure('load comments', e);
           if (refreshFocus && document.activeElement === document.body) $('statusFilter').focus({ preventScroll: true });
@@ -341,6 +513,16 @@
       }
       $('previousPage').addEventListener('click', () => navigatePage(-PAGE_SIZE));
       $('nextPage').addEventListener('click', () => navigatePage(PAGE_SIZE));
+      $('selectAll').addEventListener('change', () => {
+        const on = $('selectAll').checked;
+        for (const [id, box] of boxes) {
+          box.checked = on;
+          if (on) selected.add(id); else selected.delete(id);
+        }
+        selectionRevision++;
+        syncBulk();
+      });
+      $('bulkDelete').addEventListener('click', bulkDelete);
 
       (async () => {
         const s = await Auth.ensureAuthed({ admin: true });

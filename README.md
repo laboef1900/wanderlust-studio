@@ -104,7 +104,7 @@ IMAGE_TAG=local docker compose up -d
 
 ### Connect an optional AI provider
 
-Configure providers and per-use-case models under **Settings → AI models**. Local-only setups need no encryption master key. Remote API keys require a private `ENCRYPTION_KEY` (with separate key escrow for recovery); keys are encrypted at rest and decrypted only for signed-in authors making browser-direct requests. See [provider setup and credential recovery](uploader/README.md#ai-providers-and-encrypted-credentials-214-registry-2026-10-19).
+Configure providers and per-use-case models under **Settings → AI models**. Local-only setups need no encryption master key. Remote API keys require a private `ENCRYPTION_KEY` (with separate key escrow for recovery). Authoring calls run in the browser. Optional **Comment check** runs on the server with the selected provider's encrypted key; it sends unpublished comment text, story title and language. See [comment moderation](uploader/README.md#comment-moderation) and [credential recovery](uploader/README.md#ai-providers-and-encrypted-credentials-214-registry-2026-10-19).
 
 ### Under the hood & backups
 

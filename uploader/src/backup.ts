@@ -37,8 +37,8 @@ import { isCanonicalJourneyHero, parseJourneySnapshot, type JourneySnapshot } fr
 import { configuredOriginRoles, validateCanonicalRoles, type OriginRoles } from './canonical-origin.js';
 
 /**
- * v8 (issue #204) added reader `comments` (no email — the spec stores none;
- * `sender_hash` is a keyed IP HMAC) and `posts.comments_enabled`. A v<=7 dump
+ * v8 (issue #204) added reader `comments` (no email or network identifiers
+ * are exported now) and `posts.comments_enabled`. A v<=7 dump
  * has neither key: restoring it leaves an EMPTY comments table (comments
  * cannot outlive posts the dump may not contain) and comments_enabled = true
  * (the column default; the site-wide setting is the real off switch).
@@ -52,6 +52,8 @@ import { configuredOriginRoles, validateCanonicalRoles, type OriginRoles } from 
  * v14 adds journeys, locale publication history and ordered membership.
  * v15 adds the private `posts.stop_route` (#513) and allows `published_snapshot.stop_route`;
  * older dumps restore it as NULL and must not carry either.
+ * v16 preserves manual finality, moderation evidence and the spam retention
+ * clock. In-flight checks, budget counters and form credentials are not content.
  * v7 added media `format` + `encoding`, preserving JPEG-only sets and their
  * snapped retry/recovery profile across restore.
  * v6 added encrypted `app_secrets` (never the encryption master key);
@@ -70,7 +72,8 @@ import { configuredOriginRoles, validateCanonicalRoles, type OriginRoles } from 
  * docs/superpowers/specs/2026-11-11-issue-570-media-details-design.md, *Backup format*.
  * @ai-warning Bumping this ALSO requires widening the allow-list guard below.
  */
-export const DUMP_VERSION = 15;
+export const DUMP_VERSION = 16;
+const MODERATION_DUMP_VERSION = 16;
 /** First version carrying `posts.stop_route` and `published_snapshot.stop_route`. */
 export const STOP_ROUTE_DUMP_VERSION = 15;
 export const JOURNEYS_DUMP_VERSION = 14;
@@ -81,7 +84,7 @@ export const IDENTITY_DUMP_VERSION = 11;
 /** First version carrying the private `post_routes` table. */
 export const ROUTES_DUMP_VERSION = 10;
 /** Every version `readDump` accepts — an allow-list, not a minimum. */
-export const SUPPORTED_DUMP_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+export const SUPPORTED_DUMP_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 export const BACKUP_FILE_RE = /^db-\d{8}-\d{6}\.json\.gz$/;
 export const IMAGES_ARCHIVE_RE = /^images-\d{8}-\d{6}\.tar$/;
 /**
@@ -324,8 +327,13 @@ async function captureDatabase(db: Connectable, dir: string, now: Date, options:
     )).rows;
     validatePublishedTracks(posts, dumpLanguage({ version, createdAt: now.toISOString(),
       tables: { users, posts, site_language: siteLanguage } }), version < LANGUAGE_DUMP_VERSION);
+    const hasModeration = !(options.preLanguageMigration || options.prePagesMigration) || (await client.query(
+      "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='comments'::regclass AND attname='spam_at' AND NOT attisdropped) AS present",
+    )).rows[0]?.present === true;
+    if (!hasModeration) version = Math.min(version, MODERATION_DUMP_VERSION - 1);
     comments = (await client.query(
-      `SELECT id, translation_key, locale, name, body, status, is_author, sender_hash, created_at
+      `SELECT id, translation_key, locale, name, body, status, is_author, created_at
+         ${hasModeration ? ', decision_source, decision_reason, ai_verdict, ai_confidence, spam_at' : ''}
          FROM comments ORDER BY created_at, id`,
     )).rows;
     const hasPagesNav = (await client.query("SELECT to_regclass('site_nav') IS NOT NULL AS present")).rows[0]?.present === true;
@@ -1396,6 +1404,18 @@ function validateDump(dump: Dump): Dump {
       || dump.tables.comments.some((r) => !r || typeof r !== 'object' || Array.isArray(r))) {
       throw new BackupError('Invalid comments in backup.');
     }
+    if (dump.version >= MODERATION_DUMP_VERSION) for (const row of dump.tables.comments) {
+      const { decision_source: source, decision_reason: reason, ai_verdict: verdict, ai_confidence: confidence, spam_at: at } = row;
+      if ((source != null && source !== 'manual' && source !== 'rule' && source !== 'ai')
+        || (reason != null && (typeof reason !== 'string' || reason.length > 1000 || reason.includes('\0')))
+        || (verdict != null && verdict !== 'ok' && verdict !== 'spam' && verdict !== 'unsure')
+        || (confidence != null && (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1))
+        || (at != null && (row.status !== 'spam' || typeof at !== 'string' || !Number.isFinite(Date.parse(at))
+          || new Date(at).toISOString() !== at || typeof row.created_at !== 'string'
+          || !Number.isFinite(Date.parse(row.created_at)) || Date.parse(at) < Date.parse(row.created_at)))) {
+        throw new BackupError('Invalid comment moderation data in backup.');
+      }
+    }
   }
   if (dump.tables.app_secrets !== undefined) {
     if (!Array.isArray(dump.tables.app_secrets)) throw new BackupError('Invalid encrypted credentials in backup.');
@@ -1595,15 +1615,19 @@ async function restoreDatabaseContents(pool: DbPool, filePath: string, options: 
     // set: `status` is mapped onto the moderation allow-list (anything else
     // becomes `pending`, never `approved`) and `is_author` must be the literal
     // boolean true — a truthy string can not mint an author-flagged row. The
-    // legacy `email` column of a v8 dump written before the spec alignment is
-    // deliberately dropped (the store never persists one).
+    // legacy email and sender_hash are discarded. Never restore an executable
+    // check or use the original submission time to age out legacy spam.
     for (const c of dump.tables.comments ?? []) {
+      const moderation: Record<string, unknown> = dump.version >= MODERATION_DUMP_VERSION ? c : {};
       await client.query(
-        `INSERT INTO comments (id, translation_key, locale, name, email, body, status, is_author, sender_hash, created_at)
-         VALUES ($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9)`,
+        `INSERT INTO comments (id, translation_key, locale, name, body, status, is_author, created_at,
+           decision_source, decision_reason, ai_verdict, ai_confidence, spam_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+           CASE WHEN $6 = 'spam' THEN coalesce($13::timestamptz, now()) END)`,
         [c.id, c.translation_key, c.locale, c.name, c.body,
          COMMENT_STATUS_ALLOW.includes(c.status as string) ? c.status : 'pending',
-         c.is_author === true, typeof c.sender_hash === 'string' ? c.sender_hash : null, c.created_at ?? new Date()],
+         c.is_author === true, c.created_at ?? new Date(), moderation.decision_source, moderation.decision_reason,
+         moderation.ai_verdict, moderation.ai_confidence, moderation.spam_at],
       );
     }
     // @ai-warning: pre-snapshot dumps (v1, and v2 files written before issue

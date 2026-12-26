@@ -656,34 +656,45 @@ maybe('backup round-trip (Postgres)', () => {
       expect(await comments.removeByTranslationKey(kept.translationKey)).toBe(1);
     });
 
-    it('a v8 dump round-trips comments (status, is_author, comments_enabled) and never carries an email', async () => {
+    it('round-trips moderation and retention without identifiers, credentials or executable checks', async () => {
       const posts = pgPostStore(pool);
       const comments = pgCommentStore(pool);
       await pool.query('DELETE FROM posts');
       await pool.query('DELETE FROM comments');
       const p = await posts.upsertDraft({ ...pair('v8'), shared: { ...pair('v8').shared, commentsEnabled: false } });
       const tk = p.translationKey;
-      const a = await comments.create({ translationKey: tk, locale: 'de', name: 'A', body: 'x', senderHash: 'h1' });
+      const a = await comments.create({ translationKey: tk, locale: 'de', name: 'A', body: 'x' });
       await comments.setStatus(a.id, 'rejected');
       const r = await comments.replyAsAuthor({ translationKey: tk, body: 'reply' }, 'Simon');
+      const spam = await comments.create({ translationKey: tk, locale: 'de', name: 'B', body: 'offer' },
+        { ruleReason: 'Links and repeated text', queueCheck: false });
+      const queued = await comments.create({ translationKey: tk, locale: 'de', name: 'C', body: 'review' },
+        { ruleReason: null, queueCheck: true });
       const file = join(dir, await dumpDatabase(pool, dir));
       const dump = readDump(file);
-      expect(dump.tables.comments).toHaveLength(2);
-      for (const c of dump.tables.comments!) expect(c).not.toHaveProperty('email');
+      expect(dump.tables.comments).toHaveLength(4);
+      const spamDump = dump.tables.comments!.find((row) => row.id === spam.id)!;
+      expect(spamDump).toMatchObject({ decision_source: 'rule', decision_reason: 'Links and repeated text', spam_at: expect.any(String) });
       const schemaCols = (await pool.query(
-        `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'comments' AND column_name <> 'email'`,
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'comments'
+           AND column_name NOT IN ('email', 'sender_hash', 'check_due', 'check_attempts', 'check_id')`,
       )).rows.map((x) => x.column_name as string).sort();
       expect(Object.keys(dump.tables.comments![0]!).sort()).toEqual(schemaCols);
 
       await pool.query('DELETE FROM posts');
       await pool.query('DELETE FROM comments');
       const counts = await restoreDatabase(pool, file);
-      expect(counts.comments).toBe(2);
-      const back = (await pool.query(`SELECT id, status, is_author, sender_hash, email FROM comments ORDER BY created_at`)).rows;
-      expect(back).toEqual([
-        { id: a.id, status: 'rejected', is_author: false, sender_hash: 'h1', email: null },
-        { id: r.id, status: 'approved', is_author: true, sender_hash: null, email: null },
-      ]);
+      expect(counts.comments).toBe(4);
+      const back = (await pool.query(`SELECT id, status, is_author, sender_hash, email, decision_source, decision_reason,
+         spam_at, check_due FROM comments`)).rows;
+      expect(back).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: a.id, status: 'rejected', is_author: false, decision_source: 'manual' }),
+        expect.objectContaining({ id: r.id, status: 'approved', is_author: true }),
+        expect.objectContaining({ id: spam.id, status: 'spam', decision_source: 'rule', decision_reason: 'Links and repeated text',
+          spam_at: new Date(String(spamDump.spam_at)) }),
+        expect.objectContaining({ id: queued.id, status: 'pending' }),
+      ]));
+      for (const row of back) expect(row).toMatchObject({ email: null, sender_hash: null, check_due: null });
       expect((await posts.get(tk))?.shared.commentsEnabled).toBe(false);
     });
 
@@ -701,7 +712,7 @@ maybe('backup round-trip (Postgres)', () => {
         version: 8, createdAt: now,
         tables: {
           users: [], posts: [post],
-          comments: [{ id: cid, translation_key: 'untrusted', locale: 'de', name: 'n', body: 'b', status: 'published', is_author: 'true', email: 'x@example.com', sender_hash: 42, created_at: now }],
+          comments: [{ id: cid, translation_key: 'untrusted', locale: 'de', name: 'n', body: 'b', status: 'published', is_author: 'true', email: 'x@example.com', sender_hash: 'legacy', created_at: now }],
         },
       })));
       await restoreDatabase(pool, f);

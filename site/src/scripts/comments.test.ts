@@ -17,6 +17,7 @@ const labels: CommentLabels = {
   submitted: 'Thanks, pending review',
   invalid: 'Invalid',
   rateLimited: 'Slow down',
+  retry: 'Please send again',
   authorBadge: 'Author',
   privacy: 'Privacy',
   count: '{n} comments',
@@ -41,6 +42,10 @@ function mount(): HTMLElement {
         <input name="authorName" value="Ann" />
         <textarea name="body"></textarea>
         <input name="website" value="" />
+        <div id="comments-notes">
+          <p data-comments-check>Notice</p>
+          <p data-comments-check-active hidden>Active</p>
+        </div>
         <button type="submit">Send</button>
         <p data-comments-status></p>
       </form>
@@ -68,8 +73,9 @@ function fetchPair(getPayload: unknown, postStatus: number | 'network', calls: R
   }) as unknown as typeof fetch;
 }
 
+/** Every await in the island is a promise or a stubbed delay, so microtask turns settle it. */
 async function flush(): Promise<void> {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 100; i++) await Promise.resolve();
 }
 
 beforeEach(() => {
@@ -109,6 +115,15 @@ describe('paintComments', () => {
     expect(list.querySelector('.comments__name')?.textContent).toBe(name);
     expect(list.textContent).toContain(body);
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
+  it('never turns addresses into links or markup, in a name or a comment', () => {
+    const list = document.createElement('div');
+    const body = 'See https://spam.example/a?b=1, www.spam.example and mail@spam.example [url=https://x.example]y[/url]';
+    paintComments(list, [comment({ authorName: 'https://spam.example', body })], labels, 'en');
+    expect(list.querySelector('a, img, script, iframe')).toBeNull();
+    expect(list.querySelector('.comments__name')?.textContent).toBe('https://spam.example');
+    expect(list.querySelector('.comments__body p')?.textContent).toBe(body);
   });
 
   it('splits line breaks into paragraphs by text', () => {
@@ -199,13 +214,19 @@ describe('initComments load', () => {
     }
   });
 
-  it('parsePayload drops malformed entries and reads isAuthor/postedLocale', () => {
+  it('parsePayload drops malformed entries and reads isAuthor/postedLocale, the form token and the checks flag', () => {
     expect(parsePayload(null)).toBeNull();
     const parsed = parsePayload({
       enabled: true,
+      token: 'ct1.abc',
+      checks: true,
       comments: [{ authorName: 1 }, { authorName: 'a', body: 'b', isAuthor: true, postedLocale: 'de' }],
     });
     expect(parsed?.comments).toEqual([{ authorName: 'a', body: 'b', createdAt: '', isAuthor: true, postedLocale: 'de' }]);
+    expect(parsed).toMatchObject({ enabled: true, token: 'ct1.abc', checks: true });
+    for (const token of [undefined, null, '', 7]) {
+      expect(parsePayload({ enabled: true, token, comments: [] })).toMatchObject({ token: null, checks: false });
+    }
   });
 });
 
@@ -217,7 +238,9 @@ describe('initComments submit', () => {
       translationKey: 'tk',
       locale: 'de',
       labels,
-      fetchImpl: fetchPair({ enabled: true, comments: [] }, postStatus, calls),
+      fetchImpl: fetchPair({ enabled: true, token: 'tok-1', checks: false, comments: [] }, postStatus, calls),
+      now: () => 100_000,
+      sleep: async () => {},
     });
     const form = root.querySelector<HTMLFormElement>('form')!;
     const button = form.querySelector<HTMLButtonElement>('button')!;
@@ -229,7 +252,7 @@ describe('initComments submit', () => {
     return { root, form, button, calls, status };
   }
 
-  it('posts the #206 JSON body with no email and no token', async () => {
+  it('posts the JSON body with the form token and no email', async () => {
     const { calls } = await submit(201);
     const post = calls.find((c) => c.init?.method === 'POST')!;
     expect(post.url).toBe('/comments');
@@ -239,6 +262,7 @@ describe('initComments submit', () => {
       authorName: 'Ann',
       body: 'Hello',
       website: '',
+      token: 'tok-1',
     });
   });
 
@@ -255,6 +279,7 @@ describe('initComments submit', () => {
     [429, labels.rateLimited],
     [403, labels.unavailable],
     [400, labels.invalid],
+    [428, labels.retry],
     [500, labels.unavailable],
   ])('%d maps to its message and re-enables the button', async (code, expected) => {
     const { form, button, status } = await submit(code);
@@ -281,6 +306,187 @@ describe('initComments submit', () => {
     expect(submitOutcome(429, labels)).toBe(labels.rateLimited);
     expect(submitOutcome(403, labels)).toBe(labels.unavailable);
     expect(submitOutcome(400, labels)).toBe(labels.invalid);
+    expect(submitOutcome(428, labels)).toBe(labels.retry);
+  });
+});
+
+interface Reply {
+  status: number;
+  body?: unknown;
+}
+
+/** GETs answer `gets` in turn (the last one repeats); POSTs answer `posts` in turn. */
+function scripted(gets: unknown[], posts: Reply[], calls: Recorded[]): typeof fetch {
+  let g = 0;
+  let p = 0;
+  return (async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    if (init?.method === 'POST') {
+      const reply = posts[p++];
+      if (!reply) throw new Error('unexpected POST');
+      return { ok: reply.status < 300, status: reply.status, json: async () => reply.body ?? {} } as Response;
+    }
+    const payload = gets[Math.min(g++, gets.length - 1)];
+    return { ok: true, status: 200, json: async () => payload } as Response;
+  }) as unknown as typeof fetch;
+}
+
+const open = (token: string | null, checks = false) => ({ enabled: true, token, checks, comments: [] });
+
+/** A mounted island on a controllable clock whose delays advance it instead of waiting. */
+async function session(gets: unknown[], posts: Reply[]) {
+  const root = mount();
+  const calls: Recorded[] = [];
+  const clock = { t: 0 };
+  const slept: number[] = [];
+  await initComments(root, {
+    translationKey: 'tk',
+    locale: 'en',
+    labels,
+    fetchImpl: scripted(gets, posts, calls),
+    now: () => clock.t,
+    sleep: async (ms) => { slept.push(ms); clock.t += ms; },
+  });
+  const form = root.querySelector<HTMLFormElement>('form')!;
+  const textarea = form.querySelector<HTMLTextAreaElement>('textarea')!;
+  return {
+    root, form, textarea, clock, slept, calls,
+    /** The reader types `text` and presses send. */
+    async send(text = 'Hello') {
+      textarea.value = text;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+    },
+    /** The reader presses send again, leaving whatever the form still holds. */
+    async again() {
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await flush();
+    },
+    posted: () => calls.filter((c) => c.init?.method === 'POST').map((c) => JSON.parse(String(c.init!.body)) as Record<string, unknown>),
+    getCount: () => calls.filter((c) => c.init?.method !== 'POST').length,
+    status: () => root.querySelector('[data-comments-status]')!.textContent,
+  };
+}
+
+describe('form token and the four-second floor', () => {
+  it('waits until the token is 4.5 seconds old before the first send, and not at all once it is', async () => {
+    const early = await session([open('tok-1')], [{ status: 201 }]);
+    early.clock.t = 1000;
+    await early.send();
+    expect(early.slept).toEqual([3500]);
+    expect(early.posted()).toEqual([expect.objectContaining({ token: 'tok-1', body: 'Hello' })]);
+    const late = await session([open('tok-1')], [{ status: 201 }]);
+    late.clock.t = 4500;
+    await late.send();
+    expect(late.slept).toEqual([]);
+  });
+
+  it('on a 428 keeps the text, sends nothing by itself and asks the reader to send again', async () => {
+    const s = await session([open('tok-1')], [
+      { status: 428, body: { error: 'token_required', token: 'tok-2' } },
+      { status: 201 },
+    ]);
+    s.clock.t = 60_000;
+    s.form.querySelector<HTMLInputElement>('[name="authorName"]')!.value = 'Léa';
+    await s.send('Zeile eins\nZeile zwei');
+    expect(s.posted()).toHaveLength(1);
+    expect(s.status()).toBe(labels.retry);
+    expect(s.textarea.value).toBe('Zeile eins\nZeile zwei');
+    expect(s.form.querySelector<HTMLInputElement>('[name="authorName"]')!.value).toBe('Léa');
+    expect(s.form.querySelector('button')!.disabled).toBe(false);
+    expect(s.slept).toEqual([]);
+    // The explicit second send uses the fresh token and, made a second later, waits for it to be old enough.
+    s.clock.t = 61_000;
+    await s.again();
+    expect(s.posted()).toEqual([
+      expect.objectContaining({ token: 'tok-1', authorName: 'Léa', body: 'Zeile eins\nZeile zwei' }),
+      expect.objectContaining({ token: 'tok-2', authorName: 'Léa', body: 'Zeile eins\nZeile zwei' }),
+    ]);
+    expect(s.slept).toEqual([3500]);
+    expect(s.status()).toBe(labels.submitted);
+  });
+
+  it('never posts a fresh token younger than four seconds, however fast the reader sends again', async () => {
+    const s = await session([open('tok-1')], [{ status: 428, body: { token: 'tok-2' } }, { status: 201 }]);
+    s.clock.t = 10_000;
+    await s.send();
+    await s.again();
+    expect(s.slept).toEqual([4500]);
+    expect(s.posted().map((p) => p.token)).toEqual(['tok-1', 'tok-2']);
+  });
+
+  it('a 428 without a token in its body refreshes with a GET, then waits for the explicit second send', async () => {
+    const s = await session([open('tok-1'), open('tok-5')], [{ status: 428 }, { status: 201 }]);
+    s.clock.t = 10_000;
+    await s.send();
+    expect(s.getCount()).toBe(2);
+    expect(s.posted()).toHaveLength(1);
+    expect(s.status()).toBe(labels.retry);
+    await s.again();
+    expect(s.posted().map((p) => p.token)).toEqual(['tok-1', 'tok-5']);
+  });
+
+  it('fetches a new token after an accepted comment and uses it without a 428', async () => {
+    const s = await session([open('tok-1'), open('tok-9')], [{ status: 201 }, { status: 201 }]);
+    s.clock.t = 10_000;
+    await s.send('one');
+    expect(s.getCount()).toBe(2);
+    s.clock.t = 30_000;
+    await s.send('two');
+    expect(s.posted().map((p) => p.token)).toEqual(['tok-1', 'tok-9']);
+    expect(s.slept).toEqual([]);
+  });
+
+  it('keeps the token across a refusal that comes before the token check', async () => {
+    const s = await session([open('tok-1')], [{ status: 400 }, { status: 201 }]);
+    s.clock.t = 10_000;
+    await s.send('bad');
+    expect(s.status()).toBe(labels.invalid);
+    expect(s.getCount()).toBe(1);
+    await s.send('fixed');
+    expect(s.posted().map((p) => p.token)).toEqual(['tok-1', 'tok-1']);
+  });
+
+  it('a missing token is refreshed and the reader is asked to send again: nothing is posted', async () => {
+    const s = await session([open(null), open('tok-7')], [{ status: 201 }]);
+    await s.send();
+    expect(s.posted()).toEqual([]);
+    expect(s.getCount()).toBe(2);
+    expect(s.status()).toBe(labels.retry);
+    await s.again();
+    expect(s.posted().map((p) => p.token)).toEqual(['tok-7']);
+    expect(s.slept).toEqual([4500]);
+  });
+
+  it('no token and no way to get one: unavailable, no POST, text kept', async () => {
+    const s = await session([open(null)], []);
+    await s.send('Hello');
+    expect(s.posted()).toEqual([]);
+    expect(s.getCount()).toBe(2);
+    expect(s.status()).toBe(labels.unavailable);
+    expect(s.textarea.value).toBe('Hello');
+  });
+
+  it('does not replace a token for its age alone: a 24 hour old one is sent and the server decides', async () => {
+    const s = await session([open('tok-1')], [{ status: 201 }]);
+    s.clock.t = 24 * 60 * 60 * 1000;
+    await s.send();
+    expect(s.calls.map((c) => c.init?.method ?? 'GET')).toEqual(['GET', 'POST', 'GET']);
+    expect(s.posted().map((p) => p.token)).toEqual(['tok-1']);
+    expect(s.slept).toEqual([]);
+  });
+
+  it('shows the active-check line only while the server reports checks, and follows later answers', async () => {
+    const line = (root: HTMLElement) => root.querySelector<HTMLElement>('[data-comments-check-active]')!;
+    const off = await session([open('tok-1', false)], []);
+    expect(line(off.root).hidden).toBe(true);
+    const on = await session([open('tok-1', true), open('tok-2', false)], [{ status: 201 }]);
+    expect(line(on.root).hidden).toBe(false);
+    on.clock.t = 10_000;
+    await on.send();
+    expect(line(on.root).hidden).toBe(true);
+    // The standing notice is never toggled: it is there before any data leaves the page.
+    expect(on.root.querySelector<HTMLElement>('[data-comments-check]')!.hidden).toBe(false);
   });
 });
 
@@ -301,5 +507,14 @@ describe('comments invariants', () => {
     expect(island).toMatch(/for="comments-author-name"/);
     expect(island).toMatch(/aria-hidden="true"/);
     expect(island).not.toMatch(/class="hidden"/);
+  });
+});
+
+describe('comment notices', () => {
+  it('name the AI check and the 30-day removal of spam in both languages', () => {
+    expect(ui.de['comments.privacy']).toContain('30 Tagen');
+    expect(ui.en['comments.privacy']).toContain('30 days');
+    expect(ui.de['comments.checkNotice']).toContain('KI-Dienst');
+    expect(ui.en['comments.checkNotice']).toContain('AI service');
   });
 });

@@ -20,6 +20,7 @@ import { memoryCommentStore, pgCommentStore } from '../src/comments.js';
 import { memoryCommentAdminStore, withPublicLocaleMetadata } from '../src/comments-admin.js';
 import { commentLimiters, fixedWindowLimiter } from '../src/rate-limit.js';
 import { commentAuthorityOrigin, requestOrigin } from '../src/comments-public.js';
+import { COMMENT_TOKEN_TTL_MS, createCommentTokens, memoryCommentTokens } from '../src/comment-token.js';
 import { createPool, ensureSchema } from '../src/db.js';
 import { memoryLanguageStore } from '../src/language.js';
 import pg from 'pg';
@@ -31,9 +32,14 @@ beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'cpub-')); });
 
 const BASE = 'https://simonswanderlust.com';
 
-function fakeSettings(): SettingsStore {
+/** `patch` bypasses validation: the tests set Comment check flags without building a provider registry. */
+function fakeSettings(): SettingsStore & { patch(p: Partial<Settings>): void } {
   let cur: Settings = { ...defaultSettings() };
-  return { get: () => ({ ...cur }), update: (p) => { cur = validate({ ...cur, ...p }); return { ...cur }; } };
+  return {
+    get: () => ({ ...cur, commentSpamWords: [...cur.commentSpamWords] }),
+    update: (p) => { cur = validate({ ...cur, ...p }); return { ...cur }; },
+    patch: (p) => { cur = { ...cur, ...p }; },
+  };
 }
 const queue: EncodeQueue = {
   withAdmission: (_key, operation) => operation(),
@@ -61,6 +67,15 @@ function pair(tk: string, over: Partial<PostPair['shared']> = {}): PostPair {
   };
 }
 
+const T0 = Date.UTC(2026, 11, 26, 12);
+/** One clock for the token signer, so no test sleeps through the four-second rule. */
+function clock() {
+  let t = T0;
+  return { now: () => t, advance: (ms: number) => { t += ms; } };
+}
+/** A form left open longer than the four-second floor, so an ordinary submission is never "too fast". */
+const SETTLED_MS = 5000;
+
 function build(extra: Partial<ServerConfig> = {}) {
   const users = memoryUserStore();
   const sessions = memorySessionStore();
@@ -68,6 +83,9 @@ function build(extra: Partial<ServerConfig> = {}) {
   const comments = memoryCommentStore();
   const settings = fakeSettings();
   settings.update({ commentsEnabled: true });
+  const clk = clock();
+  const tokens = extra.commentTokens ?? memoryCommentTokens({ now: clk.now });
+  const wake = vi.fn<() => void>();
   const app = buildServer({
     trustProxy: TEST_TRUST,
     storageDir: dir, baseUrl: 'https://img.simonswanderlust.com',
@@ -78,12 +96,14 @@ function build(extra: Partial<ServerConfig> = {}) {
     builder: { ...idleBuildState, build: async () => ({ ok: true, attemptId: 'r1', release: 'r1' }), hasRelease: () => true, quiesce: async () => {} },
     backupDir: join(dir, 'backup'), dbBackup: backup, dbCheck: async () => {},
     comments,
+    commentTokens: tokens,
+    commentChecks: { wake, recheck: async () => false, test: async () => 'failed' },
     // Generous limiter so multi-POST tests never 429 spuriously.
     commentIpLimiter: fixedWindowLimiter({ max: 1000, windowMs: 60_000 }),
     commentGlobalLimiter: fixedWindowLimiter({ max: 1000, windowMs: 60_000 }),
     ...extra,
   });
-  return { app, users, sessions, posts, comments, settings };
+  return { app, users, sessions, posts, comments, settings, clk, tokens, wake };
 }
 type B = ReturnType<typeof build>;
 
@@ -97,13 +117,33 @@ async function draft(b: B, tk = 'tk-draft') { await b.posts.upsertDraft(pair(tk)
 const good = (tk: string, over: Record<string, unknown> = {}) =>
   ({ translationKey: tk, postedLocale: 'de', authorName: 'Reader', body: 'Nice trip!', ...over });
 
-function post(b: B, payload: unknown, headers: Record<string, string> = { origin: BASE }, cookies?: Record<string, string>) {
+/** A story token as a reader's page load fetches it, aged past the four-second floor. */
+function mint(b: B, tk: string): string {
+  const token = b.tokens.issue(tk);
+  b.clk.advance(SETTLED_MS);
+  return token;
+}
+
+/** POSTs exactly `payload`: no token is added. */
+function postRaw(b: B, payload: unknown, headers: Record<string, string> = { origin: BASE }) {
   return b.app.inject({
     method: 'POST', url: '/comments', payload: payload as Record<string, unknown>,
+    headers: { host: 'simonswanderlust.com', 'x-forwarded-proto': 'https', ...headers },
+  });
+}
+
+/** POSTs `payload`; a payload without a `token` gets a settled one for its own story. */
+async function post(b: B, payload: unknown, headers: Record<string, string> = { origin: BASE }, cookies?: Record<string, string>) {
+  const p = payload as Record<string, unknown>;
+  const sent = 'token' in p || typeof p.translationKey !== 'string' ? p : { ...p, token: mint(b, p.translationKey) };
+  return b.app.inject({
+    method: 'POST', url: '/comments', payload: sent,
     headers: { host: 'simonswanderlust.com', 'x-forwarded-proto': 'https', ...headers },
     ...(cookies ? { cookies } : {}),
   });
 }
+
+const get = (b: B, tk: string) => b.app.inject({ method: 'GET', url: `/comments?tk=${tk}` });
 
 const PUBLIC_KEYS = ['id', 'authorName', 'body', 'createdAt', 'isAuthor', 'postedLocale'].sort();
 describe('canonical comment-origin precedence (#276)', () => {
@@ -130,11 +170,11 @@ describe('canonical comment-origin precedence (#276)', () => {
       expect(find).not.toHaveBeenCalled();
     } finally { await Promise.all([b.app.close(), overridden.app.close(), invalid.app.close()]); }
   });
-  it('keeps limiter then honeypot ahead of canonical origin refusal', async () => {
+  it('keeps the limiter ahead of origin refusal, and stores nothing for a refused origin', async () => {
     const identityStore = memorySiteIdentityStore({ ...neutralIdentity(), canonicalOrigin: 'https://new.example' });
     const b = build({ identityStore, commentIpLimiter: fixedWindowLimiter({ max: 1, windowMs: 60_000 }) });
     try {
-      expect((await post(b, good('missing', { website: 'bot' }))).statusCode).toBe(204);
+      expect((await post(b, good('missing', { website: 'bot' }))).statusCode).toBe(403);
       expect((await post(b, good('missing', { website: 'bot' }))).statusCode).toBe(429);
       expect(b.comments.all()).toEqual([]);
     } finally { await b.app.close(); }
@@ -282,7 +322,9 @@ describe('GET /comments (SPEC-API-001)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
     const json = res.json();
-    expect(Object.keys(json).sort()).toEqual(['comments', 'enabled']);
+    expect(Object.keys(json).sort()).toEqual(['checks', 'comments', 'enabled', 'token']);
+    expect(json.token).toMatch(/^ct1\./);
+    expect(json.checks).toBe(false);
     expect(json.enabled).toBe(true);
     expect(json.comments.map((c: { body: string }) => c.body)).toEqual(['first', 'second']);
     expect(json.comments.map((c: { postedLocale: string }) => c.postedLocale)).toEqual(['de', 'en']);
@@ -301,12 +343,12 @@ describe('GET /comments (SPEC-API-001)', () => {
     await b.comments.approve(a.id);
     b.settings.update({ commentsEnabled: false });
     let res = await b.app.inject({ method: 'GET', url: `/comments?tk=${tk}` });
-    expect(res.json()).toMatchObject({ enabled: false });
+    expect(res.json()).toMatchObject({ enabled: false, token: null, checks: false });
     expect(res.json().comments).toHaveLength(1);
     b.settings.update({ commentsEnabled: true });
     const tk2 = await published(b, 'tk-off', { commentsEnabled: false });
     res = await b.app.inject({ method: 'GET', url: `/comments?tk=${tk2}` });
-    expect(res.json()).toEqual({ enabled: false, comments: [] });
+    expect(res.json()).toEqual({ enabled: false, token: null, checks: false, comments: [] });
   });
 
   it('preserves an author reply beyond the site-wide moderation window', async () => {
@@ -390,21 +432,29 @@ describe('POST /comments (SPEC-API-001)', () => {
     expect(b.comments.all()[0]!.email).toBeNull();
   });
 
-  it('honeypot: 204 empty body, no row, nothing logged; whitespace-only is NOT a hit', async () => {
+  it('a filled honeypot is decisive: the same 201, stored as Spam without any token, never queued, never logged', async () => {
     const b = build();
     const tk = await published(b);
+    b.settings.patch({ commentCheckEnabled: true });
+    const create = vi.spyOn(b.comments, 'create');
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      // Honeypot runs BEFORE the Origin check: no headers at all still 204s.
-      const res = await post(b, good(tk, { website: 'https://spam.example' }), {});
-      expect(res.statusCode).toBe(204);
-      expect(res.body).toBe('');
-      expect(b.comments.all()).toHaveLength(0);
+      for (const website of ['https://spam.example', 1, { url: 'x' }, ['x']]) {
+        const res = await postRaw(b, good(tk, { website }));
+        expect(res.statusCode, JSON.stringify(website)).toBe(201);
+        expect(res.json()).toEqual({ ok: true });
+        expect(create.mock.calls.at(-1)![1]).toEqual({ ruleReason: 'Honeypot field filled', queueCheck: false });
+      }
+      expect(b.comments.all().map((r) => r.status)).toEqual(['spam', 'spam', 'spam', 'spam']);
+      expect(b.wake).not.toHaveBeenCalled();
       expect(log).not.toHaveBeenCalled();
       expect(err).not.toHaveBeenCalled();
     } finally { log.mockRestore(); err.mockRestore(); }
-    expect((await post(b, good(tk, { website: '   ' }))).statusCode).toBe(201);
+    // The honeypot no longer jumps ahead of the origin check.
+    expect((await postRaw(b, good(tk, { website: 'x' }), {})).statusCode).toBe(403);
+    for (const website of ['   ', '', null]) expect((await post(b, good(tk, { website }))).statusCode).toBe(201);
+    expect(b.comments.all().slice(4).map((r) => r.status)).toEqual(['pending', 'pending', 'pending']);
   });
 
   it('403 without Origin and Referer, with a foreign Origin, with a prefix-lookalike, and with an unparsable Origin', async () => {
@@ -547,7 +597,7 @@ describe('POST /comments (SPEC-API-001)', () => {
     const b = build({ trustProxy: GATEWAY_TRUST });
     const tk = await published(b);
     const send = (remoteAddress: string, headers: Record<string, string>) => b.app.inject({
-      method: 'POST', url: '/comments', remoteAddress, payload: good(tk),
+      method: 'POST', url: '/comments', remoteAddress, payload: good(tk, { token: mint(b, tk) }),
       headers: { host: 'simonswanderlust.com', 'x-forwarded-proto': 'https', ...headers },
     });
     expect((await send('172.18.0.1', { origin: BASE, 'x-forwarded-host': 'evil.example' })).statusCode).toBe(201);
@@ -618,7 +668,7 @@ describe('POST /comments (SPEC-API-001)', () => {
     const tk = await published(b);
     const send = (remoteAddress: string, xff: string) => b.app.inject({
       method: 'POST', url: '/comments', remoteAddress,
-      headers: { origin: BASE, 'x-forwarded-for': xff }, payload: good(tk),
+      headers: { origin: BASE, 'x-forwarded-for': xff }, payload: good(tk, { token: mint(b, tk) }),
     });
     expect((await send('172.18.0.1', '10.0.0.1, 198.51.100.7')).statusCode).toBe(201);
     expect((await send('172.18.0.1', '10.0.0.2, 198.51.100.7')).statusCode).toBe(429);
@@ -659,6 +709,361 @@ describe('POST /comments (SPEC-API-001)', () => {
   });
 });
 
+describe('GET /comments form token', () => {
+  it('issues a signed token for an open thread, bound to that story, different every time, never cached', async () => {
+    const b = build();
+    const tk = await published(b);
+    const other = await published(b, 'tk-other');
+    const res = await get(b, tk);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const token = res.json().token as string;
+    expect(token).toMatch(/^ct1\.[\w-]{22}\.\d+\.[\w-]{43}$/);
+    expect((await get(b, tk)).json().token).not.toBe(token);
+    expect((await b.tokens.redeem(token, other)).ok).toBe(false);
+    expect((await b.tokens.redeem(token, tk)).ok).toBe(true);
+  });
+
+  it('offers neither a token nor the check notice for a closed thread', async () => {
+    const b = build();
+    const open = await published(b);
+    const closed = await published(b, 'tk-closed', { commentsEnabled: false });
+    b.settings.update({
+      aiProviders: [...b.settings.get().aiProviders, { id: 'hosted', name: 'Hosted', kind: 'openai', baseUrl: 'https://api.example.org/v1' }],
+      commentCheckEnabled: true, commentCheckProviderId: 'hosted', commentCheckModel: 'sample',
+    });
+    expect((await get(b, open)).json()).toMatchObject({ enabled: true, checks: true });
+    expect((await get(b, closed)).json()).toMatchObject({ enabled: false, token: null, checks: false });
+    b.settings.update({ commentsEnabled: false });
+    expect((await get(b, open)).json()).toMatchObject({ enabled: false, token: null, checks: false });
+  });
+
+  it('reports checks only while Comment check is switched on', async () => {
+    const b = build();
+    const tk = await published(b);
+    expect((await get(b, tk)).json().checks).toBe(false);
+    b.settings.patch({ commentCheckEnabled: true });
+    expect((await get(b, tk)).json().checks).toBe(true);
+    b.settings.patch({ commentCheckEnabled: false });
+    expect((await get(b, tk)).json().checks).toBe(false);
+  });
+});
+
+describe('POST /comments form token', () => {
+  const withToken = (b: B, tk: string, token: unknown, over: Record<string, unknown> = {}) =>
+    postRaw(b, { ...good(tk, over), ...(token === undefined ? {} : { token }) });
+
+  it('answers 428 with a fresh token for a missing, malformed, foreign, forged or expired one, and stores nothing', async () => {
+    const b = build();
+    const tk = await published(b);
+    const other = await published(b, 'tk-other');
+    const stale = b.tokens.issue(tk);
+    b.clk.advance(COMMENT_TOKEN_TTL_MS);
+    const [version, nonce, issued, mac] = b.tokens.issue(tk).split('.');
+    const forged = [version, nonce, issued, `${mac![0] === 'A' ? 'B' : 'A'}${mac!.slice(1)}`].join('.');
+    for (const token of [undefined, '', 'garbage', 42, null, { token: 1 }, b.tokens.issue(other), forged, stale]) {
+      const res = await withToken(b, tk, token);
+      expect(res.statusCode, String(token)).toBe(428);
+      expect(Object.keys(res.json()).sort()).toEqual(['error', 'token']);
+      expect(res.json().error).toBe('token_required');
+      expect(res.json().token).toMatch(/^ct1\./);
+    }
+    expect(b.comments.all()).toHaveLength(0);
+  });
+
+  it('lets the reader resend the same text with the fresh token; the resend is judged by its age, not its text', async () => {
+    const b = build();
+    const tk = await published(b);
+    const create = vi.spyOn(b.comments, 'create');
+    const over = { authorName: 'Léa', body: 'Zeile eins\nZeile zwei' };
+    // Sent again before the fresh token is four seconds old: decisive Spam.
+    const refusedA = await withToken(b, tk, undefined, over);
+    expect(refusedA.statusCode).toBe(428);
+    b.clk.advance(3999);
+    expect((await withToken(b, tk, refusedA.json().token, over)).statusCode).toBe(201);
+    expect(create.mock.calls.at(-1)![1]).toEqual({
+      ruleReason: 'Submitted less than 4 seconds after the form loaded', queueCheck: false,
+    });
+    // Sent once it is four seconds old: an ordinary Pending comment with the reader's own text.
+    const refusedB = await withToken(b, tk, undefined, over);
+    b.clk.advance(4000);
+    expect((await withToken(b, tk, refusedB.json().token, over)).statusCode).toBe(201);
+    expect(create.mock.calls.at(-1)![1]).toEqual({ ruleReason: null, queueCheck: false });
+    const [spam, pending] = b.comments.all();
+    expect([spam!.status, pending!.status]).toEqual(['spam', 'pending']);
+    expect(pending).toMatchObject({ name: 'Léa', body: 'Zeile eins\nZeile zwei', locale: 'de' });
+  });
+
+  it('accepts a token up to 24 hours old and refuses it from 24 hours on', async () => {
+    const b = build();
+    const tk = await published(b);
+    const last = b.tokens.issue(tk);
+    const expired = b.tokens.issue(tk);
+    b.clk.advance(COMMENT_TOKEN_TTL_MS - 1);
+    expect((await withToken(b, tk, last)).statusCode).toBe(201);
+    b.clk.advance(1);
+    expect((await withToken(b, tk, expired)).statusCode).toBe(428);
+    expect(b.comments.all().map((r) => r.status)).toEqual(['pending']);
+  });
+
+  it('a valid token submitted with a filled honeypot cannot be reused with the field cleared', async () => {
+    const b = build();
+    const tk = await published(b);
+    const token = mint(b, tk);
+    expect((await withToken(b, tk, token, { website: 'filled' })).statusCode).toBe(201);
+    expect((await withToken(b, tk, token)).statusCode).toBe(428);
+    expect(b.comments.all().map(r => r.status)).toEqual(['spam']);
+  });
+
+  it('works once: a replay is refused with a fresh token, also when sent concurrently', async () => {
+    const b = build();
+    const tk = await published(b);
+    const token = mint(b, tk);
+    expect((await withToken(b, tk, token)).statusCode).toBe(201);
+    const replay = await withToken(b, tk, token);
+    expect(replay.statusCode).toBe(428);
+    expect(replay.json().token).not.toBe(token);
+    expect(b.comments.all()).toHaveLength(1);
+    const racing = mint(b, tk);
+    const results = await Promise.all(Array.from({ length: 5 }, () => withToken(b, tk, racing)));
+    expect(results.map((r) => r.statusCode).sort()).toEqual([201, 428, 428, 428, 428]);
+    expect(b.comments.all()).toHaveLength(2);
+  });
+
+  it('does not burn the token on a refusal that comes ahead of the token check, nor for another story', async () => {
+    const b = build();
+    const tk = await published(b);
+    const other = await published(b, 'tk-other');
+    const token = mint(b, tk);
+    expect((await withToken(b, tk, token, { authorName: '   ' })).statusCode).toBe(400);
+    expect((await postRaw(b, good(tk, { token }), { origin: 'https://evil.example' })).statusCode).toBe(403);
+    expect((await withToken(b, 'unknown-key', token)).statusCode).toBe(404);
+    expect((await withToken(b, other, token)).statusCode).toBe(428);
+    b.settings.update({ commentsEnabled: false });
+    expect((await withToken(b, tk, token)).statusCode).toBe(409);
+    b.settings.update({ commentsEnabled: true });
+    expect((await withToken(b, tk, token)).statusCode).toBe(201);
+  });
+
+  it('a nonce store failure is a sanitized 500 that logs neither the nonce, the address nor a reader field', async () => {
+    const tokens = createCommentTokens(Buffer.alloc(32, 9), async (nonce) => {
+      throw new Error(`nonce ${nonce} 203.0.113.9 SecretBody`);
+    });
+    const b = build({ commentTokens: tokens });
+    const tk = await published(b);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await withToken(b, tk, tokens.issue(tk), { body: 'SecretBody' });
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toEqual({ error: 'internal server error' });
+      expect(err.mock.calls).toEqual([['comments: POST failed']]);
+    } finally { err.mockRestore(); }
+  });
+});
+
+describe('POST /comments rules', () => {
+  async function setup(over: Partial<Settings> = {}) {
+    const b = build();
+    const tk = await published(b);
+    b.settings.patch(over);
+    const create = vi.spyOn(b.comments, 'create');
+    return { b, tk, decision: () => create.mock.calls.at(-1)![1]! };
+  }
+
+  it('keeps one weak signal Pending, queued while Comment check is on; combined signals go to Spam, never queued', async () => {
+    const { b, tk, decision } = await setup({ commentCheckEnabled: true });
+    const pending = await post(b, good(tk, { body: 'Mehr Infos: https://reise.example/route' }));
+    expect(decision()).toEqual({ ruleReason: null, queueCheck: true });
+    expect(b.wake).toHaveBeenCalledTimes(1);
+    const spam = await post(b, good(tk, { body: 'Look <a href="https://x.example/p">here</a>' }));
+    expect(decision()).toEqual({
+      ruleReason: 'Rule score 4 (spam from 4): link in comment; HTML in comment', queueCheck: false,
+    });
+    expect(b.wake).toHaveBeenCalledTimes(1);
+    expect(b.comments.all().map((r) => r.status)).toEqual(['pending', 'spam']);
+    expect([spam.statusCode, spam.body]).toEqual([pending.statusCode, pending.body]);
+    expect(pending.body).toBe('{"ok":true}');
+  });
+
+  it('does not queue or wake while Comment check is off', async () => {
+    const { b, tk, decision } = await setup();
+    expect((await post(b, good(tk, { body: 'Schöne Fotos!' }))).statusCode).toBe(201);
+    expect(decision()).toEqual({ ruleReason: null, queueCheck: false });
+    expect(b.wake).not.toHaveBeenCalled();
+  });
+
+  it('adds weak signals up across the name and the comment, and one of them alone is not enough', async () => {
+    const { b, tk, decision } = await setup();
+    await post(b, good(tk, { authorName: 'www.deals.example' }));
+    expect(decision().ruleReason).toBeNull();
+    await post(b, good(tk, { authorName: 'www.deals.example', body: '<b>hi</b>' }));
+    expect(decision().ruleReason).toBe('Rule score 5 (spam from 4): link in name; HTML in comment');
+  });
+
+  it('reads the owner’s word list on every request, in German and English, as whole words', async () => {
+    const { b, tk, decision } = await setup({ commentSpamWords: ['Gewinnspiel', 'kostenlos', 'free spins'] });
+    await post(b, good(tk, { body: 'Gewinnspiel: kostenlos mitmachen auf www.glueck.example' }));
+    expect(decision().ruleReason)
+      .toBe('Rule score 5 (spam from 4): link in comment; listed words in comment: Gewinnspiel, kostenlos');
+    const english = good(tk, { postedLocale: 'en', body: 'FREE SPINS today at www.lucky.example' });
+    await post(b, english);
+    expect(decision().ruleReason)
+      .toBe('Rule score 4 (spam from 4): link in comment; listed word in comment: free spins');
+    b.settings.patch({ commentSpamWords: [] });
+    await post(b, english);
+    expect(decision().ruleReason).toBeNull();
+    b.settings.patch({ commentSpamWords: ['kostenlos'] });
+    await post(b, good(tk, { body: 'Kostenloses Gewinnspiel www.glueck.example' }));
+    expect(decision().ruleReason).toBeNull();
+  });
+
+  it('stores a plain-text reason that never echoes reader text, a link or markup', async () => {
+    const { b, tk, decision } = await setup();
+    await post(b, good(tk, {
+      authorName: 'Zorbulax',
+      body: '[url=https://evil.example/zorbulax]click[/url] <img src=x onerror=alert(1)>',
+    }));
+    const reason = decision().ruleReason!;
+    expect(reason).toBe('Rule score 6 (spam from 4): link in comment; HTML in comment; BBCode in comment');
+    expect(reason).not.toMatch(/zorbulax|evil|click|onerror|https?:|[<>[\]]/i);
+    expect(b.comments.all()[0]!.status).toBe('spam');
+  });
+
+  it('answers every accepted comment identically: pending, rule Spam, too fast and honeypot', async () => {
+    const b = build();
+    const tk = await published(b);
+    const pending = await post(b, good(tk));
+    const rule = await post(b, good(tk, { body: 'x <b>y</b> www.s.example' }));
+    const fast = await postRaw(b, good(tk, { token: b.tokens.issue(tk) }));
+    const honeypot = await postRaw(b, good(tk, { website: 'x' }));
+    const answers = [pending, rule, fast, honeypot].map((r) => JSON.stringify([r.statusCode, r.body, r.headers['content-type']]));
+    expect(new Set(answers).size).toBe(1);
+    expect(b.comments.all().map((r) => r.status)).toEqual(['pending', 'spam', 'spam', 'spam']);
+  });
+
+  it('a failing wake after the row is stored is still a 201 and logs only a constant', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const b = build({
+        commentChecks: { wake: () => { throw new Error('boom 203.0.113.9'); }, recheck: async () => false, test: async () => 'failed' },
+      });
+      const tk = await published(b);
+      b.settings.patch({ commentCheckEnabled: true });
+      expect((await post(b, good(tk))).statusCode).toBe(201);
+      expect(b.comments.all()).toHaveLength(1);
+      expect(err.mock.calls).toEqual([['comments: wake failed']]);
+    } finally { err.mockRestore(); }
+  });
+});
+
+describe('POST /comments order', () => {
+  it('runs origin → validation → story → flags → honeypot → token → rules, each ahead of the next', async () => {
+    const b = build();
+    const tk = await published(b);
+    const status = async (payload: Record<string, unknown>, headers?: Record<string, string>) =>
+      (await postRaw(b, payload, headers)).statusCode;
+    // Everything below is wrong at once; the first gate in line answers.
+    expect(await status({ translationKey: 'nope', postedLocale: 'fr', authorName: '', body: '', website: 'x' }, { origin: 'https://evil.example' })).toBe(403);
+    expect(await status({ translationKey: 'nope', postedLocale: 'de', authorName: '  ', body: 'x', website: 'x' })).toBe(400);
+    expect(await status(good('nope', { website: 'x' }))).toBe(404);
+    b.settings.update({ commentsEnabled: false });
+    expect(await status(good(tk, { website: 'x' }))).toBe(409);
+    b.settings.update({ commentsEnabled: true });
+    // A honeypot needs no token, so it is stored although none was sent.
+    expect(await status(good(tk, { website: 'x' }))).toBe(201);
+    expect(b.comments.all().map((r) => r.status)).toEqual(['spam']);
+    // The token comes before the rules: spammy text without one is a retry, not a row.
+    expect(await status(good(tk, { body: '<b>x</b> www.s.example' }))).toBe(428);
+    expect(b.comments.all()).toHaveLength(1);
+  });
+});
+
+describe('POST /comments rate limits', () => {
+  it('gives each trusted address 3 per ten minutes and 10 per day, rolling', async () => {
+    const t = clock();
+    const limiters = commentLimiters(t.now);
+    const b = build({ commentIpLimiter: limiters.ip, commentGlobalLimiter: limiters.global });
+    const tk = await published(b);
+    const MIN = 60_000;
+    const statuses = async (n: number) => {
+      const out: number[] = [];
+      for (let i = 0; i < n; i++) out.push((await post(b, good(tk))).statusCode);
+      return out;
+    };
+    expect(await statuses(4)).toEqual([201, 201, 201, 429]);
+    t.advance(10 * MIN - 1);
+    expect(await statuses(1)).toEqual([429]);
+    t.advance(1);
+    expect(await statuses(4)).toEqual([201, 201, 201, 429]);
+    t.advance(10 * MIN);
+    expect(await statuses(4)).toEqual([201, 201, 201, 429]);
+    t.advance(10 * MIN); // the tenth of the day
+    expect(await statuses(3)).toEqual([201, 429, 429]);
+    t.advance(10 * MIN); // the short window is free again, the day is not
+    expect(await statuses(1)).toEqual([429]);
+    t.advance(24 * 60 * MIN - 40 * MIN - 1);
+    expect(await statuses(1)).toEqual([429]);
+    t.advance(1); // the first three left the day
+    expect(await statuses(4)).toEqual([201, 201, 201, 429]);
+    expect(b.comments.all()).toHaveLength(13);
+  });
+
+  it('stops every address at the process-wide ceiling', async () => {
+    const b = build({
+      trustProxy: GATEWAY_TRUST, commentsOrigin: BASE,
+      commentGlobalLimiter: fixedWindowLimiter({ max: 2, windowMs: 3_600_000 }),
+    });
+    const tk = await published(b);
+    const send = (xff: string) => b.app.inject({
+      method: 'POST', url: '/comments', remoteAddress: '172.18.0.1',
+      headers: { origin: BASE, 'x-forwarded-for': xff }, payload: good(tk, { token: mint(b, tk) }),
+    });
+    expect((await send('198.51.100.1')).statusCode).toBe(201);
+    expect((await send('198.51.100.2')).statusCode).toBe(201);
+    expect((await send('198.51.100.3')).statusCode).toBe(429);
+    expect(b.comments.all()).toHaveLength(2);
+  });
+
+  it('counts a refused POST against the address like any other', async () => {
+    const b = build({ commentIpLimiter: fixedWindowLimiter({ max: 2, windowMs: 60_000 }) });
+    const tk = await published(b);
+    expect((await postRaw(b, good(tk))).statusCode).toBe(428);
+    expect((await postRaw(b, good(tk), { origin: 'https://evil.example' })).statusCode).toBe(403);
+    expect((await post(b, good(tk))).statusCode).toBe(429);
+    expect(b.comments.all()).toHaveLength(0);
+  });
+});
+
+describe('privacy of the protection', () => {
+  it('logs nothing and persists no address, token or honeypot value across every outcome', async () => {
+    const b = build({ trustProxy: GATEWAY_TRUST, commentsOrigin: BASE });
+    const tk = await published(b);
+    b.settings.patch({ commentCheckEnabled: true });
+    const create = vi.spyOn(b.comments, 'create');
+    const spies: { mockRestore(): void }[] = [];
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      spies.push(vi.spyOn(console, method).mockImplementation(() => {}));
+    }
+    const address = '198.51.100.77';
+    const settled = mint(b, tk);
+    const tooFast = b.tokens.issue(tk);
+    try {
+      const send = (payload: Record<string, unknown>) => b.app.inject({
+        method: 'POST', url: '/comments', remoteAddress: '172.18.0.1',
+        headers: { origin: BASE, 'x-forwarded-for': address }, payload,
+      });
+      expect((await b.app.inject({ method: 'GET', url: `/comments?tk=${tk}`, remoteAddress: '172.18.0.1', headers: { 'x-forwarded-for': address } })).statusCode).toBe(200);
+      expect((await send(good(tk, { token: settled }))).statusCode).toBe(201);
+      expect((await send(good(tk, { token: settled }))).statusCode).toBe(428);
+      expect((await send(good(tk, { token: tooFast }))).statusCode).toBe(201);
+      expect((await send(good(tk, { website: 'honeypot-secret' }))).statusCode).toBe(201);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally { for (const spy of spies) spy.mockRestore(); }
+    const persisted = JSON.stringify([b.comments.all(), create.mock.calls]);
+    for (const secret of [address, settled, tooFast, 'honeypot-secret']) expect(persisted).not.toContain(secret);
+    for (const [input] of create.mock.calls) expect(Object.keys(input).sort()).toEqual(['body', 'email', 'locale', 'name', 'translationKey']);
+  });
+});
+
 it.skipIf(!process.env.TEST_DATABASE_URL)('persists only accepted explicit/fallback origins with the real Postgres stores', async () => {
   const pool = createPool(process.env.TEST_DATABASE_URL!);
   const posts = pgPostStore(pool);
@@ -686,7 +1091,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)('persists only accepted explicit/fallb
       ['172.18.0.3', 'http://simonswanderlust.com', 201],
     ] as const) {
       const response = await fallback.app.inject({
-        method: 'POST', url: '/comments', remoteAddress, payload: good(tk),
+        method: 'POST', url: '/comments', remoteAddress, payload: good(tk, { token: mint(fallback, tk) }),
         headers: { host: 'simonswanderlust.com', origin, 'x-forwarded-proto': 'https', 'x-forwarded-host': 'spoof.example' },
       });
       expect(response.statusCode).toBe(status);
@@ -694,7 +1099,8 @@ it.skipIf(!process.env.TEST_DATABASE_URL)('persists only accepted explicit/fallb
     const pending = await comments.listForAdmin({ translationKey: tk, status: 'pending' });
     expect(pending).toHaveLength(3);
     expect(await comments.listApproved(tk)).toEqual([]);
-    expect((await fallback.app.inject({ method: 'GET', url: `/comments?tk=${tk}` })).json()).toEqual({ enabled: true, comments: [] });
+    expect((await fallback.app.inject({ method: 'GET', url: `/comments?tk=${tk}` })).json())
+      .toEqual({ enabled: true, token: expect.any(String), checks: false, comments: [] });
   } finally {
     await Promise.all(apps.map((app) => app.close()));
     await posts.remove(tk);
@@ -724,11 +1130,20 @@ describe('commentLimiters', () => {
   it('builds fresh maps every call — never shared with the login limiter', () => {
     const a = commentLimiters(() => 0);
     const b = commentLimiters(() => 0);
-    for (let i = 0; i < 5; i++) expect(a.ip.check('1.2.3.4')).toBe(true);
+    for (let i = 0; i < 3; i++) expect(a.ip.check('1.2.3.4')).toBe(true);
     expect(a.ip.check('1.2.3.4')).toBe(false);
     expect(b.ip.check('1.2.3.4')).toBe(true);
     const login = fixedWindowLimiter({ max: 10, windowMs: 900_000, now: () => 0 });
     expect(login.check('1.2.3.4')).toBe(true);
+  });
+
+  it('keeps a process-wide ceiling of 200 per hour on a single key', () => {
+    let t = 0;
+    const { global } = commentLimiters(() => t);
+    for (let i = 0; i < 200; i++) expect(global.check('global')).toBe(true);
+    expect(global.check('global')).toBe(false);
+    t = 3_600_000;
+    expect(global.check('global')).toBe(true);
   });
 
   it('per-IP map stays bounded under many distinct addresses', () => {

@@ -137,7 +137,7 @@ maybe('stop routes in PostgreSQL: Publish, GPX precedence, backup (#513)', () =>
     }
   });
 
-  it('round-trips stop_route, via/profile stops and the published projection through a v15 dump, and refuses tampering before any write', async () => {
+  it('round-trips stop_route, via/profile stops and the published projection and refuses tampering before any write', async () => {
     await pool.query('DELETE FROM post_routes');
     await pool.query('DELETE FROM posts');
     const tk = await story();
@@ -148,7 +148,6 @@ maybe('stop routes in PostgreSQL: Publish, GPX precedence, backup (#513)', () =>
     const dir = await mkdtemp(join(tmpdir(), 'stop-route-backup-'));
     const file = join(dir, await dumpDatabase(pool, dir));
     const dump = readDump(file);
-    expect(dump.version).toBe(15);
     expect(dump.tables.posts.map((post) => post.stop_route)).toEqual([route, route]);
 
     await pool.query('DELETE FROM posts');

@@ -713,7 +713,7 @@ describe('admin UI control scale and stylesheet token consistency', () => {
 
   it('places page actions inside .cms-page-meta on journeys.html and uses .settings-savebar across settings sections', () => {
     expect(journeysHtml).toMatch(/<header class="cms-page-meta">[\s\S]*<div class="cms-page-actions">[\s\S]*<\/header>/);
-    for (const saveId of ['saveAi', 'saveImages', 'saveComments', 'saveLanguage', 'identitySave', 'navigationSave', 'save', 'saveRouting']) {
+    for (const saveId of ['saveAi', 'saveCommentCheck', 'saveImages', 'saveComments', 'saveLanguage', 'identitySave', 'navigationSave', 'save', 'saveRouting']) {
       expect(settingsHtml).toMatch(new RegExp(`class="settings-savebar"[\\s\\S]{0,260}id="${saveId}"`));
     }
   });
