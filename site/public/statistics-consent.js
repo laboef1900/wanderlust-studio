@@ -1,13 +1,13 @@
 // Only the enabled, eligible server script activates these controls. Never send a
 // view from a cached page without rechecking the current origin-wide decision.
-window.wanderlustConsent = send => {
+window.journalStatisticsConsent = send => {
   const panel = document.querySelector('#statistics-consent');
   const settings = document.querySelector('[data-statistics-settings]');
   if (!panel || !settings) return;
   const opener = settings.querySelector('button');
   const choices = panel.querySelectorAll('[data-choice]');
   const error = panel.querySelector('[data-storage-error]');
-  const key = 'wanderlust.statistics.v1';
+  const key = 'journal.statistics.v1';
   let counted = false;
   let dismissed = false;
   let editing = false;

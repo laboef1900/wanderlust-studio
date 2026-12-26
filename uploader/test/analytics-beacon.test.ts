@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BEACON } from '../src/analytics-beacon.js';
 
 const consent = readFileSync(new URL('../../site/public/statistics-consent.js', import.meta.url), 'utf8');
-const key = 'wanderlust.statistics.v1';
+const key = 'journal.statistics.v1';
 
 function visit({ path = '/story/', missing = false, search = '', dnt = '0', gpc = false, hidden = false,
   choice = 'allow', expires = Date.now() + 60000, enabled = true } = {}) {

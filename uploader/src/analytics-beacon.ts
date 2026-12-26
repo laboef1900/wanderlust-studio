@@ -3,7 +3,7 @@ export const BEACON = String.raw`(()=>{
 const d=document,n=navigator,path=location.pathname,
 url='/api/analytics'+(d.currentScript.dataset.missing?'/404':'');
 if(n.globalPrivacyControl||[n.doNotTrack,window.doNotTrack].some(v=>v=='1'||v=='yes')||new URLSearchParams(location.search).has('preview')||/^\/(admin|preview|posts|pages)(\/|$)/i.test(path))return;
-window.wanderlustConsent?.(()=>{
+window.journalStatisticsConsent?.(()=>{
  try{
   const q=new URLSearchParams(location.search);
   const referrer=d.referrer?new URL(d.referrer).hostname:null;
