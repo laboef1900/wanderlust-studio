@@ -29,6 +29,7 @@
         <button id="settingsDiscard" type="button" class="btn-secondary" data-settings-copy="settingsDiscard"></button>
       </div>
       <p id="settingsLoadStatus" class="page-status" role="status"></p>
+      <div id="privacyReview" class="notice-warn privacy-review" role="status" hidden></div>
       <section class="settings-panel" id="panel-ai-models" role="tabpanel" aria-labelledby="tabbtn-ai-models" hidden>
         <section class="card" id="providersSection" aria-labelledby="providersHeading">
           <div class="settings-section-head">
@@ -706,6 +707,7 @@
     <script src="/admin/stop-route-copy.js"></script>
     <script src="/admin/auth.js"></script>
     <script src="/admin/admin-ui.js"></script>
+    <script src="/admin/privacy-review.js"></script>
     <script src="/admin/admin-confirm.js"></script>
     <script src="/admin/llm.js"></script>
     <script src="/admin/tabs.js"></script>
@@ -1585,6 +1587,7 @@
 
       /** Registry state from a settings response; `fillFields` also replaces the AI form's values. */
       function applyAi(s, fillFields) {
+        if (s.privacyReview) PrivacyReview.show(s.privacyReview, copy);
         saved = {
           aiProviders: s.aiProviders, aiDefaultProviderId: s.aiDefaultProviderId,
           reviewProviderId: s.reviewProviderId, captionProviderId: s.captionProviderId,
@@ -1915,6 +1918,7 @@
           const r = await res.json().catch(() => ({}));
           if (!res.ok) { $('commentsOut').textContent = refusal('save', r.error); return; }
           fillComments(r);
+          if (r.privacyReview) PrivacyReview.show(r.privacyReview, copy);
           $('commentsOut').textContent = (r.commentsEnabled ? 'Comments are on.' : 'Comments are off.') + ' ' + copy.settingsSpamWordsSaved;
         } catch {
           $('commentsOut').textContent = 'Could not save. Check your connection and try again.';

@@ -21,10 +21,9 @@
 import { randomBytes } from 'node:crypto';
 import type { DbClient, DbPool } from './db.js';
 import { zurichDay } from './analytics-maintenance.js';
+import { RAW_RETENTION_DAYS } from './retention-periods.js';
 import type { AnalyticsStore, Device, Source, Statistics, StatisticsRange } from './analytics.js';
 
-/** Raw views kept: today plus the 89 preceding Zurich days. */
-export const RAW_RETENTION_DAYS = 90;
 /** Distinct broken-link paths admitted per Zurich day; repeats of admitted paths always count. */
 export const MISSING_PATHS_PER_DAY = 200;
 export const TOP_STORIES = 10;

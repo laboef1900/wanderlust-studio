@@ -42,6 +42,7 @@
       <div id="galleryMetadataWarnings" class="notice-warn" hidden></div>
 
       <section id="tab-de" class="card locale-tab" role="tabpanel" aria-labelledby="tabbtn-de">
+        <button type="button" id="dePrivacyExample" class="btn-secondary" data-pages-copy="PrivacyExample" data-page-content inert hidden></button>
         <label for="deTitle">Heading (DE)</label>
         <input id="deTitle" type="text" data-page-content inert />
         <div id="deSlugFields" data-page-content inert hidden><label id="deSlugLabel" for="deSlug"></label>
@@ -141,6 +142,7 @@
       </section>
 
       <section id="tab-en" class="card locale-tab" role="tabpanel" aria-labelledby="tabbtn-en" hidden>
+        <button type="button" id="enPrivacyExample" class="btn-secondary" data-pages-copy="PrivacyExample" data-page-content inert hidden></button>
         <label for="enTitle">Heading (EN)</label>
         <input id="enTitle" type="text" data-page-content inert />
         <div id="enSlugFields" data-page-content inert hidden><label id="enSlugLabel" for="enSlug"></label>
@@ -243,6 +245,62 @@
       </section>
     </main>
 
+    <dialog id="privacyExample" class="admin-modal" aria-labelledby="privacyTitle">
+      <form autocomplete="off">
+        <h2 id="privacyTitle" class="card-heading" tabindex="-1"></h2>
+        <div id="privacyFields">
+          <p class="muted" data-pages-copy="PrivacyIntro"></p>
+          <div class="privacy-grid">
+            <label><span data-pages-copy="PrivacyController"></span><input name="controller_name" type="text"></label>
+            <label><span data-pages-copy="PrivacyEmail"></span><input name="controller_email" type="text" inputmode="email"></label>
+            <label><span data-pages-copy="PrivacyAddress"></span><textarea name="controller_address" rows="2"></textarea></label>
+            <label><span data-pages-copy="PrivacyAuthority"></span><input name="supervisory_authority" type="text"></label>
+          </div>
+          <fieldset>
+            <legend data-pages-copy="PrivacyHosting"></legend>
+            <div class="privacy-grid">
+              <label class="check-field"><input type="radio" name="hosting" required value="self_hosted"><span data-pages-copy="PrivacySelf"></span></label>
+              <label class="check-field"><input type="radio" name="hosting" required value="external_hosting"><span data-pages-copy="PrivacyExternal"></span></label>
+              <label><span data-pages-copy="PrivacyCountry"></span><input name="hosting_country" type="text"></label>
+              <fieldset data-privacy-block="external_hosting">
+                <label><span data-pages-copy="PrivacyProvider"></span><input name="hosting_provider" type="text"></label>
+              </fieldset>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend data-pages-copy="PrivacySections"></legend>
+            <div class="privacy-grid">
+              <label class="check-field"><input type="checkbox" name="statistics"><span data-pages-copy="PrivacyStatistics"></span></label>
+              <label class="check-field"><input type="checkbox" name="photos_of_people"><span data-pages-copy="PrivacyPhotos"></span></label>
+              <label class="check-field"><input type="checkbox" name="server_logs"><span data-pages-copy="PrivacyLogs"></span></label>
+              <label class="check-field"><input type="checkbox" name="gdpr"><span data-pages-copy="PrivacyGdpr"></span></label>
+              <fieldset data-privacy-block="server_logs">
+                <label><span data-pages-copy="PrivacyLogDays"></span><input name="log_retention_days" type="number" min="0"></label>
+              </fieldset>
+              <label class="check-field"><input type="checkbox" name="comments"><span data-pages-copy="PrivacyComments"></span></label>
+              <label class="check-field"><input type="checkbox" name="comments_ai_check"><span data-pages-copy="PrivacyCheck"></span></label>
+            </div>
+          </fieldset>
+          <fieldset data-privacy-block="comments_ai_check">
+            <legend data-pages-copy="PrivacyContract"></legend>
+            <div class="privacy-grid">
+              <label><span data-pages-copy="PrivacyParty"></span><input name="ai_contracting_party" type="text"></label>
+              <label><span data-pages-copy="PrivacyCountries"></span><input name="ai_countries" type="text"></label>
+              <label><span data-pages-copy="PrivacyTransfer"></span><input name="ai_transfer_safeguard" type="text"></label>
+              <label><span data-pages-copy="PrivacyAiDays"></span><input name="ai_retention_days" type="number" min="0"></label>
+            </div>
+          </fieldset>
+        </div>
+        <div id="privacyPreview" hidden></div>
+        <div class="admin-modal__foot">
+          <button type="button" id="privacyCancel" class="btn-secondary" data-pages-copy="PrivacyCancel"></button>
+          <button type="button" id="privacyBack" class="btn-secondary" data-pages-copy="PrivacyBack" hidden></button>
+          <button type="submit" id="privacyNext" data-pages-copy="PrivacyNext"></button>
+          <button type="submit" id="privacyInsert" data-pages-copy="PrivacyExample" hidden></button>
+        </div>
+      </form>
+    </dialog>
+
     <script src="/admin/editor-image-copy.js"></script>
     <script src="/admin/admin-ui.js"></script>
     <script src="/admin/build-reporting.js"></script>
@@ -273,6 +331,7 @@
     <script src="/admin/gallery-metadata-warnings.js"></script>
     <script type="module">
       import './gallery-fence.js';
+      import { loadPrivacyExample, openPrivacyExample } from './privacy-example.js';
       'use strict';
       const $ = (id) => document.getElementById(id);
       const KEY = new URLSearchParams(location.search).get('key') || 'about';
@@ -661,6 +720,36 @@
       function pageDecision({ saving = false } = {}) {
         const context = pageContext(), generation = guard.snapshot();
         return () => !loadBlocked && context() && guard.snapshot() === generation && writeRecovery.pageDecisionReady(saving);
+      }
+      async function insertExample(locale, button) {
+        const decision = pageDecision();
+        const current = () => decision() && !$('tab-' + locale).hidden;
+        if (!current()) { showErr(PagesUI.text('Changed')); return; }
+        showErr('');
+        button.disabled = true;
+        const code = locale.toUpperCase();
+        try {
+          const data = await WriteRecovery.withReadDeadline(signal => loadPrivacyExample(locale, signal));
+          if (!current()) { showErr(PagesUI.text('Changed')); return; }
+          button.disabled = false;
+          const example = await openPrivacyExample(locale, data);
+          if (!example) return;
+          if (!current()) { showErr(PagesUI.text('Changed')); return; }
+          const title = $(locale + 'Title');
+          if ((title.value || mdeFor(locale).value()) && !await AdminConfirm.ask({
+            title: PagesUI.text('PrivacyReplace'), body: PagesUI.text('PrivacyScope', { code }),
+            confirmLabel: PagesUI.text('PrivacyExample'), danger: true,
+          })) return;
+          if (!current()) { showErr(PagesUI.text('Changed')); return; }
+          fill(locale, example, $(locale + 'Slug').value);
+          AdminField.valid(title);
+          guard.markDirty();
+          setStatus(PagesUI.text('PrivacyInserted', { code }));
+          title.focus();
+        } catch (error) {
+          if (error.status === 401) onUnauthed();
+          else showErr(PagesUI.text('PrivacyFailed'));
+        } finally { button.disabled = false; }
       }
       function beginLifecycle() {
         // A confirmed dispatch owns even a refusal. Earlier revision reads
@@ -1107,6 +1196,14 @@
             throw new Error(SiteLanguage.text('PrepInvalid'));
           }
           editableLocales = prepareLocale ? [prepareLocale] : language.locales;
+          if (KEY === 'privacy') {
+            $('legalNote').textContent = PagesUI.text('PrivacyNote');
+            for (const locale of editableLocales) {
+              const button = $(locale + 'PrivacyExample');
+              button.hidden = false;
+              button.addEventListener('click', () => insertExample(locale, button));
+            }
+          }
           if (prepareLocale) $('pagesBack').href += '?prepareLocale=' + prepareLocale;
           SiteLanguage.tabs(document.querySelector('[role="tablist"]'), language, tabsApi, prepareLocale);
           if (prepareLocale) {

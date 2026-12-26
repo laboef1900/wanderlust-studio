@@ -584,6 +584,16 @@ against it; nothing here adds an unauthenticated surface.
   WordPress redirects (`uploader/src/redirects.ts`) are eligible only for DE-primary installs,
   and the `/en/…` entries only when EN is enabled — a 301 into a 404 is never emitted.
 
+### Privacy example
+
+The bilingual examples are static Markdown, not seeded pages. Admin-only settings supply
+defaults, not credentials. The form keeps personal and contractual details in the editor tab;
+after insertion the ordinary draft recovery, revision, backup and publication rules apply.
+Preview uses text nodes and inserted values are escaped for Markdown and HTML. The server
+rejects unresolved Privacy placeholders on publication, live saves and language activation.
+This is a completeness check, not legal validation. Only an admin can acknowledge a specific
+settings review; the reminder stores no form answers and cannot update page content.
+
 ### Site identity
 
 The [owner-approved contract](docs/superpowers/specs/2026-10-27-issue-273-site-identity-design.md)

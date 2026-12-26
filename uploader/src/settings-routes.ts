@@ -16,6 +16,7 @@ import { NavigationError } from './navigation.js';
 import { OnboardingError } from './onboarding.js';
 import { encodeVariant, normalizeProcessOptions, probeImage, type ImageProbe } from './pipeline.js';
 import { isPlainObject } from './request-guards.js';
+import { cleanupPeriods } from './retention-periods.js';
 import { routingEndpointUsable } from './routing-origins.js';
 import { SecretsError } from './secrets.js';
 import type { ServerContext } from './server-context.js';
@@ -116,6 +117,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       commentCheckDailyLimit: s.commentCheckDailyLimit,
       commentSpamWords: s.commentSpamWords, commentSpamWordsDefault: [...DEFAULT_COMMENT_SPAM_WORDS],
       analyticsEnabled: s.analyticsEnabled,
+      privacyReview: cfg.settings.privacyReview?.() ?? null, ...cleanupPeriods(),
       geocodingSearchUrl: s.geocodingSearchUrl,
       routingCarUrl: s.routingCarUrl, routingBikeUrl: s.routingBikeUrl, routingFootUrl: s.routingFootUrl,
     };
@@ -287,6 +289,18 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       return reply.code(400).send({ error: 'Settings must be a JSON object.' });
     }
     const b = req.body;
+    if (Object.hasOwn(b, 'acknowledgePrivacyReview')) {
+      if (Object.keys(b).length !== 1 || typeof b.acknowledgePrivacyReview !== 'string') {
+        return reply.code(400).send({ error: 'Acknowledge the privacy review with its version alone.' });
+      }
+      if (!cfg.settings.acknowledgePrivacyReview?.(b.acknowledgePrivacyReview)) {
+        return reply.code(409).send({
+          code: 'privacy_review_stale', error: 'The privacy review changed. Reload settings and review again.',
+          privacyReview: cfg.settings.privacyReview?.() ?? null,
+        });
+      }
+      return reply.send({ privacyReview: null });
+    }
     if (Object.hasOwn(b, 'aiApiKey')) return reply.code(400).send({ error: 'API keys are managed per provider.' });
     if (Object.hasOwn(b, 'aiProviders')) return reply.code(400).send({ error: 'Providers are managed with /ai-providers.' });
     const partial: Record<string, unknown> = {};

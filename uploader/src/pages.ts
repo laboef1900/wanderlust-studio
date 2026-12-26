@@ -8,6 +8,8 @@ import { namespaceOf, reservation } from '../../site/src/lib/reserved-routes.js'
 import { DEFAULT_NAVIGATION, validateNavigation, pageNavReferences, withoutPageNavigation, type Navigation, type PageNavReference } from '../../site/src/lib/navigation.js';
 import { lockContentNamespaces, registerMemoryClaims, memorySlugOwner, memoryStoryBodies } from './content-namespace.js';
 import { analyzeBodyContent } from './publish-gate.js';
+import { findPrivacyPlaceholder } from './page-privacy.js';
+import { ui } from '../../site/src/i18n/ui.js';
 import { publicPath } from './public-paths.js';
 import type { GalleryWarning } from '../public/gallery-photo-line.js';
 
@@ -21,7 +23,7 @@ export interface SavedPagePair extends StoredPagePair { galleryWarnings: Gallery
 export type PageRevisionSnapshot = Pick<PagePair, 'de' | 'en'>;
 export interface PageRevisionSummary { id: string; savedAt: Date; title: string }
 export interface PageRevision extends PageRevisionSummary { snapshot: PageRevisionSnapshot }
-export type PageErrorCode = 'conflict' | 'page_scope_changed' | 'invalid_page' | 'images_not_ready' | 'foreign_images' | 'unknown_page_kind' | 'reserved_slug' | 'page_slug_locked' | 'page_fixed' | 'not_found';
+export type PageErrorCode = 'conflict' | 'page_scope_changed' | 'invalid_page' | 'images_not_ready' | 'foreign_images' | 'unknown_page_kind' | 'reserved_slug' | 'page_slug_locked' | 'page_fixed' | 'not_found' | 'privacy_unresolved';
 export class PageError extends Error {
   constructor(message: string, public readonly code: PageErrorCode = 'invalid_page',
     public readonly owner?: { type: string; name: string }, public readonly locale?: Locale, public readonly foreignImages?: string[]) { super(message); }
@@ -133,6 +135,15 @@ export async function validatePublishedPage(pair: StoredPagePair, mode: Language
   for (const locale of mode.locales) {
     const row = pair[locale];
     if (pair.key !== 'about' && (!row.title.trim() || !row.bodyMarkdown.trim() || !row.slug)) throw new PageError(`${locale}: title, body and slug are required to publish.`, 'invalid_page', undefined, locale);
+    // Names the place only, never the text. Drafts and inactive languages never reach this.
+    const unresolved = pair.key === 'privacy' ? findPrivacyPlaceholder(row.title, row.bodyMarkdown) : null;
+    if (unresolved) {
+      const copy = ui.en;
+      throw new PageError(copy['editor.chrome.pagesPrivacyUnresolved']
+        .replace('{locale}', locale.toUpperCase())
+        .replace('{field}', copy[unresolved.field === 'title' ? 'editor.chrome.pagesPrivacyHeading' : 'editor.chrome.pagesPrivacyBody'])
+        .replace('{line}', String(unresolved.line)), 'privacy_unresolved', undefined, locale);
+    }
     const analyzed = await analyzeBodyContent(row.bodyMarkdown, row.images, imageOrigin, locale);
     if (analyzed.foreign.length) throw new PageError('Replace foreign body images with hosted photos before publishing.', 'foreign_images', undefined, locale, analyzed.foreign);
   }

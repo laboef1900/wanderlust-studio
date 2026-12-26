@@ -39,6 +39,8 @@ Shared state, all under the **`/data`** volume (bind-mounted from `./uploader/da
 - `backup/` — MDX export backups; `backup/db/` — gzipped Postgres dumps, incremental
   image archives and manifest-matched private GPX original archives.
 - `settings.json` — admin-configurable settings, including backup scheduling, image conversion/quality, and the AI provider registry (no secrets).
+- `settings.json.privacy-review` — a fingerprint of the comment, statistics, provider and cleanup
+  settings and an outstanding review ID, if any. Keep it with settings to preserve reminders.
 
 Plus the **`pgdata`** volume (Postgres data) and the **`osrm`** volume (routing control files,
 extracts and graphs; rebuildable, not backed up).

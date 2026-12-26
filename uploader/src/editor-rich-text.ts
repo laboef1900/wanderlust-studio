@@ -412,7 +412,17 @@ export function createRichEditor(options: RichEditorOptions): RichEditor {
       sourceNode('richSource', options, at, imageViews), sourceNode('richGallery', options, at, imageViews), provenance,
       // The extension's tokenizer registry mutates its Marked instance; giving
       // each editor its own avoids accumulating handlers across locale reloads.
-      Markdown.configure({ marked: new Marked() as unknown as typeof marked }),
+      Markdown.configure({ marked: new Marked({
+        // Privacy examples use an empty comment to break GFM autolinks.
+        // Display just the escaped punctuation; all other HTML stays inert source.
+        extensions: [{
+          name: 'literalPunctuation', level: 'inline',
+          tokenizer(source) {
+            const match = /^<!---->(&#(?:46|58|64);)/.exec(source);
+            if (match) return { type: 'text', raw: match[0], text: match[1] };
+          },
+        }],
+      }) as unknown as typeof marked }),
     ],
     editorProps: {
       attributes: { 'aria-label': options.copy.bodyLabel },

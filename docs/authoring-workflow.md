@@ -1007,8 +1007,19 @@ into the static site, so none of the switches below need a Publish or a rebuild.
 Admins open **Pages** (`/admin/pages.html`) to edit About, Contact, Privacy or Legal.
 The existing About editor is reused; old `/admin/about.html` bookmarks still select
 About. Its public paths stay fixed and it cannot be unpublished/deleted. Privacy
-and Legal are empty author-owned documents, not generated legal advice; their
-editor notice leaves the wording and applicable legal obligations with the owner.
+and Legal start empty. You are responsible for their wording and legal compliance.
+
+**Privacy → Insert example** opens a form for the selected language. Choose how the
+site is hosted, check the sections against your setup and supply any AI contract
+details from your provider. Preview the result before inserting. Shared answers
+carry over while this editor is open; enter translated details separately in each
+tab. Insertion asks before replacing text and never saves or publishes. Drafts can
+contain `[PLACEHOLDERS]` or `{{markers}}`; replace them before publishing or saving
+a live page. The error identifies the language, field and Markdown line.
+
+When statistics, comments, the AI check, its provider or a cleanup period changes,
+**Check your privacy page** appears on the Desk. Review the published wording in
+each language, then choose **Mark as done**. This never edits your page.
 
 Other kinds start as drafts. Choose each enabled locale's slug before first Publish;
 after that locale has been public the slug stays locked, including after unpublish.
