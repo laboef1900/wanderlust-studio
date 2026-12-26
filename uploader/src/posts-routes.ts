@@ -201,7 +201,7 @@ export function registerPostsRoutes(ctx: ServerContext): void {
   }
 
   app.post('/posts/draft/segments', {
-    bodyLimit: 256 * 1024,
+    bodyLimit: 1024 * 1024,
     onRequest: async (_req, reply) => { reply.header('Cache-Control', 'no-store'); },
     preHandler: requireAuth,
   }, async (req, reply) => {

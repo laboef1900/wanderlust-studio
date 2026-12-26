@@ -119,7 +119,13 @@ export const FOREIGN_EXAMPLES = 5;
  * read-only, so a handler listed here must never write. media-api.js keeps
  * the same list for its `canWrite` gate (pinned equal in media-api.test.ts).
  */
-export const READ_ONLY_POST_ROUTES: Readonly<Record<string, true>> = { '/media/lookup': true, '/media/status': true };
+export const READ_ONLY_POST_ROUTES: Readonly<Record<string, true>> = {
+  '/media/lookup': true,
+  '/media/status': true,
+  '/media/photo-analysis/lookup': true,
+  '/posts/draft/segments': true,
+  '/posts/draft/compile': true,
+};
 export const isReadOnlyPost = (method: string, url: string | undefined): boolean =>
   method === 'POST' && url !== undefined && Object.hasOwn(READ_ONLY_POST_ROUTES, url);
 

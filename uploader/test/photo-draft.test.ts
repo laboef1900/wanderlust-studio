@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { emptyMediaExif } from '../src/exif.js';
 import { memoryMediaStore, type MediaStore } from '../src/media-store.js';
 import {
+  extractExistingBodyImageUrls,
   formatPhotoId,
   isHeaderPhotoKey,
   parseFilenameCaptureTime,
@@ -357,6 +358,92 @@ describe('compilePhotoDraft: ID validation, Markdown builder, images maps, Mode 
     }, { media, imageBase: 'https://img.example' });
     expect(withPerson.placedIds).toEqual(['P002', 'P003']);
     expect(withPerson.unused.prominentPeople).toEqual([]);
+  });
+
+  it('does not let an excluded prominent-people photo knock out a clean photo in the same duplicate group', async () => {
+    const media = memoryMediaStore({ baseUrl: 'https://img.example' });
+    await seedPhoto(media, 'clean-shot');
+    await seedPhoto(media, 'portrait-shot');
+    const compiled = await compilePhotoDraft({
+      mode: 'new',
+      locale: 'en',
+      photos: [
+        { id: 'P001', key: 'clean-shot', analysis: { description: 'Clean landscape', quality: 3, duplicateGroup: 'b1:g1', peopleProminent: false } },
+        { id: 'P002', key: 'portrait-shot', analysis: { description: 'Close-up person', quality: 5, duplicateGroup: 'b1:g1', peopleProminent: true } },
+      ],
+      modelOutput: {
+        title: 'Trail',
+        excerpt: 'Sunny walk.',
+        blocks: [
+          { type: 'text', markdown: 'We followed the ridge.' },
+          { type: 'gallery', ids: ['P001', 'P002'] },
+        ],
+      },
+    }, { media, imageBase: 'https://img.example' });
+    expect(compiled.placedIds).toEqual(['P001']);
+    expect(compiled.unused.prominentPeople.map((u) => u.id)).toEqual(['P002']);
+    expect(compiled.unused.nearDuplicates).toEqual([]);
+  });
+
+  it('rejects H1 headings in Mode 1 prose and embeds CSP meta in srcdoc previewHtml', async () => {
+    const media = memoryMediaStore({ baseUrl: 'https://img.example' });
+    await seedPhoto(media, 'nyc-01');
+    await expect(compilePhotoDraft({
+      mode: 'new',
+      locale: 'en',
+      photos: [{ id: 'P001', key: 'nyc-01' }],
+      modelOutput: {
+        title: 'NYC',
+        excerpt: 'Teaser.',
+        blocks: [{ type: 'text', markdown: '# Forbidden H1\n\nBody.' }],
+      },
+    }, { media, imageBase: 'https://img.example' })).rejects.toMatchObject({ code: 'forbidden_markdown_syntax' });
+
+    const ok = await compilePhotoDraft({
+      mode: 'new',
+      locale: 'en',
+      photos: [{ id: 'P001', key: 'nyc-01' }],
+      modelOutput: {
+        title: 'NYC',
+        excerpt: 'Teaser.',
+        blocks: [{ type: 'text', markdown: '## Allowed H2\n\nBody.' }, { type: 'photo', id: 'P001', alt: 'Skyline' }],
+      },
+    }, { media, imageBase: 'https://img.example' });
+    expect(ok.previewHtml).toContain('http-equiv="Content-Security-Policy"');
+    expect(ok.previewHtml).toContain("img-src 'self' https://img.example");
+  });
+
+  it('Mode 2 rejects photos already present in existingBody, preserves CRLF verbatim, and ignores 4-space indented fences', async () => {
+    const media = memoryMediaStore({ baseUrl: 'https://img.example' });
+    await seedPhoto(media, 'existing-1');
+    await seedPhoto(media, 'new-1');
+
+    const crlfBody = 'Intro line.\r\n\r\n    ```gallery\r\n    indented-example\r\n\r\n![Already here](https://img.example/existing-1)';
+    expect([...extractExistingBodyImageUrls(crlfBody)]).toEqual(['https://img.example/existing-1']);
+    const segs = splitStorySegments(crlfBody);
+    expect(segs.length).toBe(3);
+
+    await expect(compilePhotoDraft({
+      mode: 'insert-photos',
+      locale: 'en',
+      existingBody: crlfBody,
+      photos: [{ id: 'P001', key: 'existing-1' }, { id: 'P002', key: 'new-1' }],
+      modelOutput: {
+        insertions: [{ afterSegment: 0, type: 'photo', id: 'P001', alt: 'Dup' }],
+      },
+    }, { media, imageBase: 'https://img.example' })).rejects.toMatchObject({ code: 'duplicate_photo_id' });
+
+    const compiled = await compilePhotoDraft({
+      mode: 'insert-photos',
+      locale: 'en',
+      existingBody: crlfBody,
+      photos: [{ id: 'P001', key: 'new-1' }],
+      modelOutput: {
+        insertions: [{ afterSegment: 0, type: 'photo', id: 'P001', alt: 'Fresh shot' }],
+      },
+    }, { media, imageBase: 'https://img.example' });
+    expect(compiled.mode2Verified).toBe(true);
+    expect(compiled.bodyMarkdown).toContain('Intro line.\r\n\r\n![Fresh shot](https://img.example/new-1)\r\n\r\n    ```gallery\r\n    indented-example');
   });
 
   it('Mode 2 (insert-photos) preserves existing text and existing photos verbatim and verifies in code', async () => {

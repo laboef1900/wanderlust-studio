@@ -14,9 +14,9 @@ import { MAX_GALLERY_TEXT } from '../public/gallery-photo-line.js';
 import { canonicalImagesMap, imageMarkdown, imagesMapError, type ImageMeta } from './body-content.js';
 import { loadGalleryMetadata } from './gallery-metadata.js';
 import type { MediaItem, MediaStore } from './media-store.js';
-import { isHeaderPhotoKey } from './photo-draft-dates.js';
+import { extractExistingBodyImageUrls, isHeaderPhotoKey } from './photo-draft-dates.js';
 import type { Locale, PostPair } from './posts.js';
-import { renderPreviewHtml } from './preview.js';
+import { previewCsp, renderPreviewHtml } from './preview.js';
 import { isPlainObject } from './request-guards.js';
 import { assertSafeKey } from './storage.js';
 
@@ -152,7 +152,18 @@ const DRAFT_FORBIDDEN = [
 const DRAFT_INVISIBLE = /(?![\u00ad\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/u;
 const DRAFT_VISIBLE = /[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
 const DRAFT_FRONT_MATTER = /^\uFEFF?(?:---|\+\+\+)[ \t]*$/;
+const DRAFT_H1_LINE = /^[ \t]*#[ \t]/m;
 const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+const UNSAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeAssignImages(target: Record<string, ImageMeta>, source: Readonly<Record<string, ImageMeta>>): void {
+  for (const [src, meta] of Object.entries(source)) {
+    if (UNSAFE_OBJ_KEYS.has(src)) {
+      throw new PhotoDraftError('invalid_request', `Unsafe image key "${src}"`);
+    }
+    Object.defineProperty(target, src, { value: meta, enumerable: true, writable: true, configurable: true });
+  }
+}
 
 function hasForbiddenSyntax(text: string): boolean {
   return DRAFT_INVISIBLE.test(text) || /\p{Cs}/u.test(text) || DRAFT_FORBIDDEN.some((re) => re.test(text));
@@ -200,8 +211,8 @@ function validateProseMarkdown(value: unknown): string {
   if (!DRAFT_VISIBLE.test(normalized) || normalized.length > MAX_BODY || CONTROL_CHARS.test(normalized)) {
     throw new PhotoDraftError('invalid_model_output', 'Text block markdown is empty or contains invalid characters');
   }
-  if (hasForbiddenSyntax(normalized) || DRAFT_FRONT_MATTER.test(normalized.split('\n', 1)[0] ?? '')) {
-    throw new PhotoDraftError('forbidden_markdown_syntax', 'Text block contains forbidden syntax (HTML, URLs, images, links, or fences)');
+  if (hasForbiddenSyntax(normalized) || DRAFT_FRONT_MATTER.test(normalized.split('\n', 1)[0] ?? '') || DRAFT_H1_LINE.test(normalized)) {
+    throw new PhotoDraftError('forbidden_markdown_syntax', 'Text block contains forbidden syntax (H1 headings, HTML, URLs, images, links, or fences)');
   }
   return normalized;
 }
@@ -238,13 +249,12 @@ function checkAllowedKeys(obj: Record<string, unknown>, required: readonly strin
 
 /**
  * Split an existing Markdown story into immutable top-level segments at blank
- * lines outside fenced code/gallery blocks. Preserves exact offsets into the
- * LF-normalized story so Mode 2 can insert photos between segments without
- * altering a single character of existing text.
+ * lines outside fenced code/gallery blocks. Preserves exact byte offsets into
+ * the original string (including CRLF/LF line endings) so Mode 2 can insert
+ * photos between segments without altering a single byte of existing text.
  */
 export function splitStorySegments(markdown: string): StorySegment[] {
-  const normalized = markdown.replace(/\r\n?/g, '\n');
-  if (!normalized.trim()) return [];
+  if (!markdown.trim()) return [];
   const segments: StorySegment[] = [];
   let offset = 0;
   let segStart: number | null = null;
@@ -252,32 +262,50 @@ export function splitStorySegments(markdown: string): StorySegment[] {
   let fenceChar = '';
   let fenceLen = 0;
 
-  const lines = normalized.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const lineStart = offset;
-    const lineEnd = offset + line.length;
-    offset = lineEnd + (i < lines.length - 1 ? 1 : 0);
+  // Preserve exact line break lengths (\r\n, \r, or \n) while scanning
+  const re = /\r\n|\r|\n/g;
+  const lineRanges: Array<{ start: number; end: number; next: number }> = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(markdown)) !== null) {
+    lineRanges.push({ start: last, end: m.index, next: m.index + m[0].length });
+    last = m.index + m[0].length;
+  }
+  if (last <= markdown.length) {
+    lineRanges.push({ start: last, end: markdown.length, next: markdown.length });
+  }
 
-    const stripped = line.replace(/^[ \t]*(?:>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+)*[ \t]*/, '');
+  for (const lr of lineRanges) {
+    const line = markdown.slice(lr.start, lr.end);
+    offset = lr.next;
+
+    // CommonMark allows at most 3 leading spaces (or blockquote markers) before a fence;
+    // 4+ spaces is an indented code block, never a fenced block.
+    const containerTrim = line.replace(/^(?:[ ]{0,3}>[ ]?)*[ ]{0,3}/, '');
+    const isIndentedCode = /^(?:[ ]{4}|\t)/.test(containerTrim);
+
     if (fenceChar) {
-      if (segStart === null) segStart = lineStart;
-      segEnd = lineEnd;
-      const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(stripped);
-      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
-        fenceChar = '';
-        fenceLen = 0;
+      if (segStart === null) segStart = lr.start;
+      segEnd = lr.end;
+      if (!isIndentedCode) {
+        const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(containerTrim);
+        if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+          fenceChar = '';
+          fenceLen = 0;
+        }
       }
       continue;
     }
 
-    const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(stripped);
-    if (openMatch && !(openMatch[1]![0] === '`' && openMatch[2]!.includes('`'))) {
-      if (segStart === null) segStart = lineStart;
-      segEnd = lineEnd;
-      fenceChar = openMatch[1]![0]!;
-      fenceLen = openMatch[1]!.length;
-      continue;
+    if (!isIndentedCode) {
+      const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(containerTrim);
+      if (openMatch && !(openMatch[1]![0] === '`' && openMatch[2]!.includes('`'))) {
+        if (segStart === null) segStart = lr.start;
+        segEnd = lr.end;
+        fenceChar = openMatch[1]![0]!;
+        fenceLen = openMatch[1]!.length;
+        continue;
+      }
     }
 
     if (line.trim() === '') {
@@ -286,22 +314,23 @@ export function splitStorySegments(markdown: string): StorySegment[] {
           index: segments.length,
           start: segStart,
           end: segEnd,
-          text: normalized.slice(segStart, segEnd),
+          text: markdown.slice(segStart, segEnd),
         });
         segStart = null;
       }
     } else {
-      if (segStart === null) segStart = lineStart;
-      segEnd = lineEnd;
+      if (segStart === null) segStart = lr.start;
+      segEnd = lr.end;
     }
   }
+  void offset;
 
   if (segStart !== null) {
     segments.push({
       index: segments.length,
       start: segStart,
       end: segEnd,
-      text: normalized.slice(segStart, segEnd),
+      text: markdown.slice(segStart, segEnd),
     });
   }
   return segments;
@@ -347,11 +376,17 @@ interface ResolvedCatalogPhoto {
 
 /**
  * Pick the highest-quality representative for each near-duplicate group
- * (tie-breaking by earliest chronological order).
+ * (tie-breaking by earliest chronological order), considering ONLY photos not
+ * excluded by prominent-people filtering so an excluded portrait never knocks
+ * out a clean photo in the same group.
  */
-function pickBestDuplicateIds(catalog: readonly ResolvedCatalogPhoto[]): Map<string, string> {
+function pickBestDuplicateIds(
+  catalog: readonly ResolvedCatalogPhoto[],
+  isExcludedForPeople: (entry: ResolvedCatalogPhoto) => boolean,
+): Map<string, string> {
   const best = new Map<string, ResolvedCatalogPhoto>();
   for (const entry of catalog) {
+    if (isExcludedForPeople(entry)) continue;
     const group = typeof entry.analysis.duplicateGroup === 'string' ? entry.analysis.duplicateGroup.trim() : '';
     if (!group) continue;
     const prev = best.get(group);
@@ -538,7 +573,6 @@ function syntheticPreviewPair(
   images: { de: Record<string, ImageMeta>; en: Record<string, ImageMeta> },
   meta?: PhotoDraftPreviewMeta,
 ): PostPair {
-  const now = new Date();
   const emptyLocale = (loc: Locale) => ({
     locale: loc,
     slug: 'preview-draft',
@@ -551,9 +585,9 @@ function syntheticPreviewPair(
     status: 'draft' as const,
   });
   const dateStr = typeof meta?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(meta.date)
-    ? meta.date : now.toISOString().slice(0, 10);
+    ? meta.date : '';
   const countryCode = typeof meta?.countryCode === 'string' && /^[A-Za-z]{2}$/.test(meta.countryCode)
-    ? meta.countryCode.toUpperCase() : 'XX';
+    ? meta.countryCode.toUpperCase() : '';
   const region = typeof meta?.region === 'string' && ['europe', 'asia', 'africa', 'north-america', 'south-america', 'oceania', 'antarctica'].includes(meta.region)
     ? meta.region as PostPair['shared']['region'] : 'europe';
   return {
@@ -568,6 +602,17 @@ function syntheticPreviewPair(
     de: emptyLocale('de'),
     en: emptyLocale('en'),
   };
+}
+
+function withSrcdocCspMeta(html: string, imageBase: string): string {
+  // frame-ancestors is ignored/warned in <meta> CSP; strip it while keeping img-src / default-src.
+  const metaPolicy = previewCsp(imageBase)
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part && !part.startsWith('frame-ancestors'))
+    .join('; ');
+  const escaped = metaPolicy.replaceAll('"', '&quot;');
+  return html.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${escaped}">`);
 }
 
 /**
@@ -599,7 +644,7 @@ export async function compilePhotoDraft(
       : [],
   );
 
-  // Validate existingImages if provided
+  // Validate existingImages if provided (prototype-safe copy)
   const imagesDe: Record<string, ImageMeta> = {};
   const imagesEn: Record<string, ImageMeta> = {};
   if (input.existingImages !== undefined) {
@@ -611,7 +656,7 @@ export async function compilePhotoDraft(
       if (rawMap === undefined) continue;
       const err = imagesMapError(rawMap);
       if (err) throw new PhotoDraftError('invalid_request', `existingImages.${loc}: ${err}`);
-      Object.assign(target, canonicalImagesMap(rawMap));
+      safeAssignImages(target, canonicalImagesMap(rawMap));
     }
   }
 
@@ -661,13 +706,13 @@ export async function compilePhotoDraft(
     catalogById.set(raw.id, entry);
   }
 
-  const bestDuplicateIds = pickBestDuplicateIds(catalog);
+  const isExcludedForPeople = (entry: ResolvedCatalogPhoto): boolean =>
+    entry.analysis.peopleProminent === true && !allowPeople.has(entry.id);
+
+  const bestDuplicateIds = pickBestDuplicateIds(catalog, isExcludedForPeople);
   const placedIds: string[] = [];
   const placedSet = new Set<string>();
   const usedDuplicateGroups = new Set<string>();
-
-  const isExcludedForPeople = (entry: ResolvedCatalogPhoto): boolean =>
-    entry.analysis.peopleProminent === true && !allowPeople.has(entry.id);
 
   const isExcludedForDuplicate = (entry: ResolvedCatalogPhoto): boolean => {
     const group = entry.analysis.duplicateGroup;
@@ -683,8 +728,8 @@ export async function compilePhotoDraft(
     placedSet.add(id);
     if (entry.analysis.duplicateGroup) usedDuplicateGroups.add(entry.analysis.duplicateGroup);
     const pair = buildImageEntries(entry.item, locale, singleAlt);
-    imagesDe[entry.item.src] = pair.de;
-    imagesEn[entry.item.src] = pair.en;
+    safeAssignImages(imagesDe, { [entry.item.src]: pair.de });
+    safeAssignImages(imagesEn, { [entry.item.src]: pair.en });
     return entry;
   };
 
@@ -725,12 +770,24 @@ export async function compilePhotoDraft(
     if (typeof input.existingBody !== 'string' || !input.existingBody.trim()) {
       throw new PhotoDraftError('invalid_request', 'existingBody is required in insert-photos mode');
     }
-    const originalNormalized = input.existingBody.replace(/\r\n?/g, '\n');
-    const segments = splitStorySegments(originalNormalized);
+    const originalBody = input.existingBody;
+    const eol = originalBody.includes('\r\n') ? '\r\n' : '\n';
+    const existingUrls = extractExistingBodyImageUrls(originalBody);
+    const segments = splitStorySegments(originalBody);
     if (segments.length === 0) {
       throw new PhotoDraftError('invalid_request', 'existingBody has no text segments');
     }
     const validated = validateInsertOutput(input.modelOutput, segments.length, catalogById);
+    // Reject insertions referencing any photo already present in the existing story
+    for (const ins of validated.insertions) {
+      const idsToCheck = ins.type === 'photo' ? [ins.id] : ins.ids;
+      for (const id of idsToCheck) {
+        const entry = catalogById.get(id)!;
+        if (existingUrls.has(entry.item.src)) {
+          throw new PhotoDraftError('duplicate_photo_id', `Photo "${id}" is already present in the existing story`);
+        }
+      }
+    }
     warnings = validated.warnings;
 
     // Group compiled insertion markdown by target segment boundary
@@ -747,7 +804,7 @@ export async function compilePhotoDraft(
           const accepted = acceptPhoto(id);
           if (accepted) srcs.push(accepted.item.src);
         }
-        if (srcs.length > 0) md = buildGalleryMarkdown(srcs);
+        if (srcs.length > 0) md = buildGalleryMarkdown(srcs).replace(/\n/g, eol);
       }
       if (!md) continue;
       const list = byAnchor.get(ins.afterSegment) ?? [];
@@ -755,16 +812,16 @@ export async function compilePhotoDraft(
       byAnchor.set(ins.afterSegment, list);
     }
 
-    // Splice insertions at exact offsets in originalNormalized and record every inserted span
+    // Splice insertions at exact offsets in originalBody and record every inserted span
     const points: Array<{ offset: number; prefix: string; suffix: string; blocks: string[] }> = [];
     const beforeFirst = byAnchor.get(-1);
     if (beforeFirst && beforeFirst.length > 0) {
-      points.push({ offset: segments[0]!.start, prefix: '', suffix: '\n\n', blocks: beforeFirst });
+      points.push({ offset: segments[0]!.start, prefix: '', suffix: `${eol}${eol}`, blocks: beforeFirst });
     }
     for (const seg of segments) {
       const afterSeg = byAnchor.get(seg.index);
       if (afterSeg && afterSeg.length > 0) {
-        points.push({ offset: seg.end, prefix: '\n\n', suffix: '', blocks: afterSeg });
+        points.push({ offset: seg.end, prefix: `${eol}${eol}`, suffix: '', blocks: afterSeg });
       }
     }
 
@@ -772,20 +829,20 @@ export async function compilePhotoDraft(
     let out = '';
     let origCursor = 0;
     for (const point of points) {
-      out += originalNormalized.slice(origCursor, point.offset);
-      const insertedText = `${point.prefix}${point.blocks.join('\n\n')}${point.suffix}`;
+      out += originalBody.slice(origCursor, point.offset);
+      const insertedText = `${point.prefix}${point.blocks.join(`${eol}${eol}`)}${point.suffix}`;
       const spanStart = out.length;
       out += insertedText;
       insertedSpans.push({ start: spanStart, end: out.length, markdown: insertedText });
       origCursor = point.offset;
     }
-    out += originalNormalized.slice(origCursor);
+    out += originalBody.slice(origCursor);
     compiledBody = out;
 
     if (compiledBody.length > MAX_BODY) {
       throw new PhotoDraftError('invalid_model_output', 'Compiled body exceeds maximum length');
     }
-    mode2Verified = verifyMode2Preservation(originalNormalized, compiledBody, insertedSpans);
+    mode2Verified = verifyMode2Preservation(originalBody, compiledBody, insertedSpans);
     if (!mode2Verified) {
       throw new PhotoDraftError('mode2_text_modified', 'Existing story text verification failed');
     }
@@ -832,7 +889,10 @@ export async function compilePhotoDraft(
   const images = { de: imagesDe, en: imagesEn };
   const previewPair = syntheticPreviewPair(locale, previewTitle, previewExcerpt, compiledBody, images, input.previewMeta);
   const galleryMetadata = await loadGalleryMetadata(previewPair, deps.media, deps.imageBase);
-  const previewHtml = await renderPreviewHtml(previewPair, locale, deps.imageBase, galleryMetadata[locale]);
+  const previewHtml = withSrcdocCspMeta(
+    await renderPreviewHtml(previewPair, locale, deps.imageBase, galleryMetadata[locale]),
+    deps.imageBase,
+  );
 
   return {
     mode,

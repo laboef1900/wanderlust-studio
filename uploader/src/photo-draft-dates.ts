@@ -88,6 +88,55 @@ export function isHeaderPhotoKey(key: string): boolean {
   return /^header-/i.test(basenameOf(key));
 }
 
+/**
+ * Extract all image URLs already referenced in a Markdown body (both inline
+ * `![alt](src)` images and photo lines inside ```gallery fences) so Mode 2
+ * never inserts a photo that is already in the story.
+ */
+export function extractExistingBodyImageUrls(markdown: string): Set<string> {
+  const urls = new Set<string>();
+  if (typeof markdown !== 'string' || !markdown) return urls;
+  const normalized = markdown.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  let fenceChar = '';
+  let fenceLen = 0;
+  let inGallery = false;
+
+  for (const line of lines) {
+    const containerTrim = line.replace(/^(?:[ ]{0,3}>[ ]?)*[ ]{0,3}/, '');
+    if (fenceChar) {
+      const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(containerTrim);
+      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+        inGallery = false;
+        continue;
+      }
+      if (inGallery) {
+        const raw = (line.split('|', 1)[0] ?? '').trim();
+        if (raw && !raw.startsWith('#')) {
+          urls.add(raw.replace(/-\d+\.(?:avif|webp|jpeg)$/i, ''));
+        }
+      }
+      continue;
+    }
+
+    const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(containerTrim);
+    if (openMatch && !(openMatch[1]![0] === '`' && openMatch[2]!.includes('`'))) {
+      fenceChar = openMatch[1]![0]!;
+      fenceLen = openMatch[1]!.length;
+      inGallery = openMatch[2]!.trim().toLowerCase().split(/\s+/, 1)[0] === 'gallery';
+      continue;
+    }
+
+    // Inline Markdown images: ![alt](url) or ![alt](url "title")
+    for (const m of line.matchAll(/!\[(?:\\.|[^\]])*\]\(\s*<?([^\s)>]+)>?(?:\s+[^)]*)?\)/g)) {
+      if (m[1]) urls.add(m[1].replace(/-\d+\.(?:avif|webp|jpeg)$/i, ''));
+    }
+  }
+  return urls;
+}
+
 interface PatternSpec {
   re: RegExp;
   parse: (m: RegExpExecArray) => ParsedCaptureTime | null;

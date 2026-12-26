@@ -1513,10 +1513,11 @@ window.LLM = (function () {
   ];
 
   let openRouterPricingCache = null;
+  let openRouterPricingInFlight = null;
 
   /**
    * Fetch live per-token pricing from OpenRouter's public `/models` endpoint
-   * (zero inference cost, no API key required, cached per browser tab).
+   * (zero inference cost, no API key required, deduplicated and cached per tab).
    * Returns a Map<modelId, { isLocal: false, inputPerM, outputPerM }> or null.
    */
   async function fetchOpenRouterPricing(baseUrl, signal) {
@@ -1524,48 +1525,53 @@ window.LLM = (function () {
     try { url = new URL(String(baseUrl)); } catch (_) { return null; }
     if (url.origin !== 'https://openrouter.ai') return null;
     if (openRouterPricingCache) return openRouterPricingCache;
+    if (openRouterPricingInFlight) return openRouterPricingInFlight;
     url.pathname = url.pathname.replace(/\/+$/, '') + '/models';
-    const ctrl = new AbortController();
-    const cancel = () => ctrl.abort();
-    const timer = setTimeout(cancel, 10000);
-    if (signal) {
-      signal.addEventListener('abort', cancel, { once: true });
-      if (signal.aborted) cancel();
-    }
-    try {
-      const res = await fetch(url.href, {
-        signal: ctrl.signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-      });
-      if (!res.ok) return null;
-      const body = await res.json();
-      if (!body || !Array.isArray(body.data)) return null;
-      const map = new Map();
-      for (const entry of body.data) {
-        if (!entry || typeof entry.id !== 'string' || !entry.pricing || typeof entry.pricing !== 'object') continue;
-        const promptRate = Number(entry.pricing.prompt);
-        const completionRate = Number(entry.pricing.completion);
-        if (!Number.isFinite(promptRate) || promptRate < 0 || !Number.isFinite(completionRate) || completionRate < 0) continue;
-        map.set(entry.id, {
-          isLocal: false,
-          inputPerM: Number((promptRate * 1e6).toFixed(6)),
-          outputPerM: Number((completionRate * 1e6).toFixed(6)),
-        });
+    openRouterPricingInFlight = (async () => {
+      const ctrl = new AbortController();
+      const cancel = () => ctrl.abort();
+      const timer = setTimeout(cancel, 10000);
+      if (signal) {
+        signal.addEventListener('abort', cancel, { once: true });
+        if (signal.aborted) cancel();
       }
-      openRouterPricingCache = map;
-      return map;
-    } catch (_) {
-      return null;
-    } finally {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', cancel);
-    }
+      try {
+        const res = await fetch(url.href, {
+          signal: ctrl.signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        });
+        if (!res.ok) return null;
+        const body = await res.json();
+        if (!body || !Array.isArray(body.data)) return null;
+        const map = new Map();
+        for (const entry of body.data) {
+          if (!entry || typeof entry.id !== 'string' || !entry.pricing || typeof entry.pricing !== 'object') continue;
+          const promptRate = Number(entry.pricing.prompt);
+          const completionRate = Number(entry.pricing.completion);
+          if (!Number.isFinite(promptRate) || promptRate < 0 || !Number.isFinite(completionRate) || completionRate < 0) continue;
+          map.set(entry.id, {
+            isLocal: false,
+            inputPerM: Number((promptRate * 1e6).toFixed(6)),
+            outputPerM: Number((completionRate * 1e6).toFixed(6)),
+          });
+        }
+        if (map.size > 0) openRouterPricingCache = map;
+        return map.size > 0 ? map : null;
+      } catch (_) {
+        return null;
+      } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', cancel);
+        openRouterPricingInFlight = null;
+      }
+    })();
+    return openRouterPricingInFlight;
   }
 
   function pricingForModel(model, providerKind, dynamicPricing) {
     if (providerKind === 'lm-studio') return { isLocal: true, inputPerM: 0, outputPerM: 0 };
     if (typeof model !== 'string') return null;
     const trimmed = model.trim();
-    if (dynamicPricing && typeof dynamicPricing.get === 'function') {
+    if (providerKind === 'openrouter' && dynamicPricing && typeof dynamicPricing.get === 'function') {
       const exact = dynamicPricing.get(trimmed);
       if (exact) return exact;
     }

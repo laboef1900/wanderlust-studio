@@ -5585,8 +5585,6 @@ body.editor-page .editor-writing-surface .draft-start + .editor-card { margin-to
 .story-draft__unused-card { display: flex; gap: 0.5rem; align-items: flex-start; padding: 0.375rem; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
 .story-draft__unused-card img { width: 3.25rem; height: 2.5rem; object-fit: cover; border-radius: 3px; flex: none; }
 .story-draft__unused-info { min-width: 0; flex: 1; font-size: 0.75rem; line-height: 1.35; overflow-wrap: anywhere; }
-.story-draft__raw-fields { margin-top: 0.875rem; }
-.story-draft__raw-fields summary { cursor: pointer; font-size: 0.8125rem; font-weight: 600; margin-bottom: 0.5rem; }
 
 /* ---- publish dialog (story editor) ----
    The confirmation is where the published languages are chosen: a borderless

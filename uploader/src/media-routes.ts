@@ -248,6 +248,13 @@ export function registerMediaRoutes(ctx: ServerContext): void {
     } catch (error) {
       return reply.code(400).send({ error: error instanceof PhotoAnalysisCacheError ? error.message : 'invalid analysis entry' });
     }
+    // Verify every submitted key exists as a ready Media item before caching
+    for (const entry of entries) {
+      const item = await cfg.media.get(entry.key);
+      if (!item || item.status !== 'ready') {
+        return reply.code(400).send({ error: `media key "${entry.key}" does not exist or is not ready` });
+      }
+    }
     const stored = await photoAnalysisCache.store(entries, modelKey, promptVersion);
     return reply.send({ ok: true, stored });
   });
@@ -444,6 +451,7 @@ export function registerMediaRoutes(ctx: ServerContext): void {
         const deleted = await deleteMedia(storageDir, key, work);
         assertWorkWritable(work);
         await uploads.removeMedia(key, (client) => cfg.media.remove(key, client));
+        await photoAnalysisCache.deleteByKey(key).catch(() => {});
         if (deleted === 0 && item === null) return reply.code(404).send({ error: 'image not found' });
         return reply.send({ ok: true, deleted });
       });

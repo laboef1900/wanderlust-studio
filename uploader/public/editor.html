@@ -2947,15 +2947,38 @@
         // Mode 1: fills empty title, excerpt, body, optional empty titleImage,
         // and merges BOTH deImages & enImages. Mode 2: updates body (verbatim
         // existing text + inserted photos), optional empty titleImage, and
-        // merges BOTH deImages & enImages. Never saves or publishes.
+        // merges BOTH deImages & enImages. Active locale's images are merged
+        // INSIDE commitFields' sourceTransaction so Visual mode refreshes image
+        // dimensions/metadata immediately. Never saves or publishes.
         commit: (locale, patch) => {
           const isInsert = patch.mode === 'insert-photos';
           const nextTitle = isInsert ? $(locale + 'Title').value : ($(locale + 'Title').value.trim() ? $(locale + 'Title').value : patch.title);
           const nextExcerpt = isInsert ? $(locale + 'Excerpt').value : ($(locale + 'Excerpt').value.trim() ? $(locale + 'Excerpt').value : patch.excerpt);
-          commitFields(locale, { title: nextTitle, excerpt: nextExcerpt, bodyMarkdown: patch.bodyMarkdown }, 'story-draft');
-          if (patch.images && typeof patch.images === 'object') {
-            if (patch.images.de && typeof patch.images.de === 'object') Object.assign(deImages, patch.images.de);
-            if (patch.images.en && typeof patch.images.en === 'object') Object.assign(enImages, patch.images.en);
+          const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']);
+          const safeMerge = (base, extra) => {
+            const merged = structuredClone(base);
+            if (extra && typeof extra === 'object') {
+              for (const [k, v] of Object.entries(extra)) {
+                if (!unsafeKeys.has(k)) Object.defineProperty(merged, k, { value: structuredClone(v), enumerable: true, writable: true, configurable: true });
+              }
+            }
+            return merged;
+          };
+          const activeImages = locale === 'de' ? deImages : enImages;
+          const otherLocale = locale === 'de' ? 'en' : 'de';
+          const otherImages = otherLocale === 'de' ? deImages : enImages;
+          const hasImagePatch = Boolean(patch.images && typeof patch.images === 'object');
+          const mergedActive = hasImagePatch ? safeMerge(activeImages, patch.images[locale]) : undefined;
+          commitFields(locale, {
+            title: nextTitle,
+            excerpt: nextExcerpt,
+            bodyMarkdown: patch.bodyMarkdown,
+            ...(hasImagePatch ? { images: mergedActive } : {}),
+          }, 'story-draft');
+          if (hasImagePatch && patch.images[otherLocale] && typeof patch.images[otherLocale] === 'object') {
+            for (const [k, v] of Object.entries(patch.images[otherLocale])) {
+              if (!unsafeKeys.has(k)) Object.defineProperty(otherImages, k, { value: structuredClone(v), enumerable: true, writable: true, configurable: true });
+            }
           }
           if (patch.titleImage && !titleImages[locale]?.get()) {
             titleImages[locale].set(patch.titleImage);

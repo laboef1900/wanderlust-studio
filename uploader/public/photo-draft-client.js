@@ -13,9 +13,63 @@ window.PhotoDraftClient = (function () {
   'use strict';
 
   const PAGE_SIZE = 200;
+  const MAX_PHOTOS = 500;
   const DEFAULT_BATCH_SIZE = 6;
   const VISION_MAX_EDGE = 640;
   const PROMPT_VERSION = 1;
+  const hasOwn = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+
+  // Deterministic 32-bit FNV-1a hex hash for per-batch duplicateGroup scoping so
+  // "group-1" in batch 1 never collides with "group-1" in batch 2.
+  function batchScopeId(keys) {
+    let hash = 0x811c9dc5;
+    const joined = [...keys].sort().join('\0');
+    for (let i = 0; i < joined.length; i++) {
+      hash ^= joined.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return 'b' + hash.toString(16).padStart(8, '0');
+  }
+
+  function extractExistingBodyImageUrls(markdown) {
+    const urls = new Set();
+    if (typeof markdown !== 'string' || !markdown) return urls;
+    const normalized = markdown.replace(/\r\n?/g, '\n');
+    const lines = normalized.split('\n');
+    let fenceChar = '';
+    let fenceLen = 0;
+    let inGallery = false;
+    for (const line of lines) {
+      const containerTrim = line.replace(/^(?:[ ]{0,3}>[ ]?)*[ ]{0,3}/, '');
+      if (fenceChar) {
+        const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(containerTrim);
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+          fenceChar = '';
+          fenceLen = 0;
+          inGallery = false;
+          continue;
+        }
+        if (inGallery) {
+          const raw = (line.split('|', 1)[0] || '').trim();
+          if (raw && !raw.startsWith('#')) {
+            urls.add(raw.replace(/-\d+\.(?:avif|webp|jpeg)$/i, ''));
+          }
+        }
+        continue;
+      }
+      const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(containerTrim);
+      if (openMatch && !(openMatch[1][0] === '`' && openMatch[2].includes('`'))) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        inGallery = openMatch[2].trim().toLowerCase().split(/\s+/, 1)[0] === 'gallery';
+        continue;
+      }
+      for (const m of line.matchAll(/!\[(?:\\.|[^\]])*\]\(\s*<?([^\s)>]+)>?(?:\s+[^)]*)?\)/g)) {
+        if (m[1]) urls.add(m[1].replace(/-\d+\.(?:avif|webp|jpeg)$/i, ''));
+      }
+    }
+    return urls;
+  }
 
   const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -206,14 +260,20 @@ window.PhotoDraftClient = (function () {
   }
 
   /**
-   * Select the highest-quality representative per near-duplicate group,
-   * returning the drafting-ready eligible photos and pre-excluded sets.
+   * Select the highest-quality representative per near-duplicate group
+   * (excluding prominent-people shots first so an excluded portrait never
+   * knocks out a clean photo in the same duplicate group), returning the
+   * drafting-ready eligible photos and pre-excluded sets.
    */
-  function prepareDraftCatalog(photos, analysesByKey, allowPeopleIds) {
-    const allowed = new Set(Array.isArray(allowPeopleIds) ? allowPeopleIds : []);
+  function prepareDraftCatalog(photos, analysesByKey, allowPeopleKeysOrIds) {
+    const allowed = new Set(Array.isArray(allowPeopleKeysOrIds) ? allowPeopleKeysOrIds : []);
+    const isExcludedPeople = (photo, analysis) =>
+      Boolean(analysis && analysis.peopleProminent === true && !allowed.has(photo.key) && !allowed.has(photo.photoId));
+
     const bestDup = new Map();
     photos.forEach((photo, order) => {
-      const analysis = analysesByKey[photo.key];
+      const analysis = hasOwn(analysesByKey, photo.key) ? analysesByKey[photo.key] : null;
+      if (isExcludedPeople(photo, analysis)) return;
       const group = analysis && typeof analysis.duplicateGroup === 'string' ? analysis.duplicateGroup.trim() : '';
       if (!group) return;
       const quality = analysis && typeof analysis.quality === 'number' ? analysis.quality : 3;
@@ -227,8 +287,8 @@ window.PhotoDraftClient = (function () {
     const excludedPeople = [];
     const excludedDuplicates = [];
     for (const photo of photos) {
-      const analysis = analysesByKey[photo.key] || null;
-      if (analysis && analysis.peopleProminent === true && !allowed.has(photo.photoId)) {
+      const analysis = hasOwn(analysesByKey, photo.key) ? analysesByKey[photo.key] : null;
+      if (isExcludedPeople(photo, analysis)) {
         excludedPeople.push({ photo, analysis });
         continue;
       }
@@ -271,8 +331,8 @@ window.PhotoDraftClient = (function () {
       onProgress,
     } = opts;
 
-    const analyses = { ...existingAnalyses };
-    const missingForLookup = photos.map((p) => p.key).filter((k) => !analyses[k]);
+    const analyses = Object.assign(Object.create(null), existingAnalyses);
+    const missingForLookup = photos.map((p) => p.key).filter((k) => !hasOwn(analyses, k));
     if (missingForLookup.length > 0 && typeof lookupCache === 'function') {
       const hits = await lookupCache(missingForLookup, modelKey, promptVersion, signal);
       if (hits && typeof hits === 'object') {
@@ -282,7 +342,7 @@ window.PhotoDraftClient = (function () {
       }
     }
 
-    const toAnalyze = photos.filter((p) => !analyses[p.key]);
+    const toAnalyze = photos.filter((p) => !hasOwn(analyses, p.key));
     const batches = chunk(toAnalyze, batchSize);
     const failedBatches = [];
     let completedBatches = 0;
@@ -339,10 +399,16 @@ window.PhotoDraftClient = (function () {
           notesHint,
           signal,
         });
+        const scope = batchScopeId(batch.map((p) => p.key));
         const toStore = [];
         for (const photo of batch) {
-          const res = batchResults[photo.photoId];
-          if (!res) throw new Error('Vision batch response missing photo ' + photo.photoId);
+          const rawRes = hasOwn(batchResults, photo.photoId) ? batchResults[photo.photoId] : null;
+          if (!rawRes) throw new Error('Vision batch response missing photo ' + photo.photoId);
+          // Scope non-null duplicateGroup to this batch so independent batches never collide.
+          const scopedGroup = rawRes.duplicateGroup
+            ? (scope + ':' + String(rawRes.duplicateGroup)).slice(0, 80)
+            : null;
+          const res = { ...rawRes, duplicateGroup: scopedGroup };
           analyses[photo.key] = res;
           toStore.push({ key: photo.key, ...res });
         }
@@ -388,10 +454,12 @@ window.PhotoDraftClient = (function () {
 
   return {
     PAGE_SIZE,
+    MAX_PHOTOS,
     DEFAULT_BATCH_SIZE,
     VISION_MAX_EDGE,
     PROMPT_VERSION,
     isHeaderPhotoKey,
+    extractExistingBodyImageUrls,
     parseFilenameCaptureTime,
     resolveCaptureTime,
     formatPhotoId,

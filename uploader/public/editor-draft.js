@@ -286,18 +286,38 @@ window.EditorDraft = (function () {
       return Boolean(op && op.folder !== '');
     }
 
+    const hasOwn = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+    const maxPhotosLimit = () => (window.PhotoDraftClient && window.PhotoDraftClient.MAX_PHOTOS) || 500;
+
+    function pruneFailedBatches(op) {
+      if (!op || !Array.isArray(op.failedBatches) || op.failedBatches.length === 0) return;
+      op.failedBatches = op.failedBatches
+        .map((batch) => ({ ...batch, photos: batch.photos.filter((p) => op.selectedKeys.has(p.key)) }))
+        .filter((batch) => batch.photos.length > 0);
+    }
+
     function showControls() {
       const reviewing = !!shown;
-      const hasRetry = Boolean(opening && opening.failedBatches && opening.failedBatches.length > 0 && !reviewing);
-      generateButton.hidden = reviewing || !opening || !opening.available;
+      const chosenCount = opening ? selectedFolderPhotos(opening).length : 0;
+      const uncachedCount = opening && hasActiveFolder(opening)
+        ? selectedFolderPhotos(opening).filter((p) => !hasOwn(opening.analyses, p.key)).length
+        : 0;
       const folderBlocked = Boolean(
         opening && hasActiveFolder(opening) && (
           opening.folderLoading ||
-          selectedFolderPhotos(opening).length === 0 ||
-          opening.visionUnsupported
+          chosenCount === 0 ||
+          chosenCount > maxPhotosLimit() ||
+          opening.visionUnsupported ||
+          (uncachedCount > 0 && (!opening.visionPrepared || Boolean(opening.visionConfigError)))
         ),
       );
       const mode2NeedsFolder = Boolean(opening && opening.mode === 'insert-photos' && !hasActiveFolder(opening));
+      if (opening) pruneFailedBatches(opening);
+      const hasRetry = Boolean(
+        opening && opening.available && !folderBlocked && !mode2NeedsFolder &&
+        opening.failedBatches && opening.failedBatches.length > 0 && !reviewing,
+      );
+      generateButton.hidden = reviewing || !opening || !opening.available;
       generateButton.disabled = !opening || !opening.prepared || folderBlocked || mode2NeedsFolder;
       if (retryButton) {
         retryButton.hidden = !hasRetry;
@@ -517,9 +537,11 @@ window.EditorDraft = (function () {
       const chosen = selectedFolderPhotos(op);
       if (!hasActiveFolder(op) || chosen.length === 0 || op.folderLoading) {
         confirmBox.hidden = true;
+        showControls();
         return;
       }
-      const cachedCount = chosen.filter((p) => Boolean(op.analyses[p.key])).length;
+      const maxPhotos = maxPhotosLimit();
+      const cachedCount = chosen.filter((p) => hasOwn(op.analyses, p.key)).length;
       const uncachedCount = chosen.length - cachedCount;
       $('draftConfirmPhotos').textContent = text('draftConfirmPhotos', {
         total: chosen.length, uncached: uncachedCount, cached: cachedCount,
@@ -533,7 +555,19 @@ window.EditorDraft = (function () {
         ? text('draftConfirmDraft', { provider: d.providerName, kind: d.providerKind, model: d.model })
         : '';
       op.visionUnsupported = Boolean(uncachedCount > 0 && v && window.LLM.isKnownTextOnlyModel(v.model));
-      if (op.visionUnsupported) {
+
+      if (chosen.length > maxPhotos) {
+        $('draftConfirmCost').textContent = text('draftFolderTooMany', { max: maxPhotos, count: chosen.length });
+        confirmCheckRow.hidden = true;
+        confirmCheck.checked = false;
+        say(text('draftFolderTooMany', { max: maxPhotos, count: chosen.length }), 'error');
+      } else if (uncachedCount > 0 && (op.visionConfigError || !v)) {
+        const [message, settings] = errorMessage(op.visionConfigError || failure('draft_config'));
+        $('draftConfirmCost').textContent = message;
+        confirmCheckRow.hidden = true;
+        confirmCheck.checked = false;
+        say(message, 'config', settings);
+      } else if (op.visionUnsupported) {
         $('draftConfirmCost').textContent = text('draftVisionUnsupported', { model: v.model });
         confirmCheckRow.hidden = true;
         confirmCheck.checked = false;
@@ -567,13 +601,20 @@ window.EditorDraft = (function () {
       showControls();
     }
 
+    function folderSummaryText(op) {
+      const total = op.storyPhotos.length;
+      const selected = selectedFolderPhotos(op).length;
+      const parts = [text('draftFolderSummary', { selected, total })];
+      if (op.skippedNotReady > 0) parts.push(text('draftFolderSkipped', { count: op.skippedNotReady }));
+      if (op.skippedAlreadyInStory > 0) parts.push(text('draftFolderAlreadyInStory', { count: op.skippedAlreadyInStory }));
+      return parts.join(' · ');
+    }
+
     function renderFolderGrid(op) {
       if (!folderBody || !folderThumbs) return;
       const total = op.storyPhotos.length;
-      const selected = selectedFolderPhotos(op).length;
       folderBody.hidden = total === 0 && op.headerPhotos.length === 0;
-      folderSummary.textContent = text('draftFolderSummary', { selected, total }) +
-        (op.skippedNotReady > 0 ? ' · ' + text('draftFolderSkipped', { count: op.skippedNotReady }) : '');
+      folderSummary.textContent = folderSummaryText(op);
       folderThumbs.replaceChildren();
       for (const photo of op.storyPhotos) {
         const checked = op.selectedKeys.has(photo.key);
@@ -590,9 +631,9 @@ window.EditorDraft = (function () {
         box.addEventListener('change', () => {
           if (box.checked) op.selectedKeys.add(photo.key);
           else op.selectedKeys.delete(photo.key);
+          pruneFailedBatches(op);
           card.className = 'story-draft__thumb' + (box.checked ? '' : ' story-draft__thumb--deselected');
-          folderSummary.textContent = text('draftFolderSummary', { selected: selectedFolderPhotos(op).length, total }) +
-            (op.skippedNotReady > 0 ? ' · ' + text('draftFolderSkipped', { count: op.skippedNotReady }) : '');
+          folderSummary.textContent = folderSummaryText(op);
           confirmCheck.checked = false;
           updateConfirmPanel(op);
         });
@@ -662,13 +703,22 @@ window.EditorDraft = (function () {
 
     async function storeAnalysisCache(entries, modelKey, promptVersion, signal) {
       if (!entries.length || !modelKey) return;
-      await fetch('/media/photo-analysis/store', {
+      const res = await fetch('/media/photo-analysis/store', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
         signal,
         body: JSON.stringify({ modelKey, promptVersion, entries }),
       });
+      if (res.status === 401) { closeDialog(); options.on401(); }
+    }
+
+    async function maybeLoadOpenRouterPricing(op, signal) {
+      const orUrl = op.visionPrepared?.providerKind === 'openrouter' ? op.visionPrepared.baseUrl
+        : op.prepared?.providerKind === 'openrouter' ? op.prepared.baseUrl : null;
+      if (orUrl && !op.dynamicPricing && typeof window.LLM.fetchOpenRouterPricing === 'function') {
+        op.dynamicPricing = await window.LLM.fetchOpenRouterPricing(orUrl, signal);
+      }
     }
 
     async function loadSelectedFolder(op) {
@@ -679,8 +729,11 @@ window.EditorDraft = (function () {
       op.selectedKeys = new Set();
       op.selectedHeaderKey = '';
       op.skippedNotReady = 0;
+      op.skippedAlreadyInStory = 0;
       op.failedBatches = [];
-      op.analyses = {};
+      op.allowPeopleKeys = new Set();
+      op.analyses = Object.create(null);
+      op.visionConfigError = null;
       op.visionUnsupported = false;
       confirmCheck.checked = false;
       clearResult();
@@ -716,56 +769,69 @@ window.EditorDraft = (function () {
         }, controller.signal);
         if (op !== opening || controller.signal.aborted) return;
 
-        const partitioned = window.PhotoDraftClient.partitionFolderPhotos(items);
+        // In Mode 2, exclude photos already present in existingBody before assigning P001..PNNN IDs
+        let filteredItems = items;
+        if (op.mode === 'insert-photos' && typeof window.PhotoDraftClient.extractExistingBodyImageUrls === 'function') {
+          const existingUrls = window.PhotoDraftClient.extractExistingBodyImageUrls(options.snapshot().body);
+          if (existingUrls.size > 0) {
+            filteredItems = items.filter((item) => {
+              if (item && item.status === 'ready' && typeof item.src === 'string' && existingUrls.has(item.src)) {
+                op.skippedAlreadyInStory += 1;
+                return false;
+              }
+              return true;
+            });
+          }
+        }
+
+        const partitioned = window.PhotoDraftClient.partitionFolderPhotos(filteredItems);
         op.storyPhotos = partitioned.storyPhotos;
         op.headerPhotos = partitioned.headerPhotos;
         op.skippedNotReady = partitioned.skippedNotReady;
         op.selectedKeys = new Set(op.storyPhotos.map((p) => p.key));
-        op.selectedHeaderKey = !options.snapshot().hasTitleImage && op.headerPhotos.length ? op.headerPhotos[0].key : '';
+        // Opt-in in Mode 2; pre-selected only in Mode 1 when story has no titleImage yet
+        op.selectedHeaderKey = op.mode === 'new' && !options.snapshot().hasTitleImage && op.headerPhotos.length
+          ? op.headerPhotos[0].key : '';
         op.folderLoading = false;
 
         if (op.storyPhotos.length === 0) {
-          folderStatus.textContent = copy.draftFolderEmpty || '';
-          // Optionally fetch live OpenRouter pricing (zero cost, public /models)
-        const orUrl = op.visionPrepared?.providerKind === 'openrouter' ? op.visionPrepared.baseUrl
-          : op.prepared?.providerKind === 'openrouter' ? op.prepared.baseUrl : null;
-        if (orUrl && !op.dynamicPricing && typeof window.LLM.fetchOpenRouterPricing === 'function') {
-          op.dynamicPricing = await window.LLM.fetchOpenRouterPricing(orUrl, controller.signal);
-          if (op !== opening || controller.signal.aborted) return;
-        }
-        renderFolderGrid(op);
+          folderStatus.textContent = op.headerPhotos.length > 0
+            ? (copy.draftFolderHeadersOnly || copy.draftFolderEmpty || '')
+            : (copy.draftFolderEmpty || '');
+          renderFolderGrid(op);
           showControls();
           return;
         }
         folderStatus.textContent = '';
 
-        // Check persistent analysis cache for accurate cached/uncached count before confirmation
-        if (!op.visionPrepared) {
-          try {
-            const loadedVision = await readVisionConfig(controller.signal, () => op === opening && dialog.open);
-            if (loadedVision && !loadedVision.unauthorized) {
-              loadedVision.apiKey = null;
-              op.visionPrepared = loadedVision.prepared;
-            }
-          } catch (_) { /* Handled on generate if vision config is broken */ }
+        // Load vision config explicitly (never swallow failures — consent requires disclosing the provider)
+        try {
+          const loadedVision = await readVisionConfig(controller.signal, () => op === opening && dialog.open);
+          if (op !== opening || controller.signal.aborted) return;
+          if (loadedVision && loadedVision.unauthorized) { closeDialog(); options.on401(); return; }
+          if (loadedVision) {
+            loadedVision.apiKey = null;
+            op.visionPrepared = loadedVision.prepared;
+            op.visionConfigError = null;
+          }
+        } catch (err) {
+          if (op !== opening || controller.signal.aborted) return;
+          op.visionPrepared = null;
+          op.visionConfigError = err;
         }
         if (op !== opening || controller.signal.aborted) return;
+
         const mKey = modelCacheKey(op.visionPrepared);
         if (mKey) {
           const keys = op.storyPhotos.map((p) => p.key);
           for (const slice of window.PhotoDraftClient.chunk(keys, 500)) {
             const hits = await lookupAnalysisCache(slice, mKey, window.PhotoDraftClient.PROMPT_VERSION, controller.signal);
             if (op !== opening || controller.signal.aborted) return;
-            Object.assign(op.analyses, hits);
+            for (const [k, v] of Object.entries(hits)) op.analyses[k] = v;
           }
         }
-        // Optionally fetch live OpenRouter pricing (zero cost, public /models)
-        const orUrl = op.visionPrepared?.providerKind === 'openrouter' ? op.visionPrepared.baseUrl
-          : op.prepared?.providerKind === 'openrouter' ? op.prepared.baseUrl : null;
-        if (orUrl && !op.dynamicPricing && typeof window.LLM.fetchOpenRouterPricing === 'function') {
-          op.dynamicPricing = await window.LLM.fetchOpenRouterPricing(orUrl, controller.signal);
-          if (op !== opening || controller.signal.aborted) return;
-        }
+        await maybeLoadOpenRouterPricing(op, controller.signal);
+        if (op !== opening || controller.signal.aborted) return;
         renderFolderGrid(op);
         showControls();
       } catch (error) {
@@ -837,7 +903,11 @@ window.EditorDraft = (function () {
       const message = error && typeof error.message === 'string' ? error.message : '';
       if (error && error.code === 'vision_unsupported') return [text('draftVisionUnsupported', { model: opening?.visionPrepared?.model || '' }), true];
       if (error && error.code === 'mode2_text_modified') return [copy.draftMode2Mismatch || copy.draftInvalidOutput, false];
-      if (error && ['unknown_photo_id', 'duplicate_photo_id', 'forbidden_markdown_syntax', 'invalid_model_output', 'invalid_segment_index'].includes(error.code)) {
+      if (error && [
+        'unknown_photo_id', 'duplicate_photo_id', 'forbidden_markdown_syntax', 'invalid_model_output',
+        'invalid_segment_index', 'invalid_photo_catalog', 'photo_not_found', 'photo_not_ready',
+        'header_photo_forbidden', 'invalid_request',
+      ].includes(error.code)) {
         return [copy.draftCompileFailed || copy.draftInvalidOutput, false];
       }
       if (error && error.code === 'draft_missing_key') return [copy.draftMissingKey, true];
@@ -862,13 +932,17 @@ window.EditorDraft = (function () {
         if (loaded.unauthorized) { closeDialog(); options.on401(); return; }
         loaded.apiKey = null;
         disclose(loaded.prepared);
+        if (hasActiveFolder(op)) {
+          await maybeLoadOpenRouterPricing(op, controller.signal);
+          if (op !== opening || !dialog.open) return;
+        }
         if (!shown && !active && op.available) {
           say(copy.draftReady, 'ready');
           updateConfirmPanel(op);
           showControls();
         }
       } catch (error) {
-        if (op !== opening || !dialog.open) return;
+        if (op !== opening || !dialog.open || controller.signal.aborted) return;
         const [message, settings] = errorMessage(error);
         say(message, 'config', settings);
         showControls();
@@ -883,12 +957,12 @@ window.EditorDraft = (function () {
       release();
       clearResult();
       opening = {
-        token: 0, locale, mode, prepared: null, visionPrepared: null, available: false,
+        token: 0, locale, mode, prepared: null, visionPrepared: null, visionConfigError: null, available: false,
         candidates: [], photoItems: [], picked: new Set(),
         configController: null, folderListController: new AbortController(), folderLoadController: null,
-        folder: '', folderLoading: false, storyPhotos: [], headerPhotos: [], skippedNotReady: 0,
-        selectedKeys: new Set(), selectedHeaderKey: '', analyses: {}, failedBatches: [],
-        allowPeopleIds: new Set(), visionUnsupported: false,
+        folder: '', folderLoading: false, storyPhotos: [], headerPhotos: [], skippedNotReady: 0, skippedAlreadyInStory: 0,
+        selectedKeys: new Set(), selectedHeaderKey: '', analyses: Object.create(null), failedBatches: [],
+        allowPeopleKeys: new Set(), visionUnsupported: false, dynamicPricing: null,
       };
 
       const isInsert = mode === 'insert-photos';
@@ -989,10 +1063,10 @@ window.EditorDraft = (function () {
             const lbl = element('label', 'check-field');
             const box = document.createElement('input');
             box.type = 'checkbox';
-            box.checked = op.allowPeopleIds.has(item.id);
+            box.checked = op.allowPeopleKeys.has(item.key);
             box.addEventListener('change', () => {
-              if (box.checked) op.allowPeopleIds.add(item.id);
-              else op.allowPeopleIds.delete(item.id);
+              if (box.checked) op.allowPeopleKeys.add(item.key);
+              else op.allowPeopleKeys.delete(item.key);
             });
             lbl.append(box, element('span', '', copy.draftIncludePerson || 'Allow'));
             info.appendChild(lbl);
@@ -1021,6 +1095,11 @@ window.EditorDraft = (function () {
           previewHtml: compiled.previewHtml,
         },
       };
+      const isInsert = op.mode === 'insert-photos';
+      for (const id of ['draftResultTitleLabel', 'draftResultTitle', 'draftResultExcerptLabel', 'draftResultExcerpt']) {
+        const node = $(id);
+        if (node) node.hidden = isInsert;
+      }
       $('draftResultTitle').value = shown.output.title;
       $('draftResultExcerpt').value = shown.output.excerpt;
       $('draftResultBody').value = shown.output.bodyMarkdown;
@@ -1066,24 +1145,11 @@ window.EditorDraft = (function () {
       let visionApiKey = null;
 
       try {
-        const loadedDraft = await readConfig(request.controller.signal, () => current(request));
-        if (!loadedDraft || !current(request)) return;
-        if (loadedDraft.unauthorized) { closeDialog(); options.on401(); return; }
-        draftApiKey = loadedDraft.apiKey;
-        loadedDraft.apiKey = null;
-        if (!same(loadedDraft.prepared, op.prepared)) {
-          draftApiKey = null;
-          release();
-          disclose(loadedDraft.prepared);
-          say(copy.draftConfigChanged, 'ready', false, true);
-          focusGenerate();
-          return;
-        }
-
+        pruneFailedBatches(op);
         const targetPhotos = retryOnly && op.failedBatches.length
           ? op.failedBatches.flatMap((b) => b.photos)
           : chosen;
-        const needsVision = targetPhotos.some((p) => !op.analyses[p.key]);
+        const needsVision = targetPhotos.some((p) => !hasOwn(op.analyses, p.key));
         let visionPrepared = op.visionPrepared;
 
         if (needsVision) {
@@ -1092,8 +1158,19 @@ window.EditorDraft = (function () {
           if (loadedVision.unauthorized) { closeDialog(); options.on401(); return; }
           visionApiKey = loadedVision.apiKey;
           loadedVision.apiKey = null;
+          // Enforce vision provider consent: if vision provider/model changed since disclosure, stop and require re-confirmation.
+          if (!op.visionPrepared || !same(loadedVision.prepared, op.visionPrepared)) {
+            visionApiKey = null;
+            release();
+            op.visionPrepared = loadedVision.prepared;
+            op.visionConfigError = null;
+            confirmCheck.checked = false;
+            updateConfirmPanel(op);
+            say(copy.draftConfigChanged, 'ready', false, true);
+            focusGenerate();
+            return;
+          }
           visionPrepared = loadedVision.prepared;
-          op.visionPrepared = visionPrepared;
 
           if (window.LLM.isKnownTextOnlyModel(visionPrepared.model)) {
             const err = new Error('The configured model does not support image analysis (vision).');
@@ -1144,10 +1221,11 @@ window.EditorDraft = (function () {
           });
           visionApiKey = null;
           if (!current(request)) return;
-          Object.assign(op.analyses, batchResult.analyses);
+          for (const [k, v] of Object.entries(batchResult.analyses)) op.analyses[k] = v;
 
           if (batchResult.visionUnsupported) {
             op.visionUnsupported = true;
+            op.failedBatches = [];
             const err = new Error('Vision unsupported');
             err.code = 'vision_unsupported';
             throw err;
@@ -1173,20 +1251,47 @@ window.EditorDraft = (function () {
           op.failedBatches = [];
         }
 
-        // Step 3: Draft or place photos referencing ONLY short IDs P001..PNNN
-        say(copy.draftGenerating, 'generating', false, false);
-        const allowPeopleIds = [...op.allowPeopleIds];
+        // Map key-based people overrides to the current catalog's P001..PNNN IDs
+        const allowPeopleIds = chosen.filter((p) => op.allowPeopleKeys.has(p.key)).map((p) => p.photoId);
         const catalogPrep = window.PhotoDraftClient.prepareDraftCatalog(chosen, op.analyses, allowPeopleIds);
-        const promptPhotos = catalogPrep.eligible.length > 0
-          ? catalogPrep.eligible
-          : chosen.map((p) => ({
-            id: p.photoId,
-            captureIso: p.captureIso,
-            description: op.analyses[p.key]?.description || p.title || p.key,
-            scene: op.analyses[p.key]?.scene || '',
-            timeOfDay: op.analyses[p.key]?.timeOfDay || 'unknown',
-            quality: op.analyses[p.key]?.quality || 3,
-          }));
+        if (catalogPrep.eligible.length === 0) {
+          release();
+          renderUnusedSection(op, {
+            prominentPeople: catalogPrep.excludedPeople.map(({ photo, analysis }) => ({
+              id: photo.photoId, key: photo.key, src: photo.src, thumbSrc: photo.thumbSrc,
+              reason: 'prominent_people', detail: analysis?.description,
+            })),
+            nearDuplicates: catalogPrep.excludedDuplicates.map(({ photo, keptId }) => ({
+              id: photo.photoId, key: photo.key, src: photo.src, thumbSrc: photo.thumbSrc,
+              reason: 'near_duplicate', detail: keptId,
+            })),
+            unmatched: [],
+          });
+          result.hidden = false;
+          if (unusedDetails) unusedDetails.open = true;
+          say(copy.draftNoEligiblePhotos || copy.draftFolderEmpty, 'error');
+          focusGenerate();
+          return;
+        }
+        const promptPhotos = catalogPrep.eligible;
+
+        // Fetch drafting key ONLY right before Step 3 so it is never held across vision batches
+        say(copy.draftGenerating, 'generating', false, false);
+        const loadedDraft = await readConfig(request.controller.signal, () => current(request));
+        if (!loadedDraft || !current(request)) return;
+        if (loadedDraft.unauthorized) { closeDialog(); options.on401(); return; }
+        draftApiKey = loadedDraft.apiKey;
+        loadedDraft.apiKey = null;
+        if (!same(loadedDraft.prepared, op.prepared)) {
+          draftApiKey = null;
+          release();
+          disclose(loadedDraft.prepared);
+          confirmCheck.checked = false;
+          updateConfirmPanel(op);
+          say(copy.draftConfigChanged, 'ready', false, true);
+          focusGenerate();
+          return;
+        }
 
         let modelOutput;
         if (op.mode === 'new') {
@@ -1246,7 +1351,7 @@ window.EditorDraft = (function () {
           photos: chosen.map((p) => ({
             id: p.photoId,
             key: p.key,
-            analysis: op.analyses[p.key],
+            analysis: hasOwn(op.analyses, p.key) ? op.analyses[p.key] : undefined,
           })),
           allowPeopleIds,
           modelOutput,
@@ -1260,8 +1365,9 @@ window.EditorDraft = (function () {
         });
         if (!current(request)) return;
         if (compileRes.status === 401) { closeDialog(); options.on401(); return; }
-        const compiled = await compileRes.json();
-        if (!compileRes.ok) {
+        let compiled = null;
+        try { compiled = await compileRes.json(); } catch (_) { compiled = null; }
+        if (!compileRes.ok || !compiled || typeof compiled !== 'object') {
           const err = new Error(compiled?.error || 'Invalid story draft response');
           err.code = compiled?.code || 'invalid_model_output';
           throw err;
@@ -1302,6 +1408,12 @@ window.EditorDraft = (function () {
 
       if (op.mode === 'insert-photos' && (!usingFolder || selectedFolderPhotos(op).length === 0)) {
         say(copy.draftFolderRequired || copy.draftUnavailable, 'error');
+        showControls();
+        return;
+      }
+
+      if (usingFolder && selectedFolderPhotos(op).length > maxPhotosLimit()) {
+        say(text('draftFolderTooMany', { max: maxPhotosLimit(), count: selectedFolderPhotos(op).length }), 'error');
         showControls();
         return;
       }
@@ -1486,10 +1598,16 @@ window.EditorDraft = (function () {
       const wasAvailable = opening.available;
       release();
       clearResult();
+      opening.failedBatches = [];
       rederive();
       opening.available = eligible(snapshot, opening.locale, opening.mode);
-      if (!opening.available) say(isEmpty(snapshot) ? copy.draftUnavailable : copy.draftNotEmpty, 'unavailable');
-      else if (had) say(copy.draftStale, 'stale');
+      if (!opening.available) {
+        opening.folderLoadController?.abort();
+        opening.folderListController?.abort();
+        opening.configController?.abort();
+        opening.configController = null;
+        say(isEmpty(snapshot) ? copy.draftUnavailable : copy.draftNotEmpty, 'unavailable');
+      } else if (had) say(copy.draftStale, 'stale');
       else if (!wasAvailable && opening.prepared) say(copy.draftReady, 'ready');
       else if (!wasAvailable && !opening.configController) void loadDisclosure(opening);
       showControls();
@@ -1513,12 +1631,14 @@ window.EditorDraft = (function () {
     if (selectAllBtn) selectAllBtn.addEventListener('click', () => {
       if (!opening || active) return;
       opening.selectedKeys = new Set(opening.storyPhotos.map((p) => p.key));
+      pruneFailedBatches(opening);
       confirmCheck.checked = false;
       renderFolderGrid(opening);
     });
     if (selectNoneBtn) selectNoneBtn.addEventListener('click', () => {
       if (!opening || active) return;
       opening.selectedKeys.clear();
+      opening.failedBatches = [];
       confirmCheck.checked = false;
       renderFolderGrid(opening);
     });

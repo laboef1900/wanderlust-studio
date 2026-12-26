@@ -25,6 +25,7 @@ export interface PhotoAnalysisCacheEntry extends PhotoAnalysisValue {
 export interface PhotoAnalysisCache {
   lookup(keys: readonly string[], modelKey: string, promptVersion: number): Promise<Record<string, PhotoAnalysisValue>>;
   store(entries: readonly PhotoAnalysisCacheEntry[], modelKey: string, promptVersion: number): Promise<number>;
+  deleteByKey(key: string): Promise<void>;
 }
 
 export const PHOTO_ANALYSIS_PROMPT_VERSION = 1;
@@ -124,6 +125,12 @@ export function memoryPhotoAnalysisCache(): PhotoAnalysisCache {
       }
       return entries.length;
     },
+    async deleteByKey(key) {
+      const suffix = `\0${key}`;
+      for (const fullKey of [...rows.keys()]) {
+        if (fullKey.endsWith(suffix)) rows.delete(fullKey);
+      }
+    },
   };
 }
 
@@ -197,6 +204,9 @@ export function pgPhotoAnalysisCache(pool: DbPool): PhotoAnalysisCache {
       } finally {
         client.release();
       }
+    },
+    async deleteByKey(key) {
+      await pool.query('DELETE FROM media_photo_analysis WHERE media_key = $1', [key]);
     },
   };
 }

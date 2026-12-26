@@ -17,7 +17,13 @@ window.MediaApi = (function () {
   /** POSTs that only read, sent even while the queue is paused so a 401 still
    *  arrives. The server keeps the same list (READ_ONLY_POST_ROUTES in
    *  src/server-context.ts; pinned equal in media-api.test.ts). */
-  var READ_ONLY_POST_ROUTES = Object.freeze(['/media/lookup', '/media/status']);
+  var READ_ONLY_POST_ROUTES = Object.freeze([
+    '/media/lookup',
+    '/media/status',
+    '/media/photo-analysis/lookup',
+    '/posts/draft/segments',
+    '/posts/draft/compile',
+  ]);
 
   /**
    * Why a picked file is not sent at all, or null to send it. Only what the

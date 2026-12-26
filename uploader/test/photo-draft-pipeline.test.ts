@@ -334,6 +334,23 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       });
       expect(cancelledRun.cancelled).toBe(true);
 
+      // Reject storing cache entries for nonexistent or non-ready media keys
+      const badStore = await app.inject({
+        method: 'POST',
+        url: '/media/photo-analysis/store',
+        cookies: cookie,
+        payload: {
+          modelKey: 'openai:gpt-4o-mini',
+          promptVersion: 1,
+          entries: [{ key: 'does-not-exist', description: 'Fake', scene: 'fake', timeOfDay: 'day', peopleProminent: false, quality: 5, duplicateGroup: null }],
+        },
+      });
+      expect(badStore.statusCode).toBe(400);
+
+      // Verify cross-batch duplicateGroup scoping: both batch 1 and batch 2 emitting "dup-bridge" get distinct scopes
+      const batch1Dup = run2.analyses[storyPhotos[3]!.key]!.duplicateGroup;
+      expect(batch1Dup).toMatch(/^b[0-9a-f]{8}:dup-bridge$/);
+
       // 3. Mode 1: compile structured draft with lead single photos + multiple 8-photo galleries
       const gallery1 = ['P002', 'P003', 'P004', 'P005', 'P006', 'P007', 'P008', 'P009', 'P010']; // includes dup P004 & people P010
       const gallery2 = ['P012', 'P013', 'P014', 'P015', 'P016', 'P017', 'P018', 'P019'];
@@ -487,6 +504,12 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
         width: 1600, height: 1067, origBytes: 80_000, status: 'ready', exif: noExif, uploadedBy: null,
       });
       await media.upsert({
+        key: 'paris-01-05-2025-120000-a3', folder: 'paris', title: 'Montmartre',
+        alt: { de: 'Treppe', en: 'Stairs' },
+        caption: { de: 'Hügel', en: 'Hill' },
+        width: 1600, height: 1067, origBytes: 80_000, status: 'ready', exif: noExif, uploadedBy: null,
+      });
+      await media.upsert({
         key: 'header-paris-01-05-2025-090000-h1', folder: 'paris', title: 'Paris Header',
         alt: { de: 'Paris Panorama', en: 'Paris panorama' },
         width: 2400, height: 900, origBytes: 90_000, status: 'ready', exif: noExif, uploadedBy: null,
@@ -527,6 +550,7 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
                     photos: [
                       { id: 'P001', description: 'River bank', scene: 'river', timeOfDay: 'day', peopleProminent: false, quality: 5, duplicateGroup: null },
                       { id: 'P002', description: 'Courtyard', scene: 'museum', timeOfDay: 'day', peopleProminent: false, quality: 5, duplicateGroup: null },
+                      { id: 'P003', description: 'Hilltop stairs', scene: 'montmartre', timeOfDay: 'day', peopleProminent: false, quality: 5, duplicateGroup: null },
                     ],
                   }),
                 },
@@ -539,7 +563,7 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
                 finish_reason: 'stop',
                 message: {
                   content: JSON.stringify({
-                    insertions: [{ afterSegment: 0, type: 'photo', id: 'P001', alt: 'Morning along the Seine' }],
+                    insertions: [{ afterSegment: 0, type: 'photo', id: 'P001', alt: 'Hilltop stairs in Montmartre' }],
                     warnings: [],
                   }),
                 },
@@ -637,7 +661,7 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       await flush();
 
       expect(el('draftPhotoConfirm').hidden).toBe(false);
-      expect(el('draftConfirmPhotos').textContent).toContain('2 photos selected');
+      expect(el('draftConfirmPhotos').textContent).toContain('3 photos selected');
       expect(el('draftConfirmCost').textContent).toContain('free (local model)');
 
       // Clicking Generate BEFORE confirming must refuse and keep state untouched
@@ -672,7 +696,7 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       expect(el('enDraftStart').hidden).toBe(true);
       expect(el('enAddPhotosStart').hidden).toBe(false);
 
-      // Open Mode 2, select folder, confirm (cached!), generate, apply
+      // Open Mode 2, select folder — the 2 already-placed photos are automatically excluded, leaving only the 3rd (cached!)
       const bodyBeforeMode2 = state.body;
       el('enAddPhotosAction').click();
       await flush();
@@ -680,7 +704,7 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       el('draftFolderSelect').value = 'paris';
       el('draftFolderSelect').fire('change');
       await flush();
-      expect(el('draftConfirmPhotos').textContent).toContain('0 to analyse, 2 already cached');
+      expect(el('draftConfirmPhotos').textContent).toContain('1 photos selected (0 to analyse, 1 already cached)');
       el('draftConfirmCheck').checked = true;
       el('draftGenerate').click();
       await flush();
@@ -688,6 +712,7 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       el('draftApply').click();
       expect(commits).toHaveLength(2);
       expect(state.body).toContain(bodyBeforeMode2.split('\n\n')[0]!);
+      expect(state.body).toContain('https://img.example/paris-01-05-2025-120000-a3');
     } finally {
       await app.close();
     }
