@@ -3,6 +3,7 @@ import type { DbPool } from './db.js';
 import type { Locale, PostStore } from './posts.js';
 import { cleanBody, cleanName, CommentError, setManualCommentStatus, type CommentStatus } from './comments.js';
 import { publishedLocalesFor } from './published-locales.js';
+import { SPAM_RETENTION_HOURS } from './retention-periods.js';
 import { DEFAULT_LANGUAGE, type LanguageStore } from './language.js';
 
 /**
@@ -58,9 +59,6 @@ const NO_FACTS: ModerationFacts = {
   decisionSource: null, decisionReason: null, aiVerdict: null, aiConfidence: null, spamAt: null, checkQueued: false,
 };
 const fromSeed = (c: AdminCommentSeed): AdminComment => ({ ...NO_FACTS, ...c });
-
-/** Housekeeping deletes spam this long after it entered Spam; the page discloses the date. */
-export const SPAM_RETENTION_HOURS = 720;
 
 export function spamExpiry(c: Pick<AdminComment, 'status' | 'spamAt'>): Date | null {
   return c.status === 'spam' && c.spamAt ? new Date(c.spamAt.getTime() + SPAM_RETENTION_HOURS * 3_600_000) : null;

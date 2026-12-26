@@ -15,9 +15,10 @@ import { memoryMediaStore } from '../src/media-store.js';
 import type { EncodeQueue } from '../src/encode-queue.js';
 import type { DbBackup } from '../src/backup.js';
 import { memorySecretsStore } from '../src/secrets.js';
+import { SPAM_RETENTION_HOURS } from '../src/retention-periods.js';
 import { publishedLocalesFor } from '../src/published-locales.js';
 import {
-  AUTHOR_SPAM_MESSAGE, SPAM_REPLY_MESSAGE, SPAM_RETENTION_HOURS, isRecheckEligible,
+  AUTHOR_SPAM_MESSAGE, SPAM_REPLY_MESSAGE, isRecheckEligible,
   memoryCommentAdminStore, pgCommentAdminStore, withPublicLocaleMetadata, type AdminComment, type CommentAdminStore,
 } from '../src/comments-admin.js';
 import type { CommentChecks } from '../src/comment-checks.js';

@@ -107,6 +107,24 @@ function story(slug = 'story'): PostPair {
     await expect(pages.save({ key: 'contact', [secondary]: content(secondary, 'changed') }, active.updatedAt!)).rejects.toMatchObject({ code: 'page_slug_locked' });
   });
 
+  it('refuses unresolved Privacy markers on live saves and language activation, keeping drafts and the stored page intact', async () => {
+    const language = pgLanguageStore(pool); await language.update({ primary: 'de', locales: ['de'] });
+    const pages = pgPageStore(pool, { imageOrigin: 'https://images.test' });
+    const privacy = (locale: 'de' | 'en', bodyMarkdown: string) => ({ locale, title: 'Privacy', bodyMarkdown, images: {}, slug: locale === 'de' ? 'datenschutz' : 'privacy' });
+    const draft = await pages.save({ key: 'privacy', de: privacy('de', 'Operated by {{controller_name}}.') });
+    await expect(pages.publish('privacy', draft.updatedAt!)).rejects.toMatchObject({ code: 'privacy_unresolved', locale: 'de' });
+    const live = await pages.publish('privacy', (await pages.save({ key: 'privacy', de: privacy('de', 'Resolved.') }, draft.updatedAt!)).updatedAt!);
+    const revisions = await pages.listRevisions('privacy');
+    await expect(pages.save({ key: 'privacy', de: privacy('de', '[CITY]') }, live.updatedAt!)).rejects.toMatchObject({ code: 'privacy_unresolved', locale: 'de' });
+    expect(await pages.listRevisions('privacy')).toEqual(revisions);
+    const prepared = await pages.save({ key: 'privacy', en: privacy('en', 'Hosted by [PROVIDER].') }, live.updatedAt!, { prepareLocale: 'en' });
+    const activate = () => language.update({ primary: 'de', locales: ['de', 'en'] }, (mode, client) => pages.prepareActivation(mode, client));
+    await expect(activate()).rejects.toMatchObject({ code: 'language_pages_incomplete', blockers: [{ key: 'privacy', locale: 'en' }] });
+    expect((await language.get()).locales).toEqual(['de']);
+    await pages.save({ key: 'privacy', en: privacy('en', 'Hosted by [the provider](/legal).') }, prepared.updatedAt!, { prepareLocale: 'en' });
+    await activate(); expect((await language.get()).locales).toEqual(['de', 'en']);
+  });
+
   it('deletes rows, histories and navigation atomically, leaving media and unrelated references alone', async () => {
     const pages = pgPageStore(pool); await pages.save(page()); await pages.save(page()); await pages.publish('contact');
     const nav = structuredClone(DEFAULT_NAVIGATION); nav.footer.push({ kind: 'page', target: 'contact', label: { en: 'Write to me' } });

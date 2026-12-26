@@ -18,6 +18,8 @@ import {
   DEFAULT_COMMENT_CHECK_PROMPT, DEFAULT_COMMENT_SPAM_WORDS,
   commentCheckModelError, commentCheckPromptError, commentCheckProviderError, commentSpamWordsError,
 } from './comment-check-settings.js';
+import { createPrivacyReviewTracker, type PrivacyReviewTracker } from './privacy-review.js';
+import { cleanupPeriods, type CleanupPeriods } from './retention-periods.js';
 
 export type BackupSchedule = 'off' | 'daily' | 'weekly';
 
@@ -119,13 +121,17 @@ export class SettingsError extends Error {}
 export interface SettingsStore {
   get(): Settings;
   update(partial: Partial<Settings>): Settings;
+  /** Opaque version of the pending Privacy review (issue #287 D8), `null` when none. Absent on stores that do not track it. */
+  privacyReview?(): string | null;
+  /** Acknowledge exactly that version; `false` when it is not the pending one. Settings are untouched. */
+  acknowledgePrivacyReview?(version: string): boolean;
 }
 
 /**
  * The file-backed store also carries the one-time registry migration (spec §5).
  * The server only needs `SettingsStore`; `main.ts` drives the migration.
  */
-export interface FileSettingsStore extends SettingsStore {
+export interface FileSettingsStore extends Required<SettingsStore> {
   /** Non-null only when THIS load derived the registry from a legacy file. */
   pendingAiMigration(): { keyedProviderIds: string[] } | null;
   /** Writes `<path>.pre-ai-registry` once (no clobber), persists the registry shape, clears the pending state. */
@@ -431,13 +437,22 @@ export function createSettingsStore({
   path,
   defaults,
   log = console.error,
+  periods = cleanupPeriods(),
 }: {
   path: string;
   defaults: Settings;
   log?: (msg: string) => void;
+  /** The cleanup periods in force; injectable so a test can simulate an upgrade that changes them. */
+  periods?: CleanupPeriods;
 }): FileSettingsStore {
   const loaded = loadSettings(path, defaults, log);
   let current = loaded.settings;
+  // The offline upload CLI only reads settings. Do not create state files on
+  // that path or before the app has completed its first-run checks.
+  let tracker: PrivacyReviewTracker | undefined;
+  function privacyReview() {
+    return tracker ??= createPrivacyReviewTracker(`${path}.privacy-review`, current, periods, log);
+  }
   let pending = loaded.legacy;
   let reviewPromptState = loaded.reviewPromptState;
 
@@ -454,11 +469,15 @@ export function createSettingsStore({
     get: () => copySettings(current),
     update: (partial) => {
       const merged = copySettings(validate({ ...current, ...partial }));
+      const review = privacyReview();
       persist(merged);
       current = merged;
+      review.observe(merged);
       if (Object.hasOwn(partial, 'reviewPrompt')) reviewPromptState = 'present';
       return copySettings(current);
     },
+    privacyReview: () => privacyReview().version(),
+    acknowledgePrivacyReview: version => privacyReview().acknowledge(version),
     preserveLegacyReviewPrompt: (prompt) => {
       if (reviewPromptState === 'present') return;
       if (reviewPromptState === 'unreadable') {

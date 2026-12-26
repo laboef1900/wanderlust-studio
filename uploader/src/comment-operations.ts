@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createCommentTokens, type CommentTokens } from './comment-token.js';
-import { SPAM_RETENTION_HOURS } from './comments-admin.js';
+import { SPAM_RETENTION_HOURS } from './retention-periods.js';
 import type { DbPool } from './db.js';
 
 /** Separate from AI encryption: form protection also works without remote AI. */

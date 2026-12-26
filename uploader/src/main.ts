@@ -127,6 +127,8 @@ const users = pgUserStore(pool);
 const sessions = pgSessionStore(pool);
 await mkdir(dirname(resolve(storageDir)), { recursive: true, mode: 0o700 });
 owner.assertWritable();
+// Establish the review baseline even when nobody opens Settings this release.
+settings.privacyReview();
 const routeFiles = createGpxFiles({ storageDir, isWritable: owner.isWritable });
 await routeFiles.assertRoot();
 const publicTrackWorker = createPublicTrackWorker();

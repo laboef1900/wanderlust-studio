@@ -41,6 +41,7 @@
             <button id="statsTrackingToggle" type="button"></button>
           </div>
           <p id="statsTrackingOut" class="page-status" role="status"></p>
+          <div id="privacyReview" class="notice-warn privacy-review" role="status" hidden></div>
         </section>
 
         <div id="statsSkeleton" class="stats-skeleton" aria-hidden="true" hidden>
@@ -105,6 +106,7 @@
     <script src="/admin/editor-image-copy.js"></script>
     <script src="/admin/auth.js"></script>
     <script src="/admin/admin-ui.js"></script>
+    <script src="/admin/privacy-review.js"></script>
     <script src="/admin/statistics.js"></script>
     <script>
       // @ai-warning Paths, referrer groups and country codes come from reader
@@ -216,6 +218,7 @@
           }
           trackingRevision++;
           tracking = saved.analyticsEnabled;
+          if (saved.privacyReview) PrivacyReview.show(saved.privacyReview, copy);
           renderTracking();
           renderEmpty();
           $('statsTrackingOut').textContent = copy[tracking ? 'statisticsTrackingSavedOn' : 'statisticsTrackingSavedOff'];

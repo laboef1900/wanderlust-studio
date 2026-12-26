@@ -649,13 +649,34 @@ validation surface, for one page the owner edits rarely.
 - The slug is free again immediately after delete. A later story or page may take it, so the old
   URL would show new content. This is accepted and noted in the confirmation text.
 
-### D8 — Legal pages: structure only
+### D8 — Legal pages: no seeded content, opt-in Privacy example
 
 `privacy` and `legal` are kinds with **no seeded content**. They do not exist until the admin
-creates them. The app ships no legal text, no templates and no legal advice. The editor shows a
-static, `ui.ts`-sourced note that the content is the site owner's responsibility. The `legal`
+creates them. Legal notice has no template and retains its owner-responsibility note. Privacy
+alone offers the owner-supplied DE/EN examples under the decision below. Neither provides legal
+advice. Both editor notes come from `ui.ts`. The `legal`
 footer strip renders only the items configured into it. No cookie banner is added. The app sets
 no non-essential cookies on public pages, and this spec adds none.
+
+**Privacy exception (owner approved 2026-12-26, supersedes the legal-text exclusion above).**
+The two unchanged `privacy-template.{de,en}.md` files are opt-in starting points, not a
+determination of legal compliance. Review this decision when either file or the site's data
+processing changes. Keep value and block names aligned. The admin chooses hosting and optional
+sections, supplies contract details and reviews the selected language before insertion. Escape
+untrusted values as text; never interpret them as template syntax, Markdown or HTML. Unknowns
+stay visible. Confirm replacement and recheck editor ownership and draft freshness. Never
+auto-save, publish, change a slug or overwrite the other locale.
+
+Validate Privacy heading and body server-side on publication, live edits and activation of
+another language. Refuse unresolved markers and uppercase bracket placeholders with locale,
+field and line, without disclosing the text or treating Markdown links as blanks. Draft saves
+remain possible. Neither direct API writes nor restoring a revision may bypass the check.
+Use only site identity, feature flags, Comment check provider name and actual cleanup periods
+for defaults; no credentials, automatic inference or transmission of contact details.
+Changes to statistics, comments, Comment check, its provider or the cleanup periods prompt a
+review until acknowledged by an admin. Acknowledgement never edits a page or clears newer changes.
+Rollback: revert the editor and settings integration; existing pages remain ordinary Markdown.
+Review unfinished drafts manually before publishing with an older release lacking the guard.
 
 ## API surface (proposed, all under the existing `pages` / `settings` segments)
 

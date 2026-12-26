@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import type { BackupState, DbBackup } from '../src/backup.js';
 import { buildServer, type ServerConfig } from '../src/server.js';
 import { createImportRunner, memoryImportJobStore } from '../src/import-jobs.js';
-import { defaultSettings, validate, type Settings, type SettingsStore } from '../src/settings.js';
+import { createSettingsStore, defaultSettings, validate, type Settings, type SettingsStore } from '../src/settings.js';
+import { RAW_RETENTION_DAYS, SPAM_RETENTION_HOURS } from '../src/retention-periods.js';
 import { memoryUserStore } from '../src/users.js';
 import { memorySessionStore } from '../src/sessions.js';
 import { memoryPostStore } from '../src/posts.js';
@@ -186,5 +187,122 @@ describe('per-post comments flag via the editor payload (#207)', () => {
     const created = await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie, headers: json, payload: draft() });
     expect(created.statusCode).toBe(200);
     expect((await b.posts.get(created.json().translationKey))?.shared.commentsEnabled).not.toBe(false);
+  });
+});
+
+describe('privacy review reminder via /settings (#287 D8)', () => {
+  const realStore = () => createSettingsStore({ path: join(dir, 'settings.json'), defaults: defaultSettings(), log: () => {} });
+  const get = async (b: ReturnType<typeof build>, cookies: { sid: string }) =>
+    (await b.app.inject({ method: 'GET', url: '/settings', cookies })).json();
+  const post = (b: ReturnType<typeof build>, cookies: { sid: string }, payload: unknown) =>
+    b.app.inject({ method: 'POST', url: '/settings', cookies, headers: json, payload: payload as object });
+
+  it('reports the cleanup periods the app enforces and no pending review on a fresh install', async () => {
+    const b = build({ settings: realStore() });
+    const cookie = await b.authed(true);
+    const settings = await get(b, cookie);
+    expect(settings).toMatchObject({
+      privacyReview: null, statisticsRetentionDays: RAW_RETENTION_DAYS, spamRetentionDays: SPAM_RETENTION_HOURS / 24,
+    });
+    expect(Number.isInteger(settings.spamRetentionDays)).toBe(true);
+  });
+
+  it('puts the pending version and the periods on every full settings response', async () => {
+    const b = build({ settings: realStore() });
+    const cookie = await b.authed(true);
+    const on = await post(b, cookie, { analyticsEnabled: true });
+    expect(on.statusCode).toBe(200);
+    const version = on.json().privacyReview as string;
+    expect(typeof version).toBe('string');
+    expect(on.json()).toMatchObject({ statisticsRetentionDays: RAW_RETENTION_DAYS, spamRetentionDays: SPAM_RETENTION_HOURS / 24 });
+    expect((await get(b, cookie)).privacyReview).toBe(version);
+
+    const created = await b.app.inject({
+      method: 'POST', url: '/ai-providers', cookies: cookie, headers: json,
+      payload: { kind: 'custom', name: 'Hosted', baseUrl: 'https://llm.example.com/v1', apiKey: 'k' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().privacyReview).toBe(version);
+  });
+
+  it('a provider rename after Comment check was assigned prompts a new review', async () => {
+    const b = build({ settings: realStore() });
+    const cookie = await b.authed(true);
+    const created = await b.app.inject({
+      method: 'POST', url: '/ai-providers', cookies: cookie, headers: json,
+      payload: { kind: 'custom', name: 'Hosted', baseUrl: 'https://llm.example.com/v1', apiKey: 'k' },
+    });
+    const id = created.json().aiProviders.find((p: { name: string }) => p.name === 'Hosted').id as string;
+    const enabled = await post(b, cookie, { commentCheckProviderId: id, commentCheckModel: 'm', commentCheckEnabled: true });
+    expect(enabled.statusCode).toBe(200);
+    const first = enabled.json().privacyReview as string;
+    expect((await post(b, cookie, { acknowledgePrivacyReview: first })).json().privacyReview).toBeNull();
+
+    const renamed = await b.app.inject({ method: 'PUT', url: `/ai-providers/${id}`, cookies: cookie, headers: json, payload: { name: 'Renamed' } });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json().privacyReview).toEqual(expect.any(String));
+    expect(renamed.json().privacyReview).not.toBe(first);
+  });
+
+  it('acknowledges the pending version without touching settings or building', async () => {
+    const b = build({ settings: realStore() });
+    const cookie = await b.authed(true);
+    const version = (await post(b, cookie, { commentsEnabled: true })).json().privacyReview as string;
+    const before = b.settings.get();
+
+    const acked = await post(b, cookie, { acknowledgePrivacyReview: version });
+    expect(acked.statusCode).toBe(200);
+    expect(acked.json()).toEqual({ privacyReview: null });
+    expect(b.settings.get()).toEqual(before);
+    expect((await get(b, cookie)).privacyReview).toBeNull();
+    expect(b.buildCalls).toEqual([]);
+  });
+
+  it('answers a stale version with 409 and keeps the newer change pending', async () => {
+    const b = build({ settings: realStore() });
+    const cookie = await b.authed(true);
+    const stale = (await post(b, cookie, { analyticsEnabled: true })).json().privacyReview as string;
+    const current = (await post(b, cookie, { commentsEnabled: true })).json().privacyReview as string;
+    expect(current).not.toBe(stale);
+
+    const res = await post(b, cookie, { acknowledgePrivacyReview: stale });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'privacy_review_stale', privacyReview: current });
+    expect((await get(b, cookie)).privacyReview).toBe(current);
+
+    expect((await post(b, cookie, { acknowledgePrivacyReview: current })).statusCode).toBe(200);
+    expect((await post(b, cookie, { acknowledgePrivacyReview: current })).statusCode).toBe(409);
+  });
+
+  it('rejects an acknowledgement that is not alone or not a string, changing nothing', async () => {
+    const b = build({ settings: realStore() });
+    const cookie = await b.authed(true);
+    const version = (await post(b, cookie, { analyticsEnabled: true })).json().privacyReview as string;
+    for (const payload of [
+      { acknowledgePrivacyReview: version, commentsEnabled: true },
+      { acknowledgePrivacyReview: 1 }, { acknowledgePrivacyReview: null }, { acknowledgePrivacyReview: true },
+    ]) expect((await post(b, cookie, payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    expect(b.settings.get().commentsEnabled).toBe(false);
+    expect((await get(b, cookie)).privacyReview).toBe(version);
+  });
+
+  it('is admin-only for reading and acknowledging', async () => {
+    const b = build({ settings: realStore() });
+    const admin = await b.authed(true);
+    const version = (await post(b, admin, { analyticsEnabled: true })).json().privacyReview as string;
+    const author = await b.authed(false);
+    expect((await b.app.inject({ method: 'GET', url: '/settings', cookies: author })).statusCode).toBe(403);
+    expect((await post(b, author, { acknowledgePrivacyReview: version })).statusCode).toBe(403);
+    expect((await b.app.inject({ method: 'POST', url: '/settings', headers: json, payload: { acknowledgePrivacyReview: version } })).statusCode).toBe(401);
+    expect((await get(b, admin)).privacyReview).toBe(version);
+  });
+
+  it('survives a restart: a new store over the same files still reports the pending version', async () => {
+    const first = build({ settings: realStore() });
+    const cookie = await first.authed(true);
+    const version = (await post(first, cookie, { analyticsEnabled: true })).json().privacyReview as string;
+    const second = build({ settings: realStore() });
+    const again = await second.authed(true);
+    expect((await get(second, again)).privacyReview).toBe(version);
   });
 });
