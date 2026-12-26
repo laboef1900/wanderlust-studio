@@ -88,6 +88,7 @@ window.SettingsLanguage = (function () {
       syncSave();
       try {
         if (!(await AdminConfirm.ask({ title: SiteLanguage.text('ChangeTitle'), body: scope(), confirmLabel: SiteLanguage.text('Save'), tone: 'publish' }))) return;
+        const startedAt = publication.rebuildGeneration ? publication.rebuildGeneration() : undefined;
         mutating = true;
         publication.beginAction();
         status(SiteLanguage.text('Saving'));
@@ -108,7 +109,7 @@ window.SettingsLanguage = (function () {
         paint(body);
         BuildReporting.renderOutcome($('languageStatus'), 'language', body);
         if (body.build && body.build.ok === false && publication.markRebuildNeeded) publication.markRebuildNeeded();
-        else if (body.build && body.build.ok === true && publication.clearRebuildNeeded) publication.clearRebuildNeeded();
+        else if (body.build && body.build.ok === true && publication.clearRebuildNeeded) publication.clearRebuildNeeded(startedAt);
       } catch (error) {
         status(BuildReporting.text('unknown'));
       } finally {

@@ -133,6 +133,7 @@
    into any focused field below 16px, which then pans sideways (#302, H5). */
 @media (pointer: coarse) {
   :root { --control-h: 2.75rem; --control-h-sm: 2.75rem; --control-font: 1rem; }
+  .segmented-btn { min-height: var(--control-h); }
 }
 
 * { box-sizing: border-box; }
@@ -680,6 +681,7 @@ button:disabled { opacity: 0.5; box-shadow: none; cursor: not-allowed; }
   white-space: nowrap;
 }
 .status-badge + .status-badge { margin-left: 0.35rem; }
+.status-badge:empty { display: none; }
 .status-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .status-draft,
 .status-pill.draft { background: var(--status-idle-bg); color: var(--status-idle-ink); }
@@ -3278,6 +3280,9 @@ body.settings-page .settings-layout {
   top: 1.5rem;
   display: grid;
   gap: 1.25rem;
+  max-height: calc(var(--cms-workspace-h) - 3rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .settings-tabs {
   display: grid;
@@ -3446,6 +3451,9 @@ body.settings-page input[type='number'] {
 .settings-jumps li { display: flex; align-items: center; gap: 0.5rem; }
 .settings-jumps li + li::before { content: '·'; color: var(--muted); }
 .settings-file-list { list-style: none; margin: 0.5rem 0 1.25rem; padding: 0; border-top: 1px solid var(--line); }
+.settings-file-list:empty,
+.navigation-links:empty,
+.identity-social-links:empty { display: none; }
 .settings-file-list > li {
   display: flex;
   flex-wrap: wrap;
@@ -3723,7 +3731,7 @@ body.settings-page .muted { max-width: 72ch; overflow-wrap: anywhere; }
 
 @media (max-width: 72rem) {
   body.settings-page .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-  .settings-rail { position: static; gap: 0.75rem; max-width: 56rem; }
+  .settings-rail { position: static; max-height: none; overflow-y: visible; gap: 0.75rem; max-width: 56rem; }
   .settings-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -3758,6 +3766,7 @@ body.settings-page .muted { max-width: 72ch; overflow-wrap: anywhere; }
   body.settings-page .cms-topbar { padding-bottom: 0.5rem; }
   body.settings-page .cms-content { padding-top: 0.5rem; }
   body.settings-page .settings-panel > .card { padding: 1rem; }
+  body.settings-page .settings-panel > .card + .card { padding-top: 1rem; }
   .settings-field-pair { grid-template-columns: minmax(0, 1fr); }
   .settings-savebar,
   .settings-draft-bar {
@@ -3770,7 +3779,8 @@ body.settings-page .muted { max-width: 72ch; overflow-wrap: anywhere; }
   .settings-savebar > button,
   .settings-draft-bar > button,
   .settings-rebuild-btn { width: 100%; }
-  .settings-savebar > .muted { flex: 0 0 auto; font-size: 0.8125rem; }
+  .settings-savebar > .muted,
+  .settings-draft-bar p { flex: 0 0 auto; font-size: 0.8125rem; }
 }
 
 /* ---- editor writing workspace ----

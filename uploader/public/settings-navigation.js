@@ -202,6 +202,7 @@ window.SettingsNavigation = (function () {
     $('navigationForm').addEventListener('submit', async (event) => {
       event.preventDefault(); if (busy || conflicted || !config || !dirty) return;
       const restore = AdminFocus.hold($('navigationSave'));
+      const startedAt = publication.rebuildGeneration ? publication.rebuildGeneration() : undefined;
       lock(true); publication.beginAction(); status(copy.navigationSaving);
       try {
         const response = await fetch('/settings/navigation', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ config, updatedAt }) });
@@ -211,7 +212,7 @@ window.SettingsNavigation = (function () {
           config = result.saved.config; updatedAt = result.saved.updatedAt; locales = result.saved.language.locales;
           dirty = false; paint(); draft.clean(); BuildReporting.renderOutcome($('navigationStatus'), 'navigation', result); $('navigationStatus').focus();
           if (result.build && result.build.ok === false && publication.markRebuildNeeded) publication.markRebuildNeeded();
-          else if (result.build && result.build.ok === true && publication.clearRebuildNeeded) publication.clearRebuildNeeded();
+          else if (result.build && result.build.ok === true && publication.clearRebuildNeeded) publication.clearRebuildNeeded(startedAt);
         } else if (response.status === 409) { conflicted = true; status(copy.navigationConflict, true); }
         else if (response.status === 400) status(copy.navigationInvalid, true);
         else { conflicted = true; status(BuildReporting.text('unknown'), true); }

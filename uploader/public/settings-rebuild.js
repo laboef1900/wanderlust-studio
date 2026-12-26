@@ -14,8 +14,16 @@ window.SettingsRebuild = (function () {
     const out = $('settingsRebuildStatus');
     let busy = false;
     let needed = false;
+    let generation = 0;
 
     button.textContent = copy.identityRebuild;
+    button.disabled = false;
+
+    function syncBusy() {
+      button.disabled = busy;
+      const publishingButton = $('rebuild');
+      if (publishingButton) publishingButton.disabled = busy;
+    }
 
     function paintHint() {
       rail.classList.toggle('is-needed', needed);
@@ -24,13 +32,29 @@ window.SettingsRebuild = (function () {
     paintHint();
 
     function markNeeded() {
+      generation += 1;
       needed = true;
+      paintHint();
+      return generation;
+    }
+
+    function clearNeeded(since) {
+      if (since !== undefined && since !== generation) return;
+      needed = false;
       paintHint();
     }
 
-    function clearNeeded() {
-      needed = false;
-      paintHint();
+    function currentGeneration() {
+      return generation;
+    }
+
+    function isBusy() {
+      return busy;
+    }
+
+    function setBusy(value) {
+      busy = Boolean(value);
+      syncBusy();
     }
 
     function syncTab(name) {
@@ -45,10 +69,10 @@ window.SettingsRebuild = (function () {
         confirmLabel: copy.identityRebuild,
         tone: 'publish',
       });
-      if (!ok) return;
+      if (!ok || busy) return;
       const restore = AdminFocus.hold(button);
-      busy = true;
-      button.disabled = true;
+      const startedAt = generation;
+      setBusy(true);
       out.textContent = copy.identityRebuilding;
       publication.beginAction();
       try {
@@ -57,21 +81,20 @@ window.SettingsRebuild = (function () {
         const result = await response.json().catch(() => ({}));
         if (response.ok && typeof result.ok === 'boolean') {
           BuildReporting.renderOutcome(out, 'rebuild', result);
-          if (result.ok) clearNeeded();
+          if (result.ok) clearNeeded(startedAt);
         } else {
           out.textContent = BuildReporting.text('unknown');
         }
       } catch {
         out.textContent = BuildReporting.text('unknown');
       } finally {
-        busy = false;
-        button.disabled = false;
+        setBusy(false);
         publication.endAction();
         restore(out);
       }
     });
 
-    return { markNeeded, clearNeeded, syncTab };
+    return { markNeeded, clearNeeded, currentGeneration, isBusy, setBusy, syncTab };
   }
 
   return { init };

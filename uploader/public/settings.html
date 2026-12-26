@@ -27,7 +27,7 @@
         <aside class="settings-rail-publish" id="settingsRebuildRail" aria-labelledby="settingsLiveSiteHeading">
           <p id="settingsLiveSiteHeading" class="settings-rail-heading" data-settings-copy="settingsLiveSite"></p>
           <p id="settingsRebuildHint" class="muted" data-settings-copy="settingsRebuildHint"></p>
-          <button id="settingsRebuild" type="button" class="btn-secondary settings-rebuild-btn"></button>
+          <button id="settingsRebuild" type="button" class="btn-secondary settings-rebuild-btn" data-settings-copy="identityRebuild" disabled></button>
           <p id="settingsRebuildStatus" class="page-status" role="status" tabindex="-1"></p>
         </aside>
       </div>
@@ -817,8 +817,10 @@
       const TABS = { 'ai-models': 'AI models', images: 'Images', comments: 'Comments', identity: copy.identityTab, navigation: copy.navigationTab, language: SiteLanguage.text('Tab'), site: 'Site & backups' };
 
       let settingsRebuild = null;
+      let activeTab = 'identity';
 
       function showTabTitle(name) {
+        activeTab = name;
         $('settingsTabTitle').textContent = ' · ' + TABS[name];
         Auth.setPageTitle('Settings · ' + TABS[name]);
         if (settingsRebuild) settingsRebuild.syncTab(name);
@@ -1430,10 +1432,14 @@
         return entry.promise;
       }
 
-      /** Lists the models of every provider a use case resolves to, while AI models or Comments is shown. */
+      /** Lists the models of each provider resolved by the currently visible tab (AI models or Comments). */
       function ensureModels() {
-        if (!saved || ($('panel-ai-models').hidden && $('panel-comments').hidden)) return Promise.resolve();
-        const providers = new Set(Object.values(USE_CASES).map(selectedProvider).filter(Boolean));
+        if (!saved) return Promise.resolve();
+        const active = [];
+        if (!$('panel-ai-models').hidden) active.push(...Object.values(USE_CASES).filter((u) => !u.explicit));
+        if (!$('panel-comments').hidden) active.push(USE_CASES.commentCheck);
+        if (!active.length) return Promise.resolve();
+        const providers = new Set(active.map(selectedProvider).filter(Boolean));
         return Promise.all([...providers].map((p) => lookupModels(p, false)));
       }
 
@@ -1526,7 +1532,7 @@
         const unavailable = new Set();
         for (const u of Object.values(USE_CASES)) {
           const p = selectedProvider(u);
-          if (p && modelFailures.get(p.id)?.baseUrl === p.baseUrl) unavailable.add(p.name);
+          if (!u.explicit && p && modelFailures.get(p.id)?.baseUrl === p.baseUrl) unavailable.add(p.name);
           renderModelSelect(u, p);
           showResolved(u, p);
           const notes = [];
@@ -2499,15 +2505,18 @@
       $('publicationRefresh').textContent = PublicationState.text('refresh');
       $('publicationRefresh').addEventListener('click', () => publicationRefresh.refresh());
       $('rebuild').addEventListener('click', async () => {
+        if (settingsRebuild && settingsRebuild.isBusy()) return;
         const ok = await AdminConfirm.ask({
           title: 'Rebuild the live site?',
           body: 'This rebuilds the public journal from the current published content. It can take several minutes. Live pages stay unchanged until the rebuild finishes.',
           confirmLabel: 'Rebuild', tone: 'publish',
         });
-        if (!ok) return;
+        if (!ok || (settingsRebuild && settingsRebuild.isBusy())) return;
         const btn = $('rebuild');
         const restore = AdminFocus.hold(btn);
-        btn.disabled = true;
+        const startedAt = settingsRebuild ? settingsRebuild.currentGeneration() : undefined;
+        if (settingsRebuild) settingsRebuild.setBusy(true);
+        else btn.disabled = true;
         publicationRefresh.beginAction();
         $('out').textContent = 'Rebuilding the site — this takes a minute…';
         try {
@@ -2516,12 +2525,13 @@
           const r = await res.json().catch(() => ({}));
           if (res.ok && typeof r.ok === 'boolean') {
             BuildReporting.renderOutcome($('out'), 'rebuild', r);
-            if (r.ok && settingsRebuild) settingsRebuild.clearNeeded();
+            if (r.ok && settingsRebuild) settingsRebuild.clearNeeded(startedAt);
           } else $('out').textContent = BuildReporting.text('unknown');
         } catch (e) {
           $('out').textContent = BuildReporting.text('unknown');
         } finally {
-          btn.disabled = false;
+          if (settingsRebuild) settingsRebuild.setBusy(false);
+          else btn.disabled = false;
           publicationRefresh.endAction();
           restore();
         }
@@ -2537,11 +2547,12 @@
           beginAction: () => publicationRefresh.beginAction(),
           endAction: () => publicationRefresh.endAction(),
           markRebuildNeeded: () => settingsRebuild && settingsRebuild.markNeeded(),
-          clearRebuildNeeded: () => settingsRebuild && settingsRebuild.clearNeeded(),
+          clearRebuildNeeded: (since) => settingsRebuild && settingsRebuild.clearNeeded(since),
+          rebuildGeneration: () => (settingsRebuild ? settingsRebuild.currentGeneration() : undefined),
         };
         if (window.SettingsRebuild) {
           settingsRebuild = SettingsRebuild.init(publicationActions);
-          settingsRebuild.syncTab(String(location.hash).replace(/^#/, '') || 'identity');
+          settingsRebuild.syncTab(activeTab);
         }
         SettingsIdentity.init(publicationActions);
         SettingsNavigation.init(publicationActions);
