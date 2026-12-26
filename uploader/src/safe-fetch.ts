@@ -87,7 +87,7 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
 const DEFAULT_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const defaultLookup: LookupFn = (hostname) => dnsLookup(hostname, { all: true });
+export const defaultLookup: LookupFn = (hostname) => dnsLookup(hostname, { all: true });
 
 /**
  * Address ranges a server-side fetch must never reach: loopback, RFC1918 (the
@@ -129,14 +129,14 @@ BLOCKED.addSubnet('64:ff9b::', 96, 'ipv6');    // NAT64 well-known prefix
 BLOCKED.addSubnet('64:ff9b:1::', 48, 'ipv6');  // NAT64 local-use (RFC8215)
 
 /** True for anything that is not a routable public IP literal — fails closed on garbage. */
-function isBlockedAddress(address: string): boolean {
+export function isBlockedAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 0) return true;
   return BLOCKED.check(address, family === 6 ? 'ipv6' : 'ipv4');
 }
 
 /** `URL.hostname` keeps IPv6 literals in brackets; the net helpers want them bare. */
-function bareHost(url: URL): string {
+export function bareHost(url: URL): string {
   return url.hostname.replace(/^\[|\]$/g, '');
 }
 
@@ -179,7 +179,7 @@ function assertPublicLiteral(url: URL): void {
 }
 
 /** Settle with `p`, or reject with the signal's reason the moment it aborts. */
-async function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const onAbort = () => reject(signal.reason);

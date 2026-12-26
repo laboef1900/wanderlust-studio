@@ -4,6 +4,10 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Reader spam protection (2026-12-26):** Signed single-use forms, local rules and
+  optional server-side Comment check. Spam is recoverable for 30 days and only admins
+  approve comments. Rebuild the site once at rollout. [Security and recovery](../superpowers/specs/2026-12-26-comment-spam.md).
+
 - **Optional reader statistics (2026-12-26):** Admin-only Statistics, daily CSV and seven-day
   Desk summary. Tracking starts off. Rebuild once after upgrade; country reporting needs a
   local MMDB. [Collection, retention and rollback](../superpowers/specs/2026-12-26-private-statistics.md).

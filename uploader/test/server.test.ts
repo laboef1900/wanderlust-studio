@@ -26,6 +26,7 @@ import { defaultSettings, validate } from '../src/settings.js';
 import type { Settings, SettingsStore } from '../src/settings.js';
 import { DEFAULT_TRANSLATION_PROMPT, TRANSLATION_PROMPT_MAX_LENGTH } from '../src/translation-prompt.js';
 import { DEFAULT_DRAFTING_PROMPT, DRAFTING_PROMPT_MAX_LENGTH } from '../src/drafting-prompt.js';
+import { DEFAULT_COMMENT_CHECK_PROMPT, DEFAULT_COMMENT_SPAM_WORDS } from '../src/comment-check-settings.js';
 import { DEFAULT_REVIEW_UPDATE_PROMPT } from '../src/editorial-review.js';
 import { memoryUserStore, hashPassword, type User, type UserStore } from '../src/users.js';
 import { randomUUID } from 'node:crypto';
@@ -77,6 +78,8 @@ beforeEach(async () => {
 // pacing itself is covered in wp-import.test.ts with an injected clock; the
 // tests below that DO exercise it set the values explicitly.
 const SETTINGS: Settings = { ...defaultSettings(), importDelayMs: 0, importRetries: 0 };
+const SETTINGS_RESPONSE_KEYS = [...Object.keys(SETTINGS), 'translationPromptDefault', 'draftingPromptDefault',
+  'reviewUpdatePromptDefault', 'commentCheckPromptDefault', 'commentSpamWordsDefault'].sort();
 function fakeStore(init: Settings = SETTINGS): SettingsStore {
   let cur = { ...init };
   return { get: () => ({ ...cur }), update: (p) => { cur = validate({ ...cur, ...p }); return { ...cur }; } };
@@ -2229,6 +2232,7 @@ describe('settings endpoints', () => {
       ...SETTINGS, aiProviders: SETTINGS.aiProviders.map((p) => ({ ...p, hasApiKey: false })),
       translationPromptDefault: DEFAULT_TRANSLATION_PROMPT, draftingPromptDefault: DEFAULT_DRAFTING_PROMPT,
       reviewUpdatePromptDefault: DEFAULT_REVIEW_UPDATE_PROMPT,
+      commentCheckPromptDefault: DEFAULT_COMMENT_CHECK_PROMPT, commentSpamWordsDefault: DEFAULT_COMMENT_SPAM_WORDS,
       appInfo: { version: 'v1.2.3', build: '0123456789' },
     });
     const saved = await b.app.inject({ method: 'POST', url: '/settings', cookies: admin.cookie,
@@ -2416,7 +2420,7 @@ describe('AI provider routes', () => {
     });
     expect(created.statusCode).toBe(201);
     expect(created.body).not.toContain('fixture-first');
-    expect(Object.keys(created.json()).sort()).toEqual([...Object.keys(SETTINGS), 'translationPromptDefault', 'draftingPromptDefault', 'reviewUpdatePromptDefault'].sort());
+    expect(Object.keys(created.json()).sort()).toEqual(SETTINGS_RESPONSE_KEYS);
     const view = created.json().aiProviders[1];
     expect(view).toEqual({
       id: expect.stringMatching(/^p-[0-9a-f]{8}$/), name: 'OpenRouter', kind: 'openrouter',
@@ -2629,7 +2633,7 @@ describe('AI credential boundaries', () => {
     expect(saved.statusCode).toBe(200);
     expect(saved.headers['cache-control']).toBe('no-store');
     expect(saved.json()).toMatchObject({ aiDefaultProviderId: 'remote', reviewProviderId: null, captionProviderId: 'lm-studio' });
-    expect(Object.keys(saved.json()).sort()).toEqual([...Object.keys(SETTINGS), 'translationPromptDefault', 'draftingPromptDefault', 'reviewUpdatePromptDefault'].sort());
+    expect(Object.keys(saved.json()).sort()).toEqual(SETTINGS_RESPONSE_KEYS);
     expect(settings.get()).not.toHaveProperty('lmBaseUrl');
     expect(settings.get()).not.toHaveProperty('aiProvider');
     expect((await b.app.inject({ method: 'POST', url: '/settings', cookies: (await authed(b, { isAdmin: false, username: 'author' })).cookie, payload: { captionProviderId: 'remote' } })).statusCode).toBe(403);

@@ -109,6 +109,13 @@ describe('configured public language rendering', () => {
         if (page.component === StoryPage) {
           expect(document.querySelector('[data-comments-root]')?.getAttribute('data-locale')).toBe(locale);
           expect(document.querySelector('[data-comments-root]')?.getAttribute('data-comments-url')).toBe('/comments');
+          // The reader sees what a comment goes through before sending it, whatever the server later reports.
+          const notes = document.querySelector('#comments-notes')!;
+          expect(notes.querySelector('[data-comments-check]')?.textContent).toBe(ui[locale]['comments.checkNotice']);
+          expect(notes.textContent).toContain(ui[locale]['comments.privacy']);
+          expect(notes.querySelector('[data-comments-check]')?.hasAttribute('hidden')).toBe(false);
+          expect(notes.querySelector('[data-comments-check-active]')?.hasAttribute('hidden')).toBe(true);
+          expect(document.querySelector('[data-comments-form] button[type="submit"]')?.getAttribute('aria-describedby')).toBe('comments-notes');
           const geometry = JSON.parse(document.querySelector('[data-geometry]')!.getAttribute('data-geometry')!);
           expect(geometry.pin.properties.href).toBe(pathOf(current));
           const jsonLd = JSON.parse(document.querySelector('script[type="application/ld+json"]')!.textContent!);

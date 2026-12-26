@@ -824,7 +824,7 @@ with a line along roads. Data and flow:
   (`site/src/lib/public-stop-route.ts`, strict Zod); `tripGeometry` drops via stops and prefers a
   track; the mini-map draws road runs like a GPX track and straight runs dashed, with OSM
   attribution on the route source. No routing request happens at build or in the browser.
-- **Backups** v16, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
+- **Backups** v17, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
 
 Spec: `docs/superpowers/specs/2026-11-03-issue-513-stop-routing-design.md`.
 
@@ -834,7 +834,7 @@ The post editor's body-photo panels and the photo uploader offer a "Suggest alt 
 per alt field; hero alt text is typed by hand, and a library pick copies the photo's Media alt
 only into an empty field (#569).
 The browser downscales the photo and calls the selected OpenAI-compatible vision
-provider directly; the app server never contacts a model. Which provider that is comes
+provider directly; the server does not proxy authoring tools. Which provider that is comes
 from the **AI provider registry** (below): `captionProviderId` (or the default provider)
 plus the existing `lmModel`, `captionTimeoutMs`, `captionMaxEdge` and `captionPrompt`.
 Authors read `GET /ai-config?purpose=caption`, including resolved `captionBaseUrl` and
@@ -1029,7 +1029,19 @@ Created idempotently by `uploader/src/db.ts` (`ensureSchema`):
   Post deletion removes this row and records source cleanup in the same transaction.
 - **`route_cleanup`** — durable explicit source-deletion intents, excluded from dumps and
   revisions. Cleanup rechecks current references and is retryable across process restarts.
-- **`comments`** — reader comments (#204, [spec](docs/superpowers/specs/2026-09-14-comments-design.md)): `id`, `translation_key` (one flat thread per post pair, no FK — `posts` has no single-column pair key), `locale` (the locale the reader posted from), `name`, `body` (plain text, 1–2000 chars, control characters stripped), `status` (`pending`/`approved`/`rejected`/`spam`; every reader row is born `pending`), `is_author` (an admin reply — born `approved`), `sender_hash` (keyed HMAC of the IP for rate limiting, never the raw IP), `created_at`. The legacy `email` column is always `NULL` — no email is collected. `pgPostStore.remove` deletes the thread in the same transaction as the post, and `ensureSchema` sweeps orphans on boot. **Runtime data, not build input:** the Astro build never reads this table — the blog fetches approved comments from `GET /comments?tk=…` at page load, so approving a comment needs no rebuild.
+- **`comments`** — one plain-text thread per translation key across published locales.
+  Readers start Pending or Spam, never Approved. Author replies start Approved. No email
+  or IP identifier is written. Post removal also deletes its thread. The static story
+  loads approved comments and a signed form token at runtime; moderation needs no rebuild.
+  Rebuild the static release once when upgrading to the signed form.
+- **[Comment check](docs/superpowers/specs/2026-12-26-comment-spam.md)** is the only
+  server-side inference task. Rules run first. When enabled, a due time saved on the
+  Pending row feeds one background worker. Each attempt reserves a UTC daily slot in
+  `comment_check_usage`; interrupted attempts count. A claim ID guards result writes
+  against manual decisions. Only the published snapshot supplies the title. Rules and
+  AI can move a comment to Spam but cannot publish it. Cleanup runs at startup and
+  hourly, based on time in Spam (30 days), not age of the original comment.
+  `comment_signing` and `comment_nonces` protect forms across restarts independently of AI.
 - **`media`** — one row per storage key: `folder` (virtual, decoupled from the key), `title`,
   bilingual `alt_*`/`caption_*`, `tags` (`text[]`), dimensions, byte sizes, `status`
   (`processing`/`ready`/`failed`/`missing`), EXIF (`taken_at`, `camera`, `lens`, `lat`, `lng`,
@@ -1127,7 +1139,7 @@ and the [approved contract](docs/superpowers/specs/2026-10-27-issue-278-first-ru
 
 Full recovery needs the **Postgres content** (`users`, `posts`, `pages`, `media`,
 `media_folders`, `app_secrets`, `comments`, `post_routes`, `site_identity`,
-`site_identity_assets`, `site_language`, `site_nav` and the journey tables in current v16
+`site_identity_assets`, `site_language`, `site_nav` and the journey tables in current v17
 dumps), the
 **`/data` files** (image originals + variants, private GPX originals, settings, site releases,
 MDX exports and backups), and **separately escrowed configuration/key material**. A logical
@@ -1147,7 +1159,7 @@ default bind `./uploader/data` is not sufficient when material lives elsewhere.
 
 | Material | Recovery requirement |
 |---|---|
-| Current `db-*.json.gz` (v16) | Content including Google titles, accounts/password hashes, comments, media metadata, encrypted `app_secrets`, private `post_routes`, site identity and its logo/favicon assets, language mode, navigation, journeys and stop routes; validate the selected dump. Gzip is not encryption. |
+| Current `db-*.json.gz` (v17) | Content including Google titles, accounts/password hashes, moderated comments, media metadata, encrypted `app_secrets`, private `post_routes`, site identity and its logo/favicon assets, language mode, navigation, journeys and stop routes; validate the selected dump. Gzip is not encryption. |
 | Private GPX originals | Keep each retained dump's manifest-referenced `routes-*.tar`, including its declared degraded-source states; include retained private route storage in a host copy. Public simplified tracks and image tars are not substitutes. Originals may retain removed locations/times after detachment or public trimming. |
 | Image originals and variants | Capture the configured image storage and/or every archive needed for the selected recovery point. Replay a complete chain oldest-first into an empty isolated directory. Originals may contain EXIF/GPS; deletion from the media library does not erase old archives or offsite copies. |
 | `settings.json` and any `settings.json.pre-ai-registry` | Operator copy, outside logical dumps. Capture the current settings coherently with the dump; the migration copy is not necessarily current pre-upgrade settings. Provider registry URLs/assignments must match the encrypted credential generation. |
@@ -1319,7 +1331,10 @@ disposable `/data` host path and the credential-free database target printed by 
   refused if they carry route data; a recovery set taken before the column exists is labelled
   below v15.
   v16 adds per-language Google titles to working rows and published snapshots. Earlier
-  dumps restore without overrides. Use a v16-capable reader for new dumps.
+  dumps restore without overrides. Use a v17-capable reader for new dumps.
+  v17 preserves comment decisions, reasons, AI verdict/confidence and time of entry into
+  Spam. Older spam starts a fresh 30 days on restore. No queued jobs, form signing
+  credentials, spent tokens, check budgets or legacy sender hashes travel in these dumps.
   Two ordering details the naive version gets wrong: `media` and `media_folders` are deleted
   **before** `users` (`media.uploaded_by` is `ON DELETE SET NULL`, so the other order silently
   nulls every attribution), and `tags` is `text[]`, which cannot round-trip through the
@@ -1774,11 +1789,11 @@ recovery never implies a cluster downgrade.
    (**Settings → Rebuild site now**, or `POST /rebuild`), then rescan and verify restored content
    before reopening ingress. On failure keep the app stopped and preserve recovery evidence.
 
-Current v16 dumps cover `users`, `posts`, `pages`, `media`, `media_folders`, `app_secrets`,
+Current v17 dumps cover `users`, `posts`, `pages`, `media`, `media_folders`, `app_secrets`,
 `comments`, `post_routes`, `site_identity`, `site_identity_assets`, `site_language`, `site_nav`,
 `journeys`, `journey_locales` and `journey_members`, plus manifest-paired private originals.
 See [Database dumps](#database-dumps) for version-specific absent-field behavior:
-old dumps are not equivalent to v16. `settings.json` and the permanent restore fence are
+old dumps are not equivalent to v17. `settings.json` and the permanent restore fence are
 external; sessions are never restored and every login is invalidated. Prefer the
 `pg_dump`/`psql` path above as primary for full database fidelity; neither database format
 replaces image/private-file recovery, fencing or settings/key escrow.

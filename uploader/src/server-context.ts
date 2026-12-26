@@ -6,6 +6,8 @@ import type { SiteBuilder } from './build.js';
 import type { DbBackup } from './backup.js';
 import type { CommentStore } from './comments.js';
 import type { CommentAdminStore } from './comments-admin.js';
+import type { CommentTokens } from './comment-token.js';
+import type { CommentChecks } from './comment-checks.js';
 import type { EncodeQueue } from './encode-queue.js';
 import type { GpxService } from './gpx-service.js';
 import type { ImportRunner } from './import-jobs.js';
@@ -100,6 +102,8 @@ export interface ServerConfig {
   importJobs?: ImportRunner;
   commentsAdmin?: CommentAdminStore;
   comments?: CommentStore;
+  commentTokens?: CommentTokens;
+  commentChecks?: CommentChecks;
   commentsEnabled?: () => boolean;
   commentsOrigin?: string;
   commentIpLimiter?: RateLimiter;

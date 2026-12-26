@@ -405,7 +405,7 @@ title and manuscript. It does not need the other language to be complete.
 
 The browser sends this text directly to the configured provider only when requested;
 provider charges and privacy policies apply. The line under the button says so. The app
-server never calls a model.
+server does not generate the excerpt.
 Review the suggestion and character count, then choose **Use excerpt** or **Replace
 existing excerpt**. Generate alone never changes the current excerpt, saves, or publishes.
 You can cancel or dismiss a suggestion; edits or a locale switch invalidate stale work.
@@ -958,12 +958,12 @@ into the static site, so none of the switches below need a Publish or a rebuild.
 2. **Per-post checkbox** — *Allow comments on this trip* under **Expedition details** in the
    editor (shared between DE and EN). **Default on**; untick it to close one thread. Authors can
    close a trip, but only an admin can open the site to comments.
-3. **Moderation** — a reader's comment lands in `/admin/comments.html` as **pending** and is not
+3. **Moderation** — reader comments land in **Pending** or **Spam** and are not
    public until an admin clicks **Approve**. Author replies are auto-approved and marked as such.
    Their localized **Autor / Author** badge follows the reply's stored author flag, independent
    of the number of approved comments elsewhere on the site. This does not change the current
    limit of the oldest 500 approved comments returned for one story.
-   Both moderation views show the oldest comments first, **50 per page**. Use **Previous**
+   All moderation views show the oldest comments first, **50 per page**. Use **Previous**
    and **Next** to reach every comment, including those beyond the old 500-row queue.
    The page indicator identifies the current page; a filter change or successful Approve,
    Unapprove, Delete, Spam or Reply returns to page one. Cancelling a confirmation leaves
@@ -985,10 +985,20 @@ into the static site, so none of the switches below need a Publish or a rebuild.
    selection. Moving focus elsewhere cancels restoration, including when you then
    blur that control; a delayed response does not pull focus back.
 4. **No rebuild** — closing or opening comments (either switch), approval, unapproval and
-   deletion take effect on the next public request. A confirmed Delete or Spam is permanent.
+   deletion take effect on the next public request. Confirmed deletion is permanent.
    None requires **Publish** or triggers a site build.
 5. **Deleting a post deletes its comments** — the thread is removed in the same transaction as the
    post and its revisions; there is no undo.
+6. **Spam protection** — edit the word list in **Settings → Comments**. A single weak
+   signal is not enough. **Mark as spam** starts a 30-day recovery period. **Not spam**
+   returns a comment to Pending without publishing it or sending it for another check.
+   Check Spam regularly: after 30 days the app deletes it automatically.
+7. **Optional AI** — in **Settings → AI models → Comment check**, choose a provider
+   explicitly, save, test with sample text and enable when ready. The provider receives
+   unpublished text, story title and language. Review your privacy notice and provider
+   terms first. The daily limit includes tests and retries. **Not checked** means no
+   verdict is available. Use **Check again** on eligible pending comments. A manual
+   decision always wins; even a confident “ok” still needs approval.
 
 ---
 

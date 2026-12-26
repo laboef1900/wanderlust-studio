@@ -37,7 +37,8 @@
           </div>
           <p id="providersHelp" class="muted">
             Keys are stored encrypted on this server. When an author uses an AI feature, their
-            browser calls the assigned provider directly. Remote providers may charge for usage.
+            browser calls the assigned provider directly. The one exception is Comment check, if you
+            turn it on: this server calls its provider itself. Remote providers may charge for usage.
           </p>
           <p id="providerLimit" class="muted" hidden>This is the limit of 20 providers. Delete one to add another.</p>
           <ul id="providerList" class="provider-list"></ul>
@@ -254,6 +255,70 @@
             </section>
           </fieldset>
         </section>
+
+        <section class="card" id="commentCheckSection" aria-labelledby="commentCheckHeading">
+          <h2 id="commentCheckHeading" class="card-heading" data-settings-copy="settingsCommentCheck"></h2>
+          <div class="settings-savebar">
+            <button id="saveCommentCheck" type="button" data-settings-copy="settingsCommentCheckSave"></button>
+            <p class="muted" data-settings-copy="settingsCommentCheckTiming"></p>
+            <p id="commentCheckOut" class="page-status" role="status"></p>
+          </div>
+          <p class="notice-info" data-settings-copy="settingsCommentCheckPrivacy"></p>
+          <fieldset id="commentCheckFields">
+            <label class="check-field" for="commentCheckEnabled">
+              <input id="commentCheckEnabled" type="checkbox" aria-describedby="commentCheckState" />
+              <span data-settings-copy="settingsCommentCheckEnable"></span>
+            </label>
+            <p id="commentCheckState" class="muted" role="status"></p>
+            <div class="use-case-row">
+              <div class="use-case-field">
+                <label for="commentCheckProviderId" id="commentCheckProviderLabel" data-settings-copy="settingsCommentCheckProvider"></label>
+                <select id="commentCheckProviderId" aria-labelledby="commentCheckHeading commentCheckProviderLabel"></select>
+              </div>
+              <div class="use-case-field">
+                <label for="commentCheckModel" id="commentCheckModelLabel" data-settings-copy="settingsCommentCheckModel"></label>
+                <div class="model-picker">
+                  <select id="commentCheckModel" aria-labelledby="commentCheckHeading commentCheckModelLabel" aria-describedby="commentCheckModelStatus"></select>
+                  <button id="commentCheckModelsReload" type="button" class="btn-secondary model-reload" aria-labelledby="commentCheckReloadLabel"><span id="commentCheckReloadLabel" class="visually-hidden" data-settings-copy="settingsCommentCheckReload"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+                </div>
+                <div id="commentCheckModelOther" class="model-other" hidden>
+                  <label for="commentCheckModelOtherInput" id="commentCheckModelOtherLabel" data-settings-copy="settingsCommentCheckModelId"></label>
+                  <input id="commentCheckModelOtherInput" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-labelledby="commentCheckHeading commentCheckModelOtherLabel" />
+                </div>
+              </div>
+              <p id="commentCheckModelStatus" class="use-case-models" role="status"></p>
+              <p class="use-case-resolved"><span id="commentCheckResolved"></span> <span id="commentCheckDestination" class="use-case-url"></span></p>
+              <p id="commentCheckProviderWarn" class="notice-warn" role="status" hidden></p>
+            </div>
+            <details class="help-details settings-advanced" id="commentCheckAdvanced">
+              <summary data-settings-copy="settingsAdvanced"></summary>
+              <div class="settings-field-pair">
+                <div>
+                  <label for="commentCheckTimeoutSeconds" data-settings-copy="settingsCommentCheckTimeout"></label>
+                  <input id="commentCheckTimeoutSeconds" type="number" min="1" max="120" step="0.001" />
+                </div>
+                <div>
+                  <label for="commentCheckDailyLimit" data-settings-copy="settingsCommentCheckLimit"></label>
+                  <input id="commentCheckDailyLimit" type="number" min="1" max="1000" step="1" aria-describedby="commentCheckLimitHelp" />
+                </div>
+              </div>
+              <p id="commentCheckLimitHelp" class="muted" data-settings-copy="settingsCommentCheckLimitHelp"></p>
+              <label for="commentCheckPrompt" id="commentCheckPromptLabel" data-settings-copy="settingsCommentCheckPrompt"></label>
+              <textarea id="commentCheckPrompt" rows="8" required aria-describedby="commentCheckPromptHelp commentCheckPromptCount"></textarea>
+              <p id="commentCheckPromptHelp" class="muted" data-settings-copy="settingsCommentCheckPromptHelp"></p>
+              <div class="settings-field-meta">
+                <p id="commentCheckPromptCount" class="muted"></p>
+                <button id="commentCheckPromptReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsCommentCheckPromptReset" disabled></button>
+              </div>
+            </details>
+          </fieldset>
+          <div class="form-actions">
+            <button id="testCommentCheck" type="button" class="btn-secondary btn-sm" aria-describedby="commentCheckTestHelp commentCheckTestNote" data-settings-copy="settingsCommentCheckTest" disabled></button>
+          </div>
+          <p id="commentCheckTestHelp" class="muted" data-settings-copy="settingsCommentCheckTestHelp"></p>
+          <p id="commentCheckTestNote" class="notice-warn" role="status" hidden></p>
+          <p id="commentCheckTestOut" class="page-status" role="status"></p>
+        </section>
       </section>
 
       <section class="settings-panel" id="panel-images" role="tabpanel" aria-labelledby="tabbtn-images" hidden>
@@ -352,6 +417,14 @@
         </label>
         <p id="commentsSavedState" class="muted" role="status"></p>
         <p id="commentsHelp" class="muted" data-settings-copy="settingsCommentsHelp"></p>
+        <label for="commentSpamWords" id="commentSpamWordsLabel" data-settings-copy="settingsSpamWords"></label>
+        <textarea id="commentSpamWords" rows="12" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="commentSpamWordsHelp commentSpamWordsCount"></textarea>
+        <p id="commentSpamWordsHelp" class="muted" data-settings-copy="settingsSpamWordsHelp"></p>
+        <div class="settings-field-meta">
+          <p id="commentSpamWordsCount" class="muted"></p>
+          <button id="commentSpamWordsReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsSpamWordsReset" disabled></button>
+        </div>
+        <p class="muted"><span data-settings-copy="settingsCommentCheckPointer"></span> <a href="#ai-models" id="commentCheckPointerLink" class="action-link" data-settings-copy="settingsCommentCheckPointerLink"></a></p>
         <div class="form-actions">
           <a href="/admin/comments.html" class="action-link" data-settings-copy="settingsCommentsManage"></a>
         </div>
@@ -637,6 +710,7 @@
     <script src="/admin/llm.js"></script>
     <script src="/admin/tabs.js"></script>
     <script src="/admin/settings-drafts.js"></script>
+    <script src="/admin/settings-comment-check.js"></script>
     <script src="/admin/settings-identity.js"></script>
     <script src="/admin/settings-navigation.js"></script>
     <script src="/admin/language.js"></script>
@@ -670,6 +744,7 @@
       const providerDraft = SettingsDrafts.watch('provider', $('providerForm'), copy.settingsProvider);
       const imageDraft = SettingsDrafts.watch('images', $('imageSettings'), copy.settingsImages);
       const commentDraft = SettingsDrafts.watch('comments', $('commentSettings'), copy.settingsComments);
+      const commentCheckDraft = SettingsDrafts.watch('commentCheck', $('commentCheckSection'), copy.settingsCommentCheck);
       const siteDraft = SettingsDrafts.watch('site', $('siteFields'), copy.settingsBackups);
       const routingDraft = SettingsDrafts.watch('routing', $('routingFields'), StopRouteCopy.en.settingsHeading);
       $('buildStatusLabel').textContent = BuildReporting.text('label');
@@ -773,6 +848,14 @@
           resolved: 'draftingResolved', destination: 'draftingDestination', warn: 'draftingProviderWarn',
           saved: '', current: '', other: false,
         },
+        // Explicit only: the SERVER calls this provider unattended with reader text, so
+        // there is no "follow the default" and a local or non-HTTPS provider is not offered.
+        commentCheck: {
+          label: copy.settingsCommentCheck, field: 'commentCheckProviderId', model: 'commentCheckModel', otherField: 'commentCheckModelOther',
+          otherInput: 'commentCheckModelOtherInput', status: 'commentCheckModelStatus', reload: 'commentCheckModelsReload',
+          resolved: 'commentCheckResolved', destination: 'commentCheckDestination', warn: 'commentCheckProviderWarn',
+          explicit: true, saved: '', current: '', other: false,
+        },
       };
       const MAX_PROVIDERS = 20;
       const RELOAD_HINT = 'Reload settings before retrying.';
@@ -787,6 +870,10 @@
       let translationPromptDefault = null;
       let draftingPromptDefault = null;
       let reviewUpdatePromptDefault = null;
+      let commentCheckPromptDefault = null;
+      let commentSpamWordsDefault = null;
+      let commentCheckSaved = null;   // saved Comment check state of the last settings response
+      let commentCheckTestController = null;
       const modelCache = new Map();   // provider id -> { baseUrl, models } listed from this browser
       const modelLookups = new Map(); // provider id -> { baseUrl, promise } while a listing runs
       const modelFailures = new Map(); // provider id -> { baseUrl, reason } of the last failed listing
@@ -809,8 +896,9 @@
 
       /** Use cases whose SAVED assignment resolves to this provider (explicitly or via the default). */
       function useCasesOn(id) {
+        // Comment check only ever resolves to its own explicit choice, never to the default.
         return Object.values(USE_CASES)
-          .filter((u) => (saved[u.field] ?? saved.aiDefaultProviderId) === id).map((u) => u.label);
+          .filter((u) => (u.explicit ? saved[u.field] : saved[u.field] ?? saved.aiDefaultProviderId) === id).map((u) => u.label);
       }
 
       function usesSentence(id) {
@@ -1062,6 +1150,11 @@
         const name = $('providerName').value.trim();
         const baseUrl = $('providerBaseUrl').value.trim();
         if (!name || !baseUrl) { $('providerFormOut').textContent = 'Enter a name and a base URL.'; return; }
+        // The Comment check sends reader text to the destination its owner confirmed: it cannot move.
+        if (p && saved.commentCheckProviderId === p.id && baseUrl !== p.baseUrl) {
+          $('providerFormOut').textContent = copy.settingsCommentCheckProviderLocked;
+          return;
+        }
         const typedKey = KINDS[kind].remote && $('providerApiKey').value !== '';
         if (p && p.hasApiKey && !typedKey && baseUrl !== p.baseUrl && !await AdminConfirm.ask({
           title: 'Send the stored key to a new URL?',
@@ -1103,6 +1196,7 @@
         const origin = form;
         const p = origin.id ? providerById(origin.id) : null;
         if (!p || !p.hasApiKey) return;
+        if (saved.commentCheckProviderId === p.id) { $('providerFormOut').textContent = copy.settingsCommentCheckProviderLocked; return; }
         const uses = useCasesOn(p.id);
         if (!await AdminConfirm.ask({
           title: 'Remove the stored key for “' + p.name + '”?',
@@ -1132,7 +1226,7 @@
         const p = providerById(id);
         const current = providerById(saved && saved.aiDefaultProviderId);
         if (!p || !current || p.id === current.id) return;
-        const followers = Object.values(USE_CASES).filter((u) => saved[u.field] === null).map((u) => u.label);
+        const followers = Object.values(USE_CASES).filter((u) => !u.explicit && saved[u.field] === null).map((u) => u.label);
         if (followers.length && !await AdminConfirm.ask({
           title: 'Make “' + p.name + '” the default?',
           body: joinNames(followers) + (followers.length > 1 ? ' follow' : ' follows') + ' the default provider and will send requests to ' +
@@ -1297,22 +1391,28 @@
 
       // ---- use case assignments -----------------------------------------------
       function selectedProvider(u) {
-        return saved ? providerById($(u.field).value) || providerById(saved.aiDefaultProviderId) : null;
+        if (!saved) return null;
+        const chosen = providerById($(u.field).value);
+        // Comment check never follows the default: no choice means no provider.
+        return u.explicit ? chosen : chosen || providerById(saved.aiDefaultProviderId);
       }
 
       function renderUseCaseSelects(values) {
         for (const [key, u] of Object.entries(USE_CASES)) {
           const select = $(u.field);
-          const keep = values ? values[key] || '' : select.value;
+          // A row the caller names takes that value; every other row keeps what is selected now.
+          const keep = values && Object.hasOwn(values, key) ? values[key] || '' : select.value;
           select.replaceChildren();
           if (!saved) continue;
           const fallback = providerById(saved.aiDefaultProviderId);
-          const first = node('option', '', 'Default — ' + (fallback ? fallback.name : 'not set'));
+          const first = node('option', '', u.explicit ? copy.settingsCommentCheckProviderNone : 'Default — ' + (fallback ? fallback.name : 'not set'));
           first.value = '';
           select.appendChild(first);
           for (const p of saved.aiProviders) {
-            const option = node('option', '', p.name);
+            const usable = !u.explicit || SettingsCommentCheck.providerUsable(p);
+            const option = node('option', '', usable ? p.name : copy.settingsCommentCheckProviderUnusable.replace('{name}', () => p.name));
             option.value = p.id;
+            if (!usable) option.disabled = true;
             select.appendChild(option);
           }
           select.value = providerById(keep) ? keep : '';
@@ -1382,7 +1482,10 @@
           renderModelSelect(u, p);
           showResolved(u, p);
           const notes = [];
-          if (p && KINDS[p.kind].needsKey && !p.hasApiKey) notes.push('“' + p.name + '” has no stored API key. Edit the provider to add one.');
+          if (p && (KINDS[p.kind].needsKey || u.explicit) && !p.hasApiKey) notes.push('“' + p.name + '” has no stored API key. Edit the provider to add one.');
+          if (u.explicit && saved && !saved.aiProviders.some((provider) => SettingsCommentCheck.providerUsable(provider))) {
+            notes.push(copy.settingsCommentCheckNoProvider);
+          }
           const warning = p ? urlWarnings(p.baseUrl, p.kind) : '';
           if (warning) notes.push(warning);
           $(u.warn).textContent = notes.join(' ');
@@ -1486,6 +1589,7 @@
           aiProviders: s.aiProviders, aiDefaultProviderId: s.aiDefaultProviderId,
           reviewProviderId: s.reviewProviderId, captionProviderId: s.captionProviderId,
           translationProviderId: s.translationProviderId, draftingProviderId: s.draftingProviderId,
+          commentCheckProviderId: typeof s.commentCheckProviderId === 'string' ? s.commentCheckProviderId : null,
         };
         if (fillFields) {
           setModel(USE_CASES.review, s.aiModel);
@@ -1518,10 +1622,13 @@
         if ($('providersOut').textContent === copy.settingsRegistryUnavailable) $('providersOut').textContent = '';
         $('saveAi').disabled = false;
         $('testReview').disabled = false;
+        $('saveCommentCheck').disabled = false;
         translationPromptDefault = LLM.isTranslationPrompt(s.translationPromptDefault) ? s.translationPromptDefault : null;
         draftingPromptDefault = LLM.isDraftingPrompt(s.draftingPromptDefault) ? s.draftingPromptDefault : null;
         reviewUpdatePromptDefault = LLM.isReviewUpdatePrompt(s.reviewUpdatePromptDefault) ? s.reviewUpdatePromptDefault : null;
         for (const row of Object.values(INSTRUCTIONS)) $(row.reset).disabled = row.defaultValue() === null;
+        renderCommentCheckState();
+        syncCommentCheckTest();
       }
 
       async function reloadSettings() {
@@ -1538,6 +1645,8 @@
           syncForm();
           $('saveAi').disabled = true;
           $('testReview').disabled = true;
+          $('saveCommentCheck').disabled = true;
+          syncCommentCheckTest();
           $('providersOut').textContent = copy.settingsRegistryUnavailable;
           if (form) $('providerFormOut').textContent = copy.settingsRegistryUnavailable;
           return false;
@@ -1679,6 +1788,11 @@
       function fillComments(s) {
         $('commentsEnabled').checked = s.commentsEnabled === true;
         $('commentsSavedState').textContent = s.commentsEnabled ? copy.settingsCommentsOn : copy.settingsCommentsOff;
+        $('commentSpamWords').value = SettingsCommentCheck.formatWords(s.commentSpamWords);
+        commentSpamWordsDefault = Array.isArray(s.commentSpamWordsDefault) ? s.commentSpamWordsDefault : null;
+        $('commentSpamWordsReset').disabled = commentSpamWordsDefault === null;
+        AdminField.valid($('commentSpamWords'));
+        showSpamWordsCount();
         commentDraft.clean();
       }
 
@@ -1737,6 +1851,7 @@
         applyAi(s, true);
         fillImages(s);
         fillComments(s);
+        fillCommentCheck(s);
         fillSite(s);
         fillRouting(s);
         $('appVersion').textContent = s.appInfo.version;
@@ -1744,27 +1859,261 @@
         $('appInfo').hidden = false;
       }
 
+      // ---- Spam words ----------------------------------------------------------------
+      function spamWordsText(key, values) {
+        return copy[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
+      }
+
+      function showSpamWordsCount() {
+        const { words, problem } = SettingsCommentCheck.parseWords($('commentSpamWords').value);
+        const count = problem && problem.kind === 'tooMany' ? problem.count : words.length;
+        const max = SettingsCommentCheck.WORDS_MAX;
+        $('commentSpamWordsCount').textContent = spamWordsText(count > max ? 'settingsSpamWordsOver' : 'settingsSpamWordsCount',
+          { count, max, over: count - max });
+      }
+
+      function spamWordsProblem(problem) {
+        const max = problem.kind === 'tooMany' ? SettingsCommentCheck.WORDS_MAX : SettingsCommentCheck.WORD_MAX_LENGTH;
+        return spamWordsText(problem.kind === 'tooMany' ? 'settingsSpamWordsTooMany'
+          : problem.kind === 'hidden' ? 'settingsSpamWordsHidden' : 'settingsSpamWordsTooLong', { line: problem.line, count: problem.count, max });
+      }
+
+      $('commentSpamWords').addEventListener('input', () => {
+        AdminField.valid($('commentSpamWords'));
+        showSpamWordsCount();
+      });
+      $('commentSpamWordsReset').addEventListener('click', () => {
+        if (commentSpamWordsDefault === null) return;
+        $('commentSpamWords').value = SettingsCommentCheck.formatWords(commentSpamWordsDefault);
+        // A real input event: the comments scope's draft watcher marks it unsaved, and the
+        // field's own listener above clears any error and recounts.
+        $('commentSpamWords').dispatchEvent(new Event('input', { bubbles: true }));
+        $('commentSpamWords').focus();
+        $('commentsOut').textContent = copy.settingsSpamWordsRestored;
+      });
+
       $('saveComments').addEventListener('click', async () => {
         const btn = $('saveComments');
+        const spam = SettingsCommentCheck.parseWords($('commentSpamWords').value);
+        if (spam.problem) {
+          // Caught before anything is sent; the text stays for the owner to fix.
+          $('commentsOut').textContent = '';
+          AdminField.invalid($('commentSpamWords'), spamWordsProblem(spam.problem));
+          return;
+        }
         const restore = AdminFocus.hold(btn);
         btn.disabled = true;
         $('commentsEnabled').disabled = true;
+        $('commentSpamWords').disabled = true;
         $('commentsOut').textContent = 'Saving…';
         try {
           const res = await fetch('/settings', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ commentsEnabled: $('commentsEnabled').checked }),
+            body: JSON.stringify({ commentsEnabled: $('commentsEnabled').checked, commentSpamWords: spam.words }),
           });
           if (res.status === 401) { location.href = '/login'; return; }
           const r = await res.json().catch(() => ({}));
           if (!res.ok) { $('commentsOut').textContent = refusal('save', r.error); return; }
           fillComments(r);
-          $('commentsOut').textContent = r.commentsEnabled ? 'Comments are on.' : 'Comments are off.';
+          $('commentsOut').textContent = (r.commentsEnabled ? 'Comments are on.' : 'Comments are off.') + ' ' + copy.settingsSpamWordsSaved;
         } catch {
           $('commentsOut').textContent = 'Could not save. Check your connection and try again.';
         } finally {
           btn.disabled = false;
           $('commentsEnabled').disabled = false;
+          $('commentSpamWords').disabled = false;
+          restore();
+        }
+      });
+
+      // ---- Comment check -------------------------------------------------------------
+      // The one AI task this SERVER calls (unattended, with reader text), so it has its own
+      // card, Save and confirmation, and its Test runs on the server with the SAVED settings.
+      // No API key is ever sent to this page for it.
+      function checkText(key, values) {
+        return copy[key].replace(/\{(\w+)\}/g, (_, name) => String(Object.hasOwn(values, name) ? values[name] : ''));
+      }
+
+      function renderCommentCheckState() {
+        const s = commentCheckSaved;
+        const provider = s && s.providerId ? providerById(s.providerId) : null;
+        $('commentCheckState').textContent = !s ? '' : s.enabled && provider
+          ? checkText('settingsCommentCheckStateOn', { provider: provider.name, model: s.model, limit: s.limit })
+          : copy.settingsCommentCheckStateOff;
+      }
+
+      function showCommentCheckPromptCount() {
+        const count = $('commentCheckPrompt').value.length;
+        const max = SettingsCommentCheck.PROMPT_MAX_LENGTH;
+        $('commentCheckPromptCount').textContent = checkText(count > max ? 'settingsCommentCheckPromptOver' : 'settingsCommentCheckPromptCount',
+          { count, max, over: count - max });
+      }
+
+      function commentCheckPromptMessage() {
+        const value = $('commentCheckPrompt').value;
+        const problem = SettingsCommentCheck.promptProblem(value);
+        if (!problem) return '';
+        const max = SettingsCommentCheck.PROMPT_MAX_LENGTH;
+        return checkText(problem === 'tooLong' ? 'settingsCommentCheckPromptTooLong'
+          : problem === 'hidden' ? 'settingsCommentCheckPromptHidden' : 'settingsCommentCheckPromptRequired', { max, over: value.length - max });
+      }
+
+      /** The Test uses the saved settings: say so, and say when this form has edits it will not use. */
+      function syncCommentCheckTest() {
+        const configured = Boolean(saved && commentCheckSaved && commentCheckSaved.providerId && commentCheckSaved.model);
+        $('testCommentCheck').disabled = !configured || Boolean(commentCheckTestController);
+        const note = !saved ? '' : !configured ? copy.settingsCommentCheckTestNeedsSave
+          : commentCheckDraft.isDirty() ? copy.settingsCommentCheckTestUnsaved : '';
+        $('commentCheckTestNote').textContent = note;
+        $('commentCheckTestNote').hidden = note === '';
+      }
+
+      /** Replaces the card's values with a settings response (load or save). */
+      function fillCommentCheck(s) {
+        commentCheckSaved = {
+          enabled: s.commentCheckEnabled === true,
+          providerId: typeof s.commentCheckProviderId === 'string' ? s.commentCheckProviderId : null,
+          model: typeof s.commentCheckModel === 'string' ? s.commentCheckModel : '',
+          limit: Number.isInteger(s.commentCheckDailyLimit) ? s.commentCheckDailyLimit : SettingsCommentCheck.LIMIT_DEFAULT,
+        };
+        $('commentCheckEnabled').checked = commentCheckSaved.enabled;
+        setModel(USE_CASES.commentCheck, commentCheckSaved.model);
+        $('commentCheckTimeoutSeconds').value = (Number.isInteger(s.commentCheckTimeoutMs) ? s.commentCheckTimeoutMs : SettingsCommentCheck.TIMEOUT_DEFAULT_MS) / 1000;
+        $('commentCheckDailyLimit').value = commentCheckSaved.limit;
+        $('commentCheckPrompt').value = typeof s.commentCheckPrompt === 'string' ? s.commentCheckPrompt : '';
+        commentCheckPromptDefault = SettingsCommentCheck.promptProblem(s.commentCheckPromptDefault) === null ? s.commentCheckPromptDefault : null;
+        $('commentCheckPromptReset').disabled = commentCheckPromptDefault === null;
+        for (const id of ['commentCheckProviderId', 'commentCheckModel', 'commentCheckTimeoutSeconds', 'commentCheckDailyLimit', 'commentCheckPrompt']) {
+          AdminField.valid($(id));
+        }
+        showCommentCheckPromptCount();
+        renderUseCaseSelects({ commentCheck: commentCheckSaved.providerId });
+        renderCommentCheckState();
+        $('commentCheckTestOut').textContent = '';
+        commentCheckDraft.clean();
+        syncCommentCheckTest();
+      }
+
+      $('commentCheckPrompt').addEventListener('input', () => {
+        AdminField.valid($('commentCheckPrompt'));
+        showCommentCheckPromptCount();
+      });
+      $('commentCheckPromptReset').addEventListener('click', () => {
+        if (commentCheckPromptDefault === null) return;
+        $('commentCheckPrompt').value = commentCheckPromptDefault;
+        $('commentCheckPrompt').dispatchEvent(new Event('input', { bubbles: true }));
+        $('commentCheckPrompt').focus();
+        $('commentCheckOut').textContent = copy.settingsCommentCheckPromptRestored;
+      });
+      for (const type of ['input', 'change']) $('commentCheckSection').addEventListener(type, syncCommentCheckTest);
+
+      /** The request body, or null after marking each field that breaks a rule (the first gets focus). */
+      function commentCheckRequest() {
+        const enabled = $('commentCheckEnabled').checked;
+        const providerId = $('commentCheckProviderId').value || null;
+        const model = USE_CASES.commentCheck.current;
+        const timeoutMs = Math.round(Number($('commentCheckTimeoutSeconds').value) * 1000);
+        const dailyLimit = Number($('commentCheckDailyLimit').value);
+        const problems = [];
+        if (enabled && !providerId) problems.push([$('commentCheckProviderId'), copy.settingsCommentCheckProviderRequired, false]);
+        if (enabled && !model) problems.push([$('commentCheckModel'), copy.settingsCommentCheckModelRequired, false]);
+        if (!Number.isInteger(timeoutMs) || timeoutMs < SettingsCommentCheck.TIMEOUT_MIN_MS || timeoutMs > SettingsCommentCheck.TIMEOUT_MAX_MS) {
+          problems.push([$('commentCheckTimeoutSeconds'), copy.settingsCommentCheckTimeoutRange, true]);
+        }
+        if (!Number.isInteger(dailyLimit) || dailyLimit < SettingsCommentCheck.LIMIT_MIN || dailyLimit > SettingsCommentCheck.LIMIT_MAX) {
+          problems.push([$('commentCheckDailyLimit'), copy.settingsCommentCheckLimitRange, true]);
+        }
+        const promptMessage = commentCheckPromptMessage();
+        if (promptMessage) problems.push([$('commentCheckPrompt'), promptMessage, true]);
+        for (const id of ['commentCheckProviderId', 'commentCheckModel', 'commentCheckTimeoutSeconds', 'commentCheckDailyLimit', 'commentCheckPrompt']) {
+          AdminField.valid($(id));
+        }
+        problems.forEach(([field, message, advanced], index) => {
+          if (advanced) $('commentCheckAdvanced').open = true;
+          AdminField.invalid(field, message, { focus: index === 0 });
+        });
+        if (problems.length) {
+          $('commentCheckOut').textContent = '';
+          return null;
+        }
+        return {
+          commentCheckEnabled: enabled, commentCheckProviderId: providerId, commentCheckModel: model,
+          commentCheckTimeoutMs: timeoutMs, commentCheckPrompt: $('commentCheckPrompt').value, commentCheckDailyLimit: dailyLimit,
+        };
+      }
+
+      $('saveCommentCheck').addEventListener('click', async () => {
+        if (!saved || !commentCheckSaved || $('commentCheckFields').disabled || $('saveCommentCheck').disabled) return;
+        const request = commentCheckRequest();
+        if (!request) return;
+        // Turning it on, or pointing it at another provider, starts sending reader text somewhere new.
+        const destinationChange = request.commentCheckEnabled &&
+          (!commentCheckSaved.enabled || commentCheckSaved.providerId !== request.commentCheckProviderId);
+        if (destinationChange) {
+          const provider = providerById(request.commentCheckProviderId);
+          if (!provider) return;
+          const changing = commentCheckSaved.enabled;
+          if (!await AdminConfirm.ask({
+            title: changing ? copy.settingsCommentCheckConfirmChangeTitle : copy.settingsCommentCheckConfirmTitle,
+            body: checkText('settingsCommentCheckConfirmBody', { provider: provider.name, url: provider.baseUrl, limit: request.commentCheckDailyLimit }),
+            confirmLabel: changing ? copy.settingsCommentCheckConfirmChangeAction : copy.settingsCommentCheckConfirmAction,
+          }) || !saved) return;
+        }
+        const restore = AdminFocus.hold($('saveCommentCheck'));
+        $('saveCommentCheck').disabled = true;
+        $('commentCheckFields').disabled = true;
+        $('commentCheckOut').textContent = copy.settingsSaving;
+        const r = await send('POST', '/settings', request);
+        $('saveCommentCheck').disabled = false;
+        $('commentCheckFields').disabled = false;
+        restore();
+        if (!r) return;
+        // A refusal keeps the pending edits for a retry; success applies the server's values.
+        if (!r.ok) { $('commentCheckOut').textContent = outcome(r, ''); return; }
+        applyAi(r.result, false);
+        fillCommentCheck(r.result);
+        $('commentCheckOut').textContent = copy.settingsCommentCheckSaved;
+      });
+
+      // ---- Test comment check --------------------------------------------------------
+      const COMMENT_CHECK_VERDICTS = {
+        ok: 'settingsCommentCheckVerdictOk', spam: 'settingsCommentCheckVerdictSpam', unsure: 'settingsCommentCheckVerdictUnsure',
+      };
+      const COMMENT_CHECK_FAILURES = {
+        comment_check_limit: 'settingsCommentCheckTestLimit', comment_check_failed: 'settingsCommentCheckTestFailed',
+        comment_check_busy: 'settingsCommentCheckTestBusy', comment_check_unavailable: 'settingsCommentCheckTestUnavailable',
+        comment_check_not_configured: 'settingsCommentCheckTestNeedsSave',
+      };
+      /** The sentence for a test answer; provider text is shown as text only, bounded. */
+      function commentCheckTestMessage(ok, result) {
+        if (!ok) return copy[Object.hasOwn(COMMENT_CHECK_FAILURES, result.code) ? COMMENT_CHECK_FAILURES[result.code] : 'settingsCommentCheckTestFailed'];
+        const verdict = Object.hasOwn(COMMENT_CHECK_VERDICTS, result.verdict) ? copy[COMMENT_CHECK_VERDICTS[result.verdict]] : '';
+        const confidence = typeof result.confidence === 'number' && Number.isFinite(result.confidence) ? result.confidence.toFixed(2) : '';
+        const reason = typeof result.reason === 'string' ? result.reason.trim().slice(0, 300) : '';
+        return verdict && confidence && reason ? checkText('settingsCommentCheckTestResult', { verdict, confidence, reason })
+          : copy.settingsCommentCheckTestFailed;
+      }
+
+      $('testCommentCheck').addEventListener('click', async () => {
+        if (commentCheckTestController || $('testCommentCheck').disabled) return;
+        const controller = new AbortController();
+        commentCheckTestController = controller;
+        // The server stops at the saved timeout (120 s at most); this only frees a page whose connection hangs.
+        const timer = setTimeout(() => controller.abort(), 150000);
+        const restore = AdminFocus.hold($('testCommentCheck'));
+        syncCommentCheckTest();
+        $('commentCheckTestOut').textContent = copy.settingsCommentCheckTestRunning;
+        try {
+          const res = await fetch('/settings/comment-check/test', { method: 'POST', signal: controller.signal });
+          if (res.status === 401) { location.href = '/login'; return; }
+          const body = await res.json().catch(() => null);
+          $('commentCheckTestOut').textContent = commentCheckTestMessage(res.ok, body && typeof body === 'object' ? body : {});
+        } catch {
+          $('commentCheckTestOut').textContent = copy.settingsCommentCheckTestNetwork;
+        } finally {
+          clearTimeout(timer);
+          commentCheckTestController = null;
+          syncCommentCheckTest();
           restore();
         }
       });

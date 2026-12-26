@@ -190,7 +190,11 @@ const BOOTSTRAP_COLUMNS: Record<string, Record<string, string>> = {
   site_identity: { id: 'boolean', revision: 'integer', seed_source: 'text', saved_at: 'timestamp with time zone', updated_at: 'timestamp with time zone', site_name: 'text', author_name: 'text', canonical_origin: 'text', localized: 'jsonb', social_links: 'jsonb' },
   site_identity_assets: { role: 'text', sha256: 'text', width: 'integer', height: 'integer', bytes: 'bytea', created_at: 'timestamp with time zone' },
   site_language: { id: 'boolean', primary_locale: 'text', enabled_locales: 'text[]', locked_at: 'timestamp with time zone', updated_at: 'timestamp with time zone' },
-  comments: { id: 'uuid', translation_key: 'text', locale: 'text', name: 'text', email: 'text', body: 'text', status: 'text', is_author: 'boolean', sender_hash: 'text', created_at: 'timestamp with time zone' },
+  comments: { id: 'uuid', translation_key: 'text', locale: 'text', name: 'text', email: 'text', body: 'text', status: 'text', is_author: 'boolean', sender_hash: 'text', created_at: 'timestamp with time zone',
+    decision_source: 'text', decision_reason: 'text', ai_verdict: 'text', ai_confidence: 'double precision', spam_at: 'timestamp with time zone', check_due: 'timestamp with time zone', check_attempts: 'integer', check_id: 'uuid' },
+  comment_signing: { singleton: 'boolean', secret: 'bytea' },
+  comment_nonces: { nonce: 'text', expires_at: 'timestamp with time zone' },
+  comment_check_usage: { utc_day: 'date', used: 'integer' },
   onboarding_state: { singleton: 'boolean', schema_version: 'smallint', state: 'text', reason: 'text', evaluated_at: 'timestamp with time zone', dismissed_at: 'timestamp with time zone', retired_at: 'timestamp with time zone' },
   upload_receipts: { user_id: 'uuid', upload_id: 'uuid', media_key: 'text', sha256: 'text', identity: 'jsonb', frozen: 'jsonb', state: 'text', incarnation: 'uuid', claim: 'uuid', generation: 'integer', reason: 'text', original_retained: 'boolean', result: 'jsonb' },
   analytics_salt: { singleton: 'boolean', day: 'date', salt: 'bytea' },
@@ -200,14 +204,15 @@ const BOOTSTRAP_COLUMNS: Record<string, Record<string, string>> = {
   analytics_daily_dimensions: { day: 'date', dimension: 'text', name: 'text', views: 'integer' },
   analytics_missing: { day: 'date', path: 'text', hits: 'integer', last_seen: 'timestamp with time zone' },
 };
-const ADDITIVE_COLUMNS: Record<string, readonly string[]> = { posts: ['published_snapshot','published_at','categories','tags','scheduled_at','title_image','seo_title','featured','comments_enabled','omitted','last_save_id','last_save_by','stop_route'], pages: ['slug','status','published_at','last_save_id','last_save_by'], media: ['format','encoding','focal_length','focal_length_35mm','f_number','iso','exposure_time'], comments: ['is_author'] };
+const COMMENT_METADATA = ['decision_source', 'decision_reason', 'ai_verdict', 'ai_confidence', 'spam_at', 'check_due', 'check_id'];
+const ADDITIVE_COLUMNS: Record<string, readonly string[]> = { posts: ['published_snapshot','published_at','categories','tags','scheduled_at','title_image','seo_title','featured','comments_enabled','omitted','last_save_id','last_save_by','stop_route'], pages: ['slug','status','published_at','last_save_id','last_save_by'], media: ['format','encoding','focal_length','focal_length_35mm','f_number','iso','exposure_time'], comments: ['is_author', 'check_attempts', ...COMMENT_METADATA] };
 const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
   posts: ['title_image','seo_title','stops','stop_route','route','key_facts','published_snapshot','published_at','scheduled_at','last_save_id','last_save_by'],
   pages: ['published_at','last_save_id','last_save_by'], upload_receipts: ['reason','result'],
   post_routes: ['geometry'], media: ['error','taken_at','camera','lens','lat','lng','focal_length','focal_length_35mm','f_number','iso','exposure_time','format','encoding','uploaded_by'],
   media_photo_analysis: ['duplicate_group'],
   import_jobs: ['finished_at','summary','error'], site_identity: ['saved_at','canonical_origin'],
-  comments: ['email','sender_hash'], site_language: ['locked_at'], onboarding_state: ['dismissed_at','retired_at'],
+  comments: ['email','sender_hash', ...COMMENT_METADATA], site_language: ['locked_at'], onboarding_state: ['dismissed_at','retired_at'],
   journeys: ['published_snapshot', 'published_at'], journey_locales: ['hero_image', 'published_at'],
   analytics_salt: ['salt'],
   analytics_views: ['translation_key','locale','referrer','utm_source','utm_medium','utm_campaign'],
@@ -218,6 +223,7 @@ const PRIMARY_KEYS: Record<string, readonly string[]> = {
   media_photo_analysis: ['media_key', 'model_key', 'prompt_version'],
   import_jobs: ['id'], app_secrets: ['key'], site_identity: ['id'], site_identity_assets: ['role'], site_language: ['id'],
   comments: ['id'], onboarding_state: ['singleton'],
+  comment_signing: ['singleton'], comment_nonces: ['nonce'], comment_check_usage: ['utc_day'],
   site_nav: ['id'], journeys: ['id'], journey_locales: ['journey_id', 'locale'], journey_members: ['journey_id', 'translation_key'],
   upload_receipts: ['user_id','upload_id'],
   analytics_salt: ['singleton'], analytics_views: ['id'], analytics_daily: ['day'],
@@ -238,7 +244,7 @@ const BOOTSTRAP_DEFAULTS: Record<string, Record<string, string>> = {
   media_photo_analysis: { prompt_version: '1', people_prominent: 'false', updated_at: 'now()' },
   app_secrets: { updated_at: 'now()' },
   site_identity: { id: 'true', revision: '1', updated_at: 'now()', site_name: "''::text", author_name: "''::text", localized: "'{}'::jsonb", social_links: "'[]'::jsonb" },
-  site_identity_assets: { created_at: 'now()' }, comments: { status: "'pending'::text", is_author: 'false', created_at: 'now()' },
+  site_identity_assets: { created_at: 'now()' }, comments: { status: "'pending'::text", is_author: 'false', created_at: 'now()', check_attempts: '0' },
   site_language: { id: 'true', updated_at: 'now()' },
   onboarding_state: { singleton: 'true', schema_version: '1' },
   upload_receipts: { generation: '0', original_retained: 'false' },
@@ -316,6 +322,15 @@ const BOOTSTRAP_CHECKS: Record<string, { columns: readonly string[]; expression:
     { columns: ['name'], expression: '((char_length(name) >= 1) AND (char_length(name) <= 80))' },
     { columns: ['body'], expression: '((char_length(body) >= 1) AND (char_length(body) <= 2000))' },
     { columns: ['status'], expression: "(status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'spam'::text]))" },
+    { columns: ['decision_source'], expression: "(decision_source = ANY (ARRAY['rule'::text, 'ai'::text, 'manual'::text]))" },
+    { columns: ['ai_verdict'], expression: "(ai_verdict = ANY (ARRAY['ok'::text, 'spam'::text, 'unsure'::text]))" },
+    { columns: ['ai_confidence'], expression: '((ai_confidence >= (0)::double precision) AND (ai_confidence <= (1)::double precision))' },
+    { columns: ['check_attempts'], expression: '((check_attempts >= 0) AND (check_attempts <= 3))' },
+  ],
+  comment_check_usage: [{ columns: ['used'], expression: '(used > 0)' }],
+  comment_signing: [
+    { columns: ['singleton'], expression: 'singleton' },
+    { columns: ['secret'], expression: '(octet_length(secret) = 32)' },
   ],
   onboarding_state: [
     { columns: ['singleton'], expression: 'singleton' },
@@ -425,6 +440,7 @@ const BOOTSTRAP_INDEXES: Record<string, Record<string, { unique: boolean; defini
   comments: {
     comments_post_idx: { unique: false, definition: 'btree (translation_key, locale, status, created_at)' },
     comments_status_idx: { unique: false, definition: 'btree (status, created_at)' },
+    comments_due_idx: { unique: false, definition: 'btree (check_due) WHERE (check_due IS NOT NULL)' },
   },
   analytics_views: { analytics_views_day_idx: { unique: false, definition: 'btree (day)' } },
 };

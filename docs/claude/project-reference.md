@@ -23,15 +23,15 @@ Required env var for the app: **`DATABASE_URL`** (see `uploader/.env.example`). 
 The same **`uploader/`** app also optimizes uploaded photos into responsive AVIF/WebP variants and
 returns paste-ready `heroImage` / `<RemoteImage>` / `<BodyImage>` snippets. Access is gated by
 username/password accounts stored in Postgres, with HttpOnly session cookies. Everything runs on
-Simon's own server, in one container. AI inference remains **browser-direct**:
+Simon's own server. Authoring AI inference remains **browser-direct**:
 editor-integrated alt-text suggestions (local by default, optional remote providers) and the **Review Story** drawer, which combines
 deterministic checks with optional provider-backed suggestions (#212–#215). Opening it runs
 local checks; **Review with AI** explicitly sends the unsaved active language after provider,
 model, data and cost disclosure. It never autosaves or gates Publish. The Media page also
 suggests photo details (title, DE/EN alt + caption, tags) for one photo, or fills empty
 fields in bulk — the one AI path that saves, with opt-in overwrite
-(`docs/superpowers/specs/2026-10-18-media-ai-details-design.md`). The server never
-contacts a model.
+(`docs/superpowers/specs/2026-10-18-media-ai-details-design.md`). Only the opt-in
+Comment check runs on the server (`docs/superpowers/specs/2026-12-26-comment-spam.md`).
 Article translation (#550) independently assigns provider/model/timeout and translates the
 latest unsaved active locale into the other enabled side of the same pair, including a side not
 selected for publication, which stays a private draft (#568).

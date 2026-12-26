@@ -13,6 +13,7 @@ import { registerAuthRoutes, registerLimitedAuthRoutes } from './auth-routes.js'
 import { registerBackupAndImportRoutes, registerBackupDownloadRoute } from './backup-import-routes.js';
 import { validateCanonicalRoles } from './canonical-origin.js';
 import { commentAuthorityOrigin, commentOrigin, registerPublicComments } from './comments-public.js';
+import { memoryCommentTokens } from './comment-token.js';
 import { compressionHook } from './compress.js';
 import { diskSpace, formatBytes } from './disk.js';
 import { registerGpxRoutes } from './gpx-routes.js';
@@ -150,7 +151,8 @@ export function buildServer(cfg: ServerConfig): AppServer {
     if (err instanceof StorageReadOnlyError || !isWritable()) return readOnly(reply);
     const status = err.statusCode ?? 500;
     if (status >= 500) {
-      console.error('unhandled error on %s %s:', req.method, req.url, err);
+      if (req.routeOptions.url === '/comments') console.error('Public comment request failed.');
+      else console.error('unhandled error on %s %s:', req.method, req.url, err);
       return reply.code(500).send({ error: 'internal server error' });
     }
     return reply.code(status).send({ error: err.message });
@@ -319,6 +321,9 @@ export function buildServer(cfg: ServerConfig): AppServer {
     registerAnalytics(ctx, blogOrigin, releaseManifests.read);
     registerPublicComments(app, {
       comments: cfg.comments,
+      tokens: cfg.commentTokens ?? memoryCommentTokens(),
+      settings: cfg.settings,
+      wakeChecks: () => cfg.commentChecks?.wake(),
       posts: cfg.posts,
       allowedOrigin: (req) => cfg.commentsOrigin !== undefined ? commentOrigin(cfg.commentsOrigin) : blogOrigin(req),
       commentsEnabled: cfg.commentsEnabled ?? (() => cfg.settings.get().commentsEnabled === true),

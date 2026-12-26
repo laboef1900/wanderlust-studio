@@ -41,6 +41,7 @@ const t = useTranslations(locale);
   data-submitted={t('comments.submitted')}
   data-invalid={t('comments.invalid')}
   data-rate-limited={t('comments.rateLimited')}
+  data-retry={t('comments.retry')}
   data-author-badge={t('comments.authorBadge')}
   data-privacy={t('comments.privacy')}
   data-count={t('comments.count')}
@@ -64,8 +65,12 @@ const t = useTranslations(locale);
       <label for="comments-website">Website</label>
       <input id="comments-website" name="website" type="text" tabindex="-1" autocomplete="off" />
     </div>
-    <p class="comments__privacy">{t('comments.privacy')}</p>
-    <button type="submit" class="comments__submit">{t('comments.submit')}</button>
+    <div class="comments__notes" id="comments-notes">
+      <p>{t('comments.privacy')}</p>
+      <p data-comments-check>{t('comments.checkNotice')}</p>
+      <p class="comments__notes-active" data-comments-check-active hidden>{t('comments.checkActive')}</p>
+    </div>
+    <button type="submit" class="comments__submit" aria-describedby="comments-notes">{t('comments.submit')}</button>
     <p data-comments-status role="status" aria-live="polite" class="comments__status"></p>
   </form>
 </section>
@@ -92,7 +97,6 @@ const t = useTranslations(locale);
     margin: 0.25rem 0 1rem;
   }
   .comments__notice,
-  .comments__privacy,
   .comments__status {
     font-size: 0.9rem;
     color: var(--color-ink);
@@ -100,6 +104,22 @@ const t = useTranslations(locale);
   }
   .comments__status:empty {
     display: none;
+  }
+  /* What happens to a comment, read before the button: stored, checked, deleted. */
+  .comments__notes {
+    display: grid;
+    gap: 0.5rem;
+    max-width: 68ch;
+  }
+  .comments__notes p {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--color-ink);
+  }
+  .comments__notes .comments__notes-active {
+    font-weight: 600;
+    color: var(--color-heading);
   }
   .comments :global(.comments__count) {
     font-family: var(--font-mono);
@@ -228,6 +248,7 @@ const t = useTranslations(locale);
         submitted: d.submitted ?? '',
         invalid: d.invalid ?? '',
         rateLimited: d.rateLimited ?? '',
+        retry: d.retry ?? '',
         authorBadge: d.authorBadge ?? '',
         privacy: d.privacy ?? '',
         count: d.count ?? '',

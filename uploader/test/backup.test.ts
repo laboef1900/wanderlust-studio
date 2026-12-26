@@ -82,6 +82,15 @@ describe('backupFilePath', () => {
 });
 
 describe('dumpDatabase', () => {
+  it.each([
+    { spam_at: '2026-12-01T00:00:00.000Z' }, { ai_verdict: 'approved' }, { ai_confidence: 2 },
+    { decision_source: 'unknown' }, { decision_reason: { text: 'invalid' } },
+  ])('refuses malformed moderation data before restore: %j', async invalid => {
+    const row = { status: 'spam', created_at: '2026-12-25T12:00:00.000Z', ...invalid };
+    const name = await dumpDatabase(fakeDb([], [], [], [], [], [row]), dir);
+    expect(() => readDump(join(dir, name))).toThrow('Invalid comment moderation data in backup.');
+  });
+
   it('writes a versioned gzipped JSON dump named after the timestamp', async () => {
     const now = new Date('2026-07-03T14:30:05Z');
     const name = await dumpDatabase(
@@ -101,7 +110,7 @@ describe('dumpDatabase', () => {
     const dump = JSON.parse(gunzipSync(await readFile(join(dir, name))).toString('utf8'));
     expect(dump.tables.comments).toEqual([{ id: 'c1', translation_key: 'p1', locale: 'de', name: 'R', body: 'hi', status: 'pending', is_author: false }]);
     expect(dump.tables.users).toEqual([{ id: 'u1', username: 'simon' }]);
-    expect(dump.version).toBe(16);
+    expect(dump.version).toBe(DUMP_VERSION);
     expect(dump.tables.journeys).toEqual([]);
     expect(dump.tables.journey_locales).toEqual([]);
     expect(dump.tables.journey_members).toEqual([]);
@@ -274,7 +283,7 @@ describe('dumpDatabase', () => {
     };
     const file = join(dir, await dumpDatabase(db, dir, new Date(), { preLanguageMigration: true }));
     const dump = readDump(file);
-    expect(dump.version).toBe(16);
+    expect(dump.version).toBe(DUMP_VERSION);
     expect(dump.tables.site_language?.[0]).toMatchObject({
       primary_locale: 'en', enabled_locales: ['en'], locked_at: '2026-10-27T12:00:00.000Z',
     });

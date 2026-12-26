@@ -25,7 +25,7 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
   username/password accounts in Postgres). The only exceptions are `POST /login`, first-run
   `POST /setup` (guarded by a zero-users check, a setup lock, and the login rate limiter),
   the public `GET`/`POST /comments` (#206: no session preHandler by design, Origin equality,
-  honeypot 204, its own rate limiter, hold-for-moderation — see `SECURITY.md` *Public comments*),
+  signed single-use token, honeypot, dedicated limits, pre-moderation — see `SECURITY.md` *Public comments*),
   and the owner-approved, default-off `POST /api/analytics` and `/api/analytics/404` (2026-12-26;
   see `SECURITY.md` *Optional reader statistics*). The reports and toggle require admin access.
   Never infer safety from the HTTP method.
@@ -89,8 +89,10 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
 ### 4. AI/LLM Security
 
 - AI captions, editorial review, excerpts, article translation and story drafting are browser-direct.
-  The server never contacts a model: do not proxy providers through the server or
-  `safeFetch`, which would add an SSRF surface.
+  Do not proxy author workflows through the server. The sole exception is **Comment check**
+  (including its admin sample test), under `docs/superpowers/specs/2026-12-26-comment-spam.md`.
+  Require an explicit remote provider, public HTTPS, validated connection addresses,
+  no redirects, a bounded budget and a deadline. Never send reader metadata.
 - Model output is untrusted; it MUST NOT reach commands, queries, or authorization decisions.
 - AI destinations live in the **provider registry** (`settings.json` `aiProviders`, one
   assignment per use case: Story review & excerpts, Photo descriptions, Article translation,

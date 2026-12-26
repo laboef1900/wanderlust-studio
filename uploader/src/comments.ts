@@ -4,10 +4,9 @@ import type { Locale } from './posts.js';
 import { DEFAULT_LANGUAGE, readLanguage, type LanguageStore } from './language.js';
 
 /**
- * Reader comments store (spec docs/superpowers/specs/2026-09-14-comments-design.md,
- * phase 1, issue #204). Every comment is PRE-MODERATED: `create` always writes
- * a `pending` row, whatever the caller passes, and `listApproved` only ever
- * returns `approved` rows (oldest first). Moderation moves a row through
+ * Reader comments are pre-moderated: only trusted submission rules can
+ * divert a new row from pending to spam. `listApproved` only ever returns
+ * approved rows (oldest first). Moderation moves a row through
  * `setStatus` (approved / rejected / spam); `remove` is the hard delete.
  * One flat thread per translation_key: an author reply (`replyAsAuthor`) is an
  * ordinary sibling row that is born `approved` with `is_author = true`.
@@ -16,8 +15,7 @@ import { DEFAULT_LANGUAGE, readLanguage, type LanguageStore } from './language.j
  * never render them as HTML.
  * @ai-note The spec stores NO email: an `email` on the input is validated for
  * shape (so a route can reject garbage) but never persisted — every row reads
- * back with `email: null`. `sender_hash` is a keyed HMAC of the IP (never the
- * raw IP), used only for rate limiting.
+ * back with `email: null`. No sender identifiers are persisted.
  */
 export type CommentStatus = 'pending' | 'approved' | 'rejected' | 'spam';
 export const COMMENT_STATUSES: readonly CommentStatus[] = ['pending', 'approved', 'rejected', 'spam'];
@@ -35,8 +33,6 @@ export interface NewComment {
   body: string;
   /** Accepted for validation only — never stored (spec: no email column). */
   email?: string | null;
-  /** Keyed HMAC of the sender IP (never the raw IP). */
-  senderHash?: string | null;
 }
 
 export interface Comment {
@@ -71,9 +67,14 @@ export interface AdminListQuery {
 
 export class CommentError extends Error {}
 
+interface SubmissionDecision {
+  ruleReason: string | null;
+  queueCheck: boolean;
+}
+
 export interface CommentStore {
-  /** Always stores a `pending` row. */
-  create(input: NewComment): Promise<Comment>;
+  /** Separate from untrusted reader input: never accept a status on the wire. */
+  create(input: NewComment, decision?: SubmissionDecision): Promise<Comment>;
   /** Approved comments for one post's thread, oldest first. One flat thread
    * per translation_key (spec M2): without `locale` every posted locale is
    * returned; with it, only rows posted from that locale. */
@@ -136,7 +137,6 @@ function cleanInput(input: NewComment) {
     locale,
     name: cleanName(input.name),
     body: cleanBody(input.body),
-    senderHash: typeof input.senderHash === 'string' ? input.senderHash : null,
   };
 }
 
@@ -160,11 +160,11 @@ export function memoryCommentStore(language?: Pick<LanguageStore, 'get'>): Comme
   let seq = 0;
   const strip = ({ seq: _s, ...r }: Comment & { seq: number }): Comment => ({ ...r });
   const store: CommentStore & { all(): Comment[]; removeForPost(tk: string): void } = {
-    async create(input) {
+    async create(input, decision) {
       const c = cleanInput(input);
-      const row = {
+      const row: Comment & { seq: number } = {
         id: randomUUID(), translationKey: c.translationKey, locale: c.locale, name: c.name,
-        email: null, body: c.body, status: 'pending' as const, isAuthor: false, createdAt: new Date(), seq: seq++,
+        email: null, body: c.body, status: decision?.ruleReason ? 'spam' : 'pending', isAuthor: false, createdAt: new Date(), seq: seq++,
       };
       rows.push(row);
       return strip(row);
@@ -230,16 +230,30 @@ const fromRow = (r: Row): Comment => ({
   body: r.body, status: r.status, isAuthor: r.is_author, createdAt: r.created_at,
 });
 
+/** Every human decision, including returning to pending, revokes a worker's claim. */
+export async function setManualCommentStatus(pool: DbPool, id: string, status: CommentStatus): Promise<boolean> {
+  const res = await pool.query(
+    `UPDATE comments SET status = $2, decision_source = 'manual', decision_reason = NULL,
+       ai_verdict = NULL, ai_confidence = NULL, check_due = NULL, check_id = NULL,
+       spam_at = CASE WHEN $2 = 'spam' THEN coalesce(spam_at, now()) END
+     WHERE id = $1 AND NOT (is_author AND $2 = 'spam')`, [id, status],
+  );
+  return res.rowCount === 1;
+}
+
 export function pgCommentStore(pool: DbPool): CommentStore {
   const store: CommentStore = {
-    async create(input) {
+    async create(input, decision) {
       const c = cleanInput(input);
-      // status / is_author are literals, never parameters: nothing a caller
-      // passes can create a non-pending or author-flagged row.
+      const reason = decision?.ruleReason || null;
       const { rows } = await pool.query<Row>(
-        `INSERT INTO comments (id, translation_key, locale, name, email, body, status, is_author, sender_hash)
-         VALUES ($1,$2,$3,$4,NULL,$5,'pending',false,$6) RETURNING ${ROW_COLS}`,
-        [randomUUID(), c.translationKey, c.locale, c.name, c.body, c.senderHash],
+        `INSERT INTO comments (id, translation_key, locale, name, body, status,
+           decision_source, decision_reason, spam_at, check_due)
+         VALUES ($1,$2,$3,$4,$5, CASE WHEN $6::text IS NULL THEN 'pending' ELSE 'spam' END,
+           CASE WHEN $6 IS NOT NULL THEN 'rule' END, $6,
+           CASE WHEN $6 IS NOT NULL THEN now() END,
+           CASE WHEN $6 IS NULL AND $7 THEN now() END) RETURNING ${ROW_COLS}`,
+        [randomUUID(), c.translationKey, c.locale, c.name, c.body, reason, decision?.queueCheck === true],
       );
       return fromRow(rows[0]!);
     },
@@ -266,8 +280,7 @@ export function pgCommentStore(pool: DbPool): CommentStore {
     async setStatus(id, status) {
       if (!isCommentStatus(status)) throw new CommentError('invalid status');
       if (!UUID_RE.test(id)) return false;
-      const res = await pool.query(`UPDATE comments SET status = $2 WHERE id = $1`, [id, status]);
-      return (res.rowCount ?? 0) > 0;
+      return setManualCommentStatus(pool, id, status);
     },
     approve(id) { return store.setStatus(id, 'approved'); },
     async replyAsAuthor(input, authorName) {
@@ -275,8 +288,8 @@ export function pgCommentStore(pool: DbPool): CommentStore {
       const locale = input.postedLocale === undefined ? (await readLanguage(pool)).primary : cleanLocale(input.postedLocale);
       const body = cleanBody(input.body);
       const { rows } = await pool.query<Row>(
-        `INSERT INTO comments (id, translation_key, locale, name, email, body, status, is_author, sender_hash)
-         VALUES ($1,$2,$3,$4,NULL,$5,'approved',true,NULL) RETURNING ${ROW_COLS}`,
+        `INSERT INTO comments (id, translation_key, locale, name, body, status, is_author)
+         VALUES ($1,$2,$3,$4,$5,'approved',true) RETURNING ${ROW_COLS}`,
         [randomUUID(), tk, locale, cleanName(authorName || 'Author'), body],
       );
       return fromRow(rows[0]!);
