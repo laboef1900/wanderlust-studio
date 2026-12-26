@@ -120,6 +120,11 @@ const linkClass = 'inline-flex min-h-[44px] items-center rounded underline-offse
             >{label} ↗</a
           >
         </li>)}
+        <li hidden data-statistics-settings>
+          <button type="button" class={linkClass} aria-controls="statistics-consent" aria-expanded="false">
+            {t('statistics.settings')}
+          </button>
+        </li>
         <li>
           <a href={`/legal/${locale}.html`} class={linkClass}>{t('editor.chrome.softwareNotices')}</a>
         </li>

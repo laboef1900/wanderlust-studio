@@ -5,6 +5,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { BEACON } from './analytics-beacon.js';
 import { classifyAgent, countryLookup, optedOut, parseBeacon } from './analytics-input.js';
 import { releaseLookup } from './analytics-release.js';
+import { registerTraffic } from './analytics-traffic.js';
 import { commentAuthorityOrigin } from './comments-public.js';
 import { fixedWindowLimiter } from './rate-limit.js';
 import type { ReleaseObservation } from './release-manifest.js';
@@ -22,8 +23,11 @@ export function registerAnalytics(
   readManifest: () => Promise<ReleaseObservation>,
 ) {
   const store = cfg.analytics;
-  const enabled = () => store && cfg.settings.get().analyticsEnabled === true;
+  const enabled = () => !!store && cfg.settings.get().analyticsEnabled === true;
   const lookup = releaseLookup(cfg.siteDir, readManifest);
+  // stop() closes admission synchronously. Drain already accepted counts on
+  // normal shutdown, but never start a write after loss of storage ownership.
+  const traffic = store && registerTraffic(app, store, lookup, blogOrigin, enabled, () => cfg.isWritable?.() !== false);
   const country = countryLookup(join(dirname(cfg.storageDir), 'GeoLite2-Country.mmdb'));
   const clients = fixedWindowLimiter({ max: 60, windowMs: 60_000 });
   const total = fixedWindowLimiter({ max: 1200, windowMs: 60_000, maxKeys: 1 });
@@ -79,14 +83,20 @@ export function registerAnalytics(
       const range = isPlainObject(req.query) && req.query.range;
       if (range !== '7d' && range !== '30d' && range !== '12m') return reply.code(400).send({ error: 'invalid_range' });
       if (!store) return reply.code(503).send({ error: 'statistics_unavailable' });
+      await traffic?.flush();
       const report = await store.report(range);
       if (url.endsWith('.csv')) {
         // Numeric daily series only: never export paths, visitor hashes or reader-provided text.
-        const rows = report.daily.map(({ day, views, visitors }) => `${day},${views},${visitors}`);
+        const rows = report.daily.map(({ day, views, visitors }, index) => {
+          const counts = report.traffic.daily[index]!;
+          const server = report.traffic.since && day >= report.traffic.since ? `${counts.views},${counts.missing}` : ',';
+          return `${day},${server},${views},${visitors}`;
+        });
         return reply.type('text/csv; charset=utf-8').header('content-disposition', `attachment; filename="statistics-${range}.csv"`)
-          .send(`date,views,daily_visitors\r\n${rows.join('\r\n')}\r\n`);
+          .send(`date,server_views,server_404s,measured_views,daily_visitors\r\n${rows.join('\r\n')}\r\n`);
       }
       return { ...report, enabled: enabled() };
     });
   }
+  return traffic;
 }

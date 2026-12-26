@@ -1,6 +1,8 @@
 import { glob, readlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { RELEASE_STAMP_RE } from '../../site/src/lib/publication-manifest.js';
+import { wordsFor } from '../../site/src/lib/route-words.js';
+import type { TrafficCount } from './analytics.js';
 import { publicPath } from './public-paths.js';
 import type { LanguageConfig } from './language.js';
 import { legacyRedirect, readReleaseLanguage } from './redirects.js';
@@ -46,6 +48,14 @@ export function releaseLookup(siteDir: string, readManifest: () => Promise<Relea
     const route = decodeURIComponent(path).replace(/\/index\.html$/, '/');
     if (legacyRedirect(route, language)) return null;
     const canonical = route.endsWith('/') ? route : route + '/';
-    return { known: paths.has(canonical), canonical, story: stories.get(canonical) };
+    const story = stories.get(canonical);
+    const locale = language.locales.find(l => l !== language.primary && canonical.startsWith(`/${l}/`)) ?? language.primary;
+    const words = wordsFor(locale, language.primary);
+    const local = locale === language.primary ? canonical : canonical.slice(3);
+    const section = local.slice(1, local.indexOf('/', 1));
+    const kind: TrafficCount['kind'] = story ? 'story'
+      : local === `/${section}/` ? 'page'
+      : section === words.journeys ? 'journey' : section === words.regions ? 'destination' : 'page';
+    return { known: paths.has(canonical), canonical, story, locale, kind };
   };
 }

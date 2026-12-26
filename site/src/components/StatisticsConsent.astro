@@ -1,0 +1,39 @@
+---
+import { getCollection } from 'astro:content';
+import { useTranslations, type Locale } from '../i18n/ui';
+import { homePath } from '../lib/paths';
+
+interface Props { locale: Locale }
+const { locale } = Astro.props;
+const t = useTranslations(locale);
+const privacy = (await getCollection('pages')).find(({ data }) => data.locale === locale && data.key === 'privacy');
+---
+
+<aside hidden id="statistics-consent" aria-labelledby="statistics-title" tabindex="-1"
+  class="fixed bottom-0 left-0 z-40 max-h-[80dvh] w-full overflow-y-auto border-t border-heading/20 bg-canvas px-5 pt-4 text-sm text-ink shadow-xl sm:bottom-6 sm:left-6 sm:w-[25rem] sm:rounded-lg sm:border">
+  <div class="flex items-center justify-between gap-2">
+    <h2 id="statistics-title" class="font-mono text-xs font-semibold tracking-log text-accent uppercase">{t('statistics.title')}</h2>
+    <button type="button" data-dismiss aria-label={t('statistics.close')} class="-mr-2 -my-2 grid size-11 shrink-0 cursor-pointer place-items-center rounded hover:bg-heading/10">
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 3l12 12M3 15L15 3" /></svg>
+    </button>
+  </div>
+  <p class="mt-2 leading-relaxed">{t('statistics.question')}</p>
+  <p class="mt-2 text-xs leading-relaxed text-ink/80">{t('statistics.duration')}</p>
+  {privacy && <a href={`${homePath(locale)}${privacy.data.slug}/`} class="inline-flex min-h-11 items-center underline underline-offset-4 hover:text-accent">{t('nav.privacy')}</a>}
+  <p hidden data-storage-error role="alert" class="mt-2">{t('statistics.unavailable')}</p>
+  <div class="mt-2 grid grid-cols-2 gap-3">
+    <button type="button" data-choice="decline">{t('statistics.decline')}</button>
+    <button type="button" data-choice="allow">{t('statistics.allow')}</button>
+  </div>
+</aside>
+
+<style>
+  aside { padding-bottom: calc(1.25rem + env(safe-area-inset-bottom)); }
+  aside::before { content: ''; position: absolute; top: 0; left: 1.25rem; width: 4rem; height: 3px; background: var(--color-accent); }
+  [data-choice] {
+    min-height: 44px; cursor: pointer; padding: .5rem; border: 1px solid currentColor;
+    border-radius: .25rem; font-weight: 600; color: var(--color-heading); overflow-wrap: anywhere;
+  }
+  [data-choice]:hover, [data-choice][aria-pressed='true'] { background: color-mix(in srgb, currentColor 10%, transparent); }
+  [data-choice][aria-pressed='true'] { box-shadow: inset 0 0 0 1px currentColor; }
+</style>

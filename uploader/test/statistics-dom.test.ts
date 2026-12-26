@@ -12,6 +12,36 @@ const copyOf = (locale: 'de' | 'en') => Object.fromEntries(Object.entries(ui[loc
 const en = (key: string) => ui.en[`editor.chrome.${key}` as keyof typeof ui.en];
 
 const day = (date: string, views: number, visitors: number) => ({ day: date, views, visitors });
+const trafficDay = (date: string, views: number, missing: number) => ({ day: date, views, missing });
+// Overall traffic, counted by the server. Counting began on 22 Dec, so the
+// detailed history of the 20th and 21st has no overall counterpart.
+function traffic(overrides: Record<string, unknown> = {}) {
+  return {
+    current: { views: 150, storyViews: 110, missing: 4 },
+    previous: { views: 130, storyViews: 100, missing: 6 },
+    daily: [
+      trafficDay('2026-12-20', 0, 0), trafficDay('2026-12-21', 0, 0), trafficDay('2026-12-22', 30, 1), trafficDay('2026-12-23', 20, 0),
+      trafficDay('2026-12-24', 40, 2), trafficDay('2026-12-25', 35, 1), trafficDay('2026-12-26', 25, 0),
+    ],
+    stories: [
+      {
+        translationKey: 'internal-traffic-key', views: 100,
+        languages: [{ locale: 'en', path: '/en/trips/zurich/', views: 30 }, { locale: 'de', path: '/reisen/z%C3%BCrich/', views: 70 }],
+      },
+      { translationKey: 'bern-key', views: 10, languages: [{ locale: 'en', path: '/en/trips/bern/', views: 10 }] },
+    ],
+    journeys: [{ name: '/rundreisen/alps/', views: 20 }, { name: '/en/journeys/coast/', views: 60 }],
+    destinations: [{ name: '/reiseziele/schweiz/', views: 90 }],
+    languages: [{ name: 'en', views: 50 }, { name: 'de', views: 100 }],
+    since: '2026-12-22',
+    comparable: false,
+    ...overrides,
+  };
+}
+const noTraffic = () => traffic({
+  current: { views: 0, storyViews: 0, missing: 0 }, previous: { views: 0, storyViews: 0, missing: 0 },
+  daily: [], stories: [], journeys: [], destinations: [], languages: [], since: null,
+});
 function report(overrides: Record<string, unknown> = {}) {
   return {
     enabled: true,
@@ -32,13 +62,15 @@ function report(overrides: Record<string, unknown> = {}) {
     countries: [{ name: 'CH', views: 80 }, { name: 'unknown', views: 40 }],
     devices: [{ name: 'mobile', views: 90 }, { name: 'desktop', views: 30 }],
     broken: [{ path: '/old/', count: 4, lastSeen: '2026-12-25' }],
+    traffic: traffic(),
     ...overrides,
   };
 }
-const empty = (enabled: boolean) => report({
-  enabled, current: { views: 0, visitors: 0 }, previous: { views: 0, visitors: 0 },
-  daily: [], stories: [], sources: [], countries: [], devices: [], broken: [],
+const noDetail = (overrides: Record<string, unknown> = {}) => report({
+  current: { views: 0, visitors: 0 }, previous: { views: 0, visitors: 0 },
+  daily: [], stories: [], sources: [], countries: [], devices: [], ...overrides,
 });
+const empty = (enabled: boolean) => noDetail({ enabled, broken: [], traffic: noTraffic() });
 
 type Request = { url: string; method: string; body?: string; signal?: AbortSignal };
 interface Options {
@@ -99,7 +131,14 @@ describe('Statistics helpers', () => {
     vm.createContext(context);
     vm.runInContext(readFileSync('public/statistics.js', 'utf8'), context);
     return context.StatisticsView as {
-      parse(raw: unknown): { stories: { views: number; languages: { path: string }[] }[]; daily: { day: string }[]; countries: { name: string }[] };
+      parse(raw: unknown): {
+        stories: { views: number; languages: { path: string }[] }[]; daily: { day: string }[]; countries: { name: string }[];
+        traffic: {
+          stories: { views: number; languages: { path: string }[] }[]; journeys: { name: string }[]; languages: { name: string }[];
+          since: string | null;
+        };
+      };
+      coverage(parsed: unknown): { since: string | null; days: number; overall: number; detail: number; percent: string | null };
       changeText(current: number, previous: number, none: string): string;
       niceMax(max: number): number;
       share(views: number, total: number): { percent: number; text: string };
@@ -143,8 +182,52 @@ describe('Statistics helpers', () => {
     ['a missing enabled flag', { enabled: undefined }],
     ['an unknown story language', { stories: [{ views: 1, languages: [{ locale: 'fr', path: '/x/', views: 1 }] }] }],
     ['a broken link without a date', { broken: [{ path: '/old/', count: 1 }] }],
+    ['a report without overall traffic', { traffic: undefined }],
+    ['a negative missing count', { traffic: traffic({ current: { views: 1, storyViews: 1, missing: -1 } }) }],
+    ['overall traffic without story views', { traffic: traffic({ previous: { views: 1, missing: 0 } }) }],
+    ['an overall day without a missing count', { traffic: traffic({ daily: [{ day: '2026-12-26', views: 1 }] }) }],
+    ['an unknown overall story language', { traffic: traffic({ stories: [{ views: 1, languages: [{ locale: 'fr', path: '/x/', views: 1 }] }] }) }],
+    ['an unnamed journey', { traffic: traffic({ journeys: [{ name: '', views: 1 }] }) }],
+    ['a counting start that is not a day', { traffic: traffic({ since: 'yesterday' }) }],
+    ['an undefined counting start', { traffic: traffic({ since: undefined }) }],
   ])('rejects %s instead of drawing a partial report', (_name, overrides) => {
     expect(() => view.parse(report(overrides))).toThrow('invalid_statistics');
+  });
+
+  it('orders overall rankings by views, leads each story with its busiest language and hides the story key', () => {
+    const { traffic: overall } = view.parse(report());
+    expect(overall.journeys.map((item) => item.name)).toEqual(['/en/journeys/coast/', '/rundreisen/alps/']);
+    expect(overall.languages.map((item) => item.name)).toEqual(['de', 'en']);
+    expect(overall.stories[0]!.languages.map((language) => language.path)).toEqual(['/reisen/z%C3%BCrich/', '/en/trips/zurich/']);
+    expect(overall.since).toBe('2026-12-22');
+    expect(JSON.stringify(overall)).not.toContain('internal-traffic-key');
+  });
+
+  describe('coverage of the detailed history', () => {
+    const coverage = (overrides: Record<string, unknown>) => view.coverage(view.parse(report(overrides)));
+
+    it('compares matching days from the first server count on, never the days before it', () => {
+      // Detail of the 20th and 21st (50 views) is excluded; 22nd to 26th is 70 of 150.
+      expect(coverage({})).toEqual({ since: '2026-12-22', days: 5, overall: 150, detail: 70, percent: '47%' });
+    });
+
+    it('skips a day only one side reports instead of dividing mismatched windows', () => {
+      const detail = [day('2026-12-22', 0, 0), day('2026-12-24', 30, 15), day('2026-12-26', 15, 8)];
+      expect(coverage({ daily: detail })).toMatchObject({ days: 3, overall: 95, detail: 45 });
+    });
+
+    it('is unavailable without a denominator: no counting start, no overall views, no matching day', () => {
+      expect(coverage({ traffic: noTraffic() })).toMatchObject({ since: null, percent: null });
+      expect(coverage({ traffic: traffic({ daily: traffic().daily.map((item) => ({ ...item, views: 0 })) }) })).toMatchObject({ overall: 0, percent: null });
+      expect(coverage({ traffic: traffic({ since: '2027-01-01' }) })).toMatchObject({ days: 0, percent: null });
+      expect(coverage({ daily: [] })).toMatchObject({ days: 0, percent: null });
+    });
+
+    it('may pass 100% because the two counts follow different rules, and keeps a trace as <1%', () => {
+      expect(coverage({ daily: [day('2026-12-22', 300, 100)] })).toMatchObject({ detail: 300, overall: 30, percent: '1000%' });
+      expect(coverage({ daily: [day('2026-12-22', 0, 0)], traffic: traffic({ daily: [trafficDay('2026-12-22', 1000, 0)] }) })).toMatchObject({ percent: '0%' });
+      expect(coverage({ daily: [day('2026-12-22', 1, 1)], traffic: traffic({ daily: [trafficDay('2026-12-22', 1000, 0)] }) })).toMatchObject({ percent: '<1%' });
+    });
   });
 
   it('names countries in the page language and leaves unknown codes visible', () => {
@@ -346,12 +429,13 @@ describe('Statistics page', () => {
   });
 
   it('shows an empty period as a sentence, and still lists broken links', async () => {
-    const h = await statisticsPage({ statistics: () => Response.json(report({
-      current: { views: 0, visitors: 0 }, previous: { views: 0, visitors: 0 }, daily: [], stories: [], sources: [], countries: [], devices: [],
-    })) });
+    const h = await statisticsPage({ statistics: () => Response.json(noDetail({ traffic: noTraffic() })) });
     expect(h.get('statsReport').hidden).toBe(true);
+    expect(h.get('statsTraffic').hidden).toBe(true);
     expect(h.get('statsEmpty').hidden).toBe(false);
     expect(h.get('statsEmpty').textContent).toBe(en('statisticsEmpty'));
+    expect(h.get('statsDetailEmpty').hidden).toBe(true);
+    expect(h.get('statsCoverage').hidden).toBe(true);
     expect(h.get('statsBrokenSection').hidden).toBe(false);
   });
 });
@@ -422,5 +506,162 @@ describe('Statistics tracking setting', () => {
     await settle();
     expect(h.get('statsTrackingState').textContent).toBe(en('statisticsTrackingOn'));
     expect(h.get('statsTrackingToggle').textContent).toBe(en('statisticsTrackingTurnOff'));
+  });
+});
+
+describe('Overall traffic and detailed history', () => {
+  const views = en('statisticsViews');
+
+  it('compares overall traffic with the previous period, separately from the detailed comparison', async () => {
+    const h = await statisticsPage({ statistics: () => Response.json(report({
+      traffic: traffic({ since: '2026-12-01', comparable: true }),
+    })) });
+    expect(h.get('statsTraffic').hidden).toBe(false);
+    expect(h.get('statsTrafficHeading').textContent).toBe(en('statisticsTrafficHeading'));
+    expect(h.get('statsTrafficHelp').textContent).toBe(en('statisticsTrafficHelp'));
+    const [head, current, previous, change] = h.rows('statsTrafficOverview');
+    expect(head!.slice(1)).toEqual([views, en('statisticsTrafficStoryViews'), `${en('statisticsTrafficMissing')} ${en('statisticsTrafficMissingNote')}`]);
+    expect(current).toEqual([en('statisticsRange7d'), '150', '110', '4']);
+    expect(previous).toEqual([en('statisticsPrevious7d'), '130', '100', '6']);
+    expect(change).toEqual([en('statisticsChange'), '+20 (+15%)', '+10 (+10%)', '\u22122 (\u221233%)']);
+    // The detailed comparison keeps its own figures; nothing is added across the two.
+    expect(h.rows('statsOverview')[1]).toEqual([en('statisticsRange7d'), '120', '62']);
+    expect(h.get('statsTraffic').textContent).not.toContain('Visitors');
+    expect(h.get('statsTraffic').textContent).not.toContain('/old/');
+  });
+
+  it('draws overall views per day with missing pages in the table, not in the views', async () => {
+    const h = await statisticsPage();
+    expect(h.get('statsTrafficSince').textContent).toBe('Counted since 22 Dec 2026. Earlier days show no overall figures.');
+    expect(h.rows('statsTrafficOverview')).toHaveLength(2);
+    const chart = h.get('statsTrafficChart');
+    expect(chart.getAttribute('role')).toBe('img');
+    expect(chart.getAttribute('aria-label')).toContain('150 views in total');
+    expect(chart.getAttribute('aria-label')).toContain('peak 40 (24 Dec 2026)');
+    const columns = chart.querySelectorAll('.stats-col');
+    expect(columns).toHaveLength(5);
+    expect(columns[2]!.title).toBe('24 Dec 2026: 40 views, 2 missing pages');
+    expect(columns[2]!.querySelectorAll('span')).toHaveLength(1);
+    expect(h.get('statsTrafficLegend').textContent).toBe(views);
+    const table = h.rows('statsTrafficDaily');
+    expect(table[0]).toEqual([en('statisticsColDate'), views, en('statisticsTrafficMissing')]);
+    expect(table.slice(1).map((row) => row.join('|'))).toContain('24 Dec 2026|40|2');
+    expect(h.get('statsTrafficDailyScroll').getAttribute('tabindex')).toBe('0');
+    // The detailed chart is still its own picture.
+    expect(h.get('statsChart').querySelectorAll('.stats-col')).toHaveLength(7);
+    expect(h.get('statsChart').getAttribute('aria-label')).toContain('120 views in total');
+  });
+
+  it('ranks overall stories by language, and languages, journeys and destinations by views', async () => {
+    const h = await statisticsPage();
+    const stories = h.get('statsTrafficStories').querySelectorAll('tr');
+    expect(stories).toHaveLength(5); // header, story, DE, EN, a one-language story
+    const toggle = stories[1]!.querySelector('button')!;
+    expect(toggle.textContent).toContain('/reisen/zürich/');
+    expect(toggle.textContent).toContain('DE · EN');
+    expect(stories[1]!.children[1]!.textContent).toBe('100');
+    expect(toggle.getAttribute('aria-controls')).toBe(`${stories[2]!.id} ${stories[3]!.id}`);
+    expect(stories[2]!.hidden).toBe(true);
+    toggle.click();
+    expect(stories[2]!.hidden).toBe(false);
+    expect(stories[2]!.children[1]!.textContent).toBe('70');
+    expect(stories[4]!.textContent).toContain('/en/trips/bern/');
+    // The detailed story list is a different table with its own, unrelated row ids.
+    const ids = [...stories, ...h.get('statsStories').querySelectorAll('tr')].map((row) => row.id).filter(Boolean);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(h.get('statsTraffic').textContent).not.toContain('internal-traffic-key');
+
+    const pairs = (id: string) => h.rows(id).slice(1).map((row) => row.slice(0, 2).join('|'));
+    expect(pairs('statsTrafficLanguages')).toEqual([`${en('statisticsLanguageDe')}|100`, `${en('statisticsLanguageEn')}|50`]);
+    expect(h.rows('statsTrafficLanguages')[1]![2]).toBe('67%');
+    expect(pairs('statsTrafficJourneys')).toEqual(['/en/journeys/coast/|60', '/rundreisen/alps/|20']);
+    expect(pairs('statsTrafficDestinations')).toEqual(['/reiseziele/schweiz/|90']);
+    expect(h.get('statsTrafficLanguagesHeading').textContent).toBe(en('statisticsTrafficLanguages'));
+    expect(h.get('statsTrafficJourneysHeading').textContent).toBe(en('statisticsTrafficJourneys'));
+    expect(h.get('statsTrafficDestinationsHeading').textContent).toBe(en('statisticsTrafficDestinations'));
+  });
+
+  it('labels the detailed part as historical and not necessarily opted in, and not part of the overall figures', async () => {
+    const h = await statisticsPage();
+    expect(h.get('statsDetailHeading').textContent).toBe(en('statisticsDetailHeading'));
+    expect(h.get('statsDetailHelp').textContent).toContain('not necessarily opted in');
+    expect(h.get('statsDetailHelp').textContent).toContain('not part of the overall traffic');
+    expect(h.get('statsDetail').hidden).toBe(false);
+    expect(h.get('statsReport').hidden).toBe(false);
+    expect(h.get('statsBrokenSection').hidden).toBe(false);
+  });
+
+  it('explains coverage as an approximate comparison on matching days, never as an acceptance rate', async () => {
+    const h = await statisticsPage();
+    const note = h.get('statsCoverage');
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toContain('holds 70 of 150 overall views since 22 Dec 2026: about 47%.');
+    expect(note.textContent).toContain('Only days with both figures are compared.');
+    expect(note.textContent).toContain('can exceed 100%');
+    expect(note.textContent).not.toMatch(/accept(ance)? rate|consent rate|opt-in rate/i);
+  });
+
+  it('shows coverage as unavailable when there is no overall count to compare with', async () => {
+    const h = await statisticsPage({ statistics: () => Response.json(report({ traffic: noTraffic() })) });
+    expect(h.get('statsTraffic').hidden).toBe(true);
+    expect(h.get('statsReport').hidden).toBe(false);
+    expect(h.get('statsEmpty').hidden).toBe(true);
+    expect(h.get('statsDetailEmpty').hidden).toBe(true);
+    expect(h.get('statsCoverage').hidden).toBe(false);
+    expect(h.get('statsCoverage').textContent).toBe(en('statisticsCoverageUnavailable'));
+  });
+
+  it('keeps overall traffic when the detailed history is empty, with a zero coverage rather than a hidden page', async () => {
+    const zeroFilled = traffic().daily.map((item) => day(item.day, 0, 0));
+    const h = await statisticsPage({ statistics: () => Response.json(noDetail({ daily: zeroFilled })) });
+    expect(h.get('statsTraffic').hidden).toBe(false);
+    expect(h.get('statsReport').hidden).toBe(true);
+    expect(h.get('statsEmpty').hidden).toBe(true);
+    expect(h.get('statsDetailEmpty').hidden).toBe(false);
+    expect(h.get('statsDetailEmpty').textContent).toBe(en('statisticsDetailEmpty'));
+    expect(h.get('statsCoverage').textContent).toContain('holds 0 of 150 overall views since 22 Dec 2026: about 0%.');
+    expect(h.get('statsBrokenSection').hidden).toBe(false);
+  });
+
+  it('counts a period that only has missing pages as overall traffic, without naming a path', async () => {
+    const only = traffic({
+      current: { views: 0, storyViews: 0, missing: 3 }, previous: { views: 0, storyViews: 0, missing: 0 },
+      daily: [trafficDay('2026-12-26', 0, 3)], stories: [], journeys: [], destinations: [], languages: [], since: '2026-12-26',
+    });
+    const h = await statisticsPage({ statistics: () => Response.json(noDetail({ broken: [], traffic: only })) });
+    expect(h.get('statsEmpty').hidden).toBe(true);
+    expect(h.rows('statsTrafficOverview')[1]).toEqual([en('statisticsRange7d'), '0', '0', '3']);
+    expect(h.get('statsTrafficStories').textContent).toBe(en('statisticsStoriesEmpty'));
+    expect(h.get('statsTrafficJourneys').textContent).toBe(en('statisticsNone'));
+    expect(h.get('statsCoverage').textContent).toBe(en('statisticsCoverageUnavailable'));
+  });
+
+  it('paints overall paths and language names as text', async () => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    const h = await statisticsPage({ statistics: () => Response.json(report({ traffic: traffic({
+      journeys: [{ name: hostile, views: 2 }], destinations: [{ name: '/<script>x()</script>', views: 1 }],
+      languages: [{ name: '<b>fr</b>', views: 1 }],
+      stories: [{ translationKey: 'k', views: 1, languages: [{ locale: 'en', path: '/<i>x</i>/', views: 1 }] }],
+    }) })) });
+    expect(h.document.querySelector('img')).toBeNull();
+    expect(h.document.querySelector('b')).toBeNull();
+    expect(h.document.querySelector('i')).toBeNull();
+    expect(h.get('statsTrafficJourneys').textContent).toContain(hostile);
+    expect(h.get('statsTrafficDestinations').textContent).toContain('/<script>x()</script>');
+    expect(h.get('statsTrafficLanguages').textContent).toContain('<b>fr</b>');
+    expect(h.get('statsTrafficStories').textContent).toContain('/<i>x</i>/');
+  });
+
+  it('drops both parts when the next period cannot be read', async () => {
+    let failing = false;
+    const h = await statisticsPage({ statistics: () => (failing ? Response.json({ error: 'x' }, { status: 500 }) : Response.json(report())) });
+    failing = true;
+    await h.choose('30d');
+    for (const id of ['statsTraffic', 'statsDetail', 'statsReport', 'statsEmpty']) expect(h.get(id).hidden).toBe(true);
+    failing = false;
+    h.get('statsRetry').click();
+    await settle();
+    expect(h.get('statsTraffic').hidden).toBe(false);
+    expect(h.rows('statsTrafficOverview')[1]![0]).toBe(en('statisticsRange30d'));
   });
 });

@@ -19,7 +19,7 @@ describe('Zurich analytics housekeeping', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const maintain = vi.fn<() => Promise<void>>().mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('private failure')).mockResolvedValue(undefined);
-    const stop = scheduleAnalytics({ maintain, view: vi.fn(), missing: vi.fn(), report: vi.fn() }, () => true);
+    const stop = scheduleAnalytics({ maintain, view: vi.fn(), missing: vi.fn(), countTraffic: vi.fn(), report: vi.fn() }, () => true);
     await vi.advanceTimersByTimeAsync(999);
     expect(maintain).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);

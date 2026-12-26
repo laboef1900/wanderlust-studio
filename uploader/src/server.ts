@@ -64,6 +64,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
   const journeys = cfg.journeys ?? memoryJourneyStore(cfg.posts, cfg.posts.language, cfg.media, cfg.baseUrl.replace(/\/$/, ''));
   const photoAnalysisCache = cfg.photoAnalysisCache ?? memoryPhotoAnalysisCache();
   let mutationsClosed = false;
+  let traffic: ReturnType<typeof registerAnalytics>;
   const activeMutations = new Set<Promise<void>>();
   const isWritable = () => !mutationsClosed && cfg.isWritable?.() !== false;
   const isMutation = (method: string) => method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
@@ -73,7 +74,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
     isBeaconRoute(url) ? reply.code(204).send() : readOnly(reply);
   const quiesceMutations = async () => {
     mutationsClosed = true;
-    await Promise.allSettled(activeMutations);
+    await Promise.allSettled([...activeMutations, traffic?.stop()]);
   };
 
   app.addHook('onRoute', (route) => {
@@ -318,7 +319,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
       }
       return origin;
     };
-    registerAnalytics(ctx, blogOrigin, releaseManifests.read);
+    traffic = registerAnalytics(ctx, blogOrigin, releaseManifests.read);
     registerPublicComments(app, {
       comments: cfg.comments,
       tokens: cfg.commentTokens ?? memoryCommentTokens(),

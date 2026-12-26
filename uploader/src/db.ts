@@ -759,6 +759,18 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
       last_seen timestamptz NOT NULL,
       PRIMARY KEY (day, path)
     );
+    -- Consent-independent overall traffic: one counter per Zurich day and public page, no
+    -- identifier and no per-request row. Broken links collapse to one path-less counter.
+    CREATE TABLE IF NOT EXISTS analytics_traffic (
+      day date NOT NULL,
+      kind text NOT NULL CHECK (kind = ANY (ARRAY['story', 'journey', 'destination', 'page', 'missing'])),
+      path text NOT NULL,
+      locale text CHECK (locale IS NULL OR locale = ANY (ARRAY['de', 'en'])),
+      translation_key text,
+      views bigint NOT NULL CHECK (views > 0),
+      PRIMARY KEY (day, kind, path),
+      CHECK ((kind = 'missing') = (path = ''))
+    );
   `);
   await ensureOnboardingSchema(pool);
 }

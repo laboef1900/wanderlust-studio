@@ -12,6 +12,9 @@
  *   reached yet), so no day is ever missing or counted twice.
  * - `analytics_salt`: one watermark row. `day` only advances and `salt` is NULL once expired.
  * - `analytics_missing`: the permanent, bounded (200 distinct paths per day) broken-link table.
+ * - `analytics_traffic`: consent-independent overall traffic, one counter per Zurich day, kind and
+ *   public path (broken links: one path-less counter). It holds no identifier and no per-request
+ *   row, and is independent of the detail tables above: detail history is never added to it.
  *
  * Rollover vs writes: a view inserts only while it holds `FOR SHARE` on the live salt row, and
  * `maintain()` retires that row with an UPDATE (row lock conflicts with FOR SHARE). So expiry
@@ -22,13 +25,15 @@ import { randomBytes } from 'node:crypto';
 import type { DbClient, DbPool } from './db.js';
 import { zurichDay } from './analytics-maintenance.js';
 import { RAW_RETENTION_DAYS } from './retention-periods.js';
-import type { AnalyticsStore, Device, Source, Statistics, StatisticsRange } from './analytics.js';
+import type { AnalyticsStore, Device, Source, Statistics, StatisticsRange, TrafficCount } from './analytics.js';
 
 /** Distinct broken-link paths admitted per Zurich day; repeats of admitted paths always count. */
 export const MISSING_PATHS_PER_DAY = 200;
 export const TOP_STORIES = 10;
 export const TOP_COUNTRIES = 10;
 export const TOP_BROKEN_PATHS = 20;
+/** Journeys and destinations listed in the overall traffic report. */
+export const TOP_TRAFFIC_LISTINGS = 20;
 
 // A view lands only while it can lock the live salt row for its own day: the row's day/salt are
 // re-checked after any wait (READ COMMITTED row-lock recheck), so a concurrent expiry yields 0 rows.
@@ -139,6 +144,46 @@ const DIMENSIONS = `WITH live AS (
 const BROKEN = `SELECT path, sum(hits)::bigint AS hits, max(last_seen) AS last_seen FROM analytics_missing
   WHERE day BETWEEN $1::date AND $2::date GROUP BY path ORDER BY sum(hits) DESC, max(last_seen) DESC, path LIMIT $3::int`;
 
+// One statement, so a batch lands completely or not at all. Duplicate keys in a batch are summed
+// first (ON CONFLICT cannot touch a row twice) and rows are locked in key order, so concurrent
+// batches queue instead of deadlocking.
+const COUNT_TRAFFIC = `INSERT INTO analytics_traffic AS t (day, kind, path, locale, translation_key, views)
+  SELECT b.day, b.kind, b.path, (array_agg(b.locale))[1], (array_agg(b.translation_key))[1], sum(b.views)::bigint
+  FROM unnest($1::date[], $2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
+    AS b(day, kind, path, locale, translation_key, views)
+  GROUP BY b.day, b.kind, b.path ORDER BY b.day, b.kind, b.path
+  ON CONFLICT (day, kind, path) DO UPDATE
+    SET views = t.views + EXCLUDED.views, locale = EXCLUDED.locale, translation_key = EXCLUDED.translation_key`;
+const TRAFFIC_DAILY = `SELECT to_char(g.day::timestamp, 'YYYY-MM-DD') AS day,
+    COALESCE(sum(t.views) FILTER (WHERE t.kind <> 'missing'), 0)::bigint AS views,
+    COALESCE(sum(t.views) FILTER (WHERE t.kind = 'story'), 0)::bigint AS story_views,
+    COALESCE(sum(t.views) FILTER (WHERE t.kind = 'missing'), 0)::bigint AS missing
+  FROM (SELECT $1::date + n AS day FROM generate_series(0, $2::date - $1::date) AS n) g
+  LEFT JOIN analytics_traffic t ON t.day = g.day
+  GROUP BY g.day ORDER BY g.day`;
+const TRAFFIC_STORIES = `WITH by_path AS (
+    SELECT translation_key, locale, path, sum(views) AS views FROM analytics_traffic
+    WHERE kind = 'story' AND translation_key IS NOT NULL AND locale IS NOT NULL AND day BETWEEN $1::date AND $2::date
+    GROUP BY translation_key, locale, path
+  ), by_locale AS (
+    SELECT p.translation_key, p.locale, sum(p.views) AS views,
+      (array_agg(p.path ORDER BY p.views DESC, p.path))[1] AS path
+    FROM by_path p GROUP BY p.translation_key, p.locale
+  ), top AS (
+    SELECT translation_key, sum(views) AS views FROM by_locale GROUP BY translation_key
+    ORDER BY sum(views) DESC, translation_key LIMIT $3::int
+  )
+  SELECT l.translation_key, l.locale, l.path, l.views::bigint AS views, t.views::bigint AS total
+  FROM by_locale l JOIN top t USING (translation_key)
+  ORDER BY t.views DESC, l.translation_key, l.views DESC, l.locale`;
+const TRAFFIC_LISTING = `SELECT path AS name, sum(views)::bigint AS views FROM analytics_traffic
+  WHERE kind = $3::text AND day BETWEEN $1::date AND $2::date
+  GROUP BY path ORDER BY sum(views) DESC, path LIMIT $4::int`;
+const TRAFFIC_LANGUAGES = `SELECT locale AS name, sum(views)::bigint AS views FROM analytics_traffic
+  WHERE kind <> 'missing' AND locale IS NOT NULL AND day BETWEEN $1::date AND $2::date
+  GROUP BY locale ORDER BY sum(views) DESC, locale`;
+const TRAFFIC_SINCE = `SELECT to_char(min(day)::timestamp, 'YYYY-MM-DD') AS since FROM analytics_traffic`;
+
 export function pgAnalyticsStore(pool: DbPool, now: () => Date = () => new Date()): AnalyticsStore {
   let cached: { day: string; salt: Buffer } | null = null;
   let loading: { day: string; promise: Promise<Buffer | null> } | null = null;
@@ -216,6 +261,14 @@ export function pgAnalyticsStore(pool: DbPool, now: () => Date = () => new Date(
       });
     },
 
+    async countTraffic(batch: TrafficCount[]) {
+      if (batch.length === 0) return;
+      await pool.query(COUNT_TRAFFIC, [
+        batch.map((row) => row.day), batch.map((row) => row.kind), batch.map((row) => row.path),
+        batch.map((row) => row.locale), batch.map((row) => row.translationKey), batch.map((row) => row.views),
+      ]);
+    },
+
     async maintain() {
       const today = zurichDay(now());
       // Retire the salt first, on its own: expiry waits for in-flight writes and then no write
@@ -243,6 +296,16 @@ export function pgAnalyticsStore(pool: DbPool, now: () => Date = () => new Date(
           STORIES, [bounds.start, today, TOP_STORIES])).rows;
         const dimensions = (await client.query<{ dimension: string; name: string; views: string }>(DIMENSIONS, [bounds.start, today])).rows;
         const broken = (await client.query<{ path: string; hits: string; last_seen: Date }>(BROKEN, [bounds.start, today, TOP_BROKEN_PATHS])).rows;
+        const trafficDays = (await client.query<{ day: string; views: string; story_views: string; missing: string }>(TRAFFIC_DAILY, [bounds.previous_start, today])).rows;
+        const trafficStories = (await client.query<{ translation_key: string; locale: 'de' | 'en'; path: string; views: string; total: string }>(
+          TRAFFIC_STORIES, [bounds.start, today, TOP_STORIES])).rows;
+        const listing = async (kind: 'journey' | 'destination') => (await client.query<{ name: string; views: string }>(
+          TRAFFIC_LISTING, [bounds.start, today, kind, TOP_TRAFFIC_LISTINGS])).rows.map((row) => ({ name: row.name, views: Number(row.views) }));
+        const journeys = await listing('journey');
+        const destinations = await listing('destination');
+        const languages = (await client.query<{ name: string; views: string }>(TRAFFIC_LANGUAGES, [bounds.start, today])).rows
+          .map((row) => ({ name: row.name, views: Number(row.views) }));
+        const since = (await client.query<{ since: string | null }>(TRAFFIC_SINCE)).rows[0]!.since;
         await client.query('COMMIT');
 
         const current = { views: 0, visitors: 0 };
@@ -254,6 +317,23 @@ export function pgAnalyticsStore(pool: DbPool, now: () => Date = () => new Date(
           totals.views += day.views;
           totals.visitors += day.visitors;
           if (day.day >= bounds.start) daily.push(day);
+        }
+
+        const trafficCurrent = { views: 0, storyViews: 0, missing: 0 };
+        const trafficPrevious = { views: 0, storyViews: 0, missing: 0 };
+        const trafficDaily: Statistics['traffic']['daily'] = [];
+        for (const day of trafficDays) {
+          const totals = day.day < bounds.start ? trafficPrevious : trafficCurrent;
+          totals.views += Number(day.views);
+          totals.storyViews += Number(day.story_views);
+          totals.missing += Number(day.missing);
+          if (day.day >= bounds.start) trafficDaily.push({ day: day.day, views: Number(day.views), missing: Number(day.missing) });
+        }
+        const trafficGrouped = new Map<string, Statistics['traffic']['stories'][number]>();
+        for (const row of trafficStories) {
+          let story = trafficGrouped.get(row.translation_key);
+          if (!story) trafficGrouped.set(row.translation_key, story = { translationKey: row.translation_key, views: Number(row.total), languages: [] });
+          story.languages.push({ locale: row.locale, path: row.path, views: Number(row.views) });
         }
 
         const grouped = new Map<string, Statistics['stories'][number]>();
@@ -274,6 +354,11 @@ export function pgAnalyticsStore(pool: DbPool, now: () => Date = () => new Date(
         return {
           current, previous, daily, stories: [...grouped.values()], sources, countries, devices,
           broken: broken.map((row) => ({ path: row.path, count: Number(row.hits), lastSeen: row.last_seen.toISOString() })),
+          traffic: {
+            current: trafficCurrent, previous: trafficPrevious, daily: trafficDaily, stories: [...trafficGrouped.values()],
+            journeys, destinations, languages, since,
+            comparable: since !== null && since <= bounds.previous_start,
+          },
         };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => {});

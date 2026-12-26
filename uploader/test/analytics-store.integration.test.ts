@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AnalyticsStore, PageView } from '../src/analytics.js';
+import type { AnalyticsStore, PageView, TrafficCount } from '../src/analytics.js';
 import { MISSING_PATHS_PER_DAY, TOP_STORIES, pgAnalyticsStore } from '../src/analytics-store.js';
 import { ensureSchema, type DbPool } from '../src/db.js';
 import { assertBootstrapOnlyTarget } from '../src/onboarding-bootstrap.js';
@@ -12,6 +12,9 @@ const guard = () => {};
 function clockAt(start: string) {
   let at = new Date(start);
   return { now: () => new Date(at), set(value: string) { at = new Date(value); } };
+}
+function traffic(overrides: Partial<TrafficCount> = {}): TrafficCount {
+  return { day: '2026-12-26', path: '/de/lissabon/', kind: 'story', locale: 'de', translationKey: 'lisbon', views: 1, ...overrides };
 }
 const visitorOf = (id: string) => (salt: Buffer) => createHmac('sha256', salt).update(id).digest();
 function page(overrides: Partial<PageView> = {}): PageView {
@@ -83,7 +86,7 @@ describe.skipIf(!url)('private statistics store (PostgreSQL)', () => {
   describe('schema and onboarding bootstrap guard', () => {
     it('admits the schema, including one that predates statistics, and refuses stored statistics', async () => {
       await assertBootstrapOnlyTarget(pool, guard);
-      await pool.query('DROP TABLE analytics_salt, analytics_views, analytics_daily, analytics_daily_stories, analytics_daily_dimensions, analytics_missing');
+      await pool.query('DROP TABLE analytics_salt, analytics_views, analytics_daily, analytics_daily_stories, analytics_daily_dimensions, analytics_missing, analytics_traffic');
       await assertBootstrapOnlyTarget(pool, guard);
       await ensureSchema(pool);
       await assertBootstrapOnlyTarget(pool, guard);
@@ -93,6 +96,11 @@ describe.skipIf(!url)('private statistics store (PostgreSQL)', () => {
       await store.maintain();
       await assertBootstrapOnlyTarget(pool, guard);
       await record(store, {}, ['a']);
+      await expect(assertBootstrapOnlyTarget(pool, guard)).rejects.toThrow(/empty bootstrap-only target/);
+
+      await pool.query('TRUNCATE analytics_views, analytics_salt');
+      await assertBootstrapOnlyTarget(pool, guard);
+      await store.countTraffic([traffic()]);
       await expect(assertBootstrapOnlyTarget(pool, guard)).rejects.toThrow(/empty bootstrap-only target/);
     });
 
@@ -105,6 +113,13 @@ describe.skipIf(!url)('private statistics store (PostgreSQL)', () => {
       ['a dropped singleton check', 'ALTER TABLE analytics_salt DROP CONSTRAINT analytics_salt_singleton_check', /missing bootstrap constraints/],
       ['an extra index', 'CREATE INDEX analytics_extra_idx ON analytics_missing (last_seen)', /unknown or modified bootstrap indexes/],
       ['a changed index', 'DROP INDEX analytics_views_day_idx; CREATE INDEX analytics_views_day_idx ON analytics_views (day DESC)', /unknown or modified bootstrap indexes/],
+      ['a changed traffic counter type', 'ALTER TABLE analytics_traffic ALTER COLUMN views TYPE integer', /unknown table shape/],
+      ['an extra traffic column', 'ALTER TABLE analytics_traffic ADD COLUMN visitor bytea', /unknown table shape/],
+      ['a dropped traffic kind check', 'ALTER TABLE analytics_traffic DROP CONSTRAINT analytics_traffic_kind_check', /missing bootstrap constraints/],
+      ['a dropped traffic locale check', 'ALTER TABLE analytics_traffic DROP CONSTRAINT analytics_traffic_locale_check', /missing bootstrap constraints/],
+      ['a dropped traffic views check', 'ALTER TABLE analytics_traffic DROP CONSTRAINT analytics_traffic_views_check', /missing bootstrap constraints/],
+      ['a dropped missing-path check', 'ALTER TABLE analytics_traffic DROP CONSTRAINT analytics_traffic_check', /missing bootstrap constraints/],
+      ['an extra traffic index', 'CREATE INDEX analytics_traffic_extra_idx ON analytics_traffic (path)', /unknown or modified bootstrap indexes/],
     ] as const)('refuses %s', async (_name, statement, message) => {
       await pool.query(statement);
       await expect(assertBootstrapOnlyTarget(pool, guard)).rejects.toThrow(message);
@@ -124,7 +139,7 @@ describe.skipIf(!url)('private statistics store (PostgreSQL)', () => {
       const visitorHex = createHmac('sha256', salt).update(`${address}|${agent}|site`).digest('hex');
 
       const dump = async (table: string) => (await query(`SELECT row_to_json(t)::text AS row FROM ${table} t`)).map((row) => row.row).join('\n');
-      const tables = ['analytics_salt', 'analytics_views', 'analytics_daily', 'analytics_daily_stories', 'analytics_daily_dimensions', 'analytics_missing'];
+      const tables = ['analytics_salt', 'analytics_views', 'analytics_daily', 'analytics_daily_stories', 'analytics_daily_dimensions', 'analytics_missing', 'analytics_traffic'];
       for (const table of tables) {
         const content = await dump(table);
         expect(content).not.toContain(address);
@@ -498,6 +513,122 @@ describe.skipIf(!url)('private statistics store (PostgreSQL)', () => {
       expect(await query('SELECT hits FROM analytics_missing WHERE path = $1', [admitted])).toEqual([{ hits: hits + 20 }]);
       await store.missing('/never-admitted/');
       expect(await query('SELECT count(*)::int AS n FROM analytics_missing')).toEqual([{ n: MISSING_PATHS_PER_DAY }]);
+    });
+  });
+
+  describe('overall traffic', () => {
+    const counters = async () => query(`SELECT to_char(day, 'YYYY-MM-DD') AS day, kind, path, locale, translation_key, views::int AS views
+      FROM analytics_traffic ORDER BY day, kind, path`);
+
+    it('upserts a batch with repeated keys and ignores an empty one', async () => {
+      const store = pgAnalyticsStore(pool, clockAt('2026-12-26T10:00:00Z').now);
+      await store.countTraffic([]);
+      expect(await counters()).toEqual([]);
+      await store.countTraffic([traffic({ views: 2 }), traffic({ path: '/en/lisbon/', locale: 'en', views: 1 }), traffic({ views: 3 })]);
+      await store.countTraffic([traffic({ views: 4 }), traffic({ kind: 'missing', path: '', locale: null, translationKey: null, views: 2 })]);
+      expect(await counters()).toEqual([
+        { day: '2026-12-26', kind: 'missing', path: '', locale: null, translation_key: null, views: 2 },
+        { day: '2026-12-26', kind: 'story', path: '/de/lissabon/', locale: 'de', translation_key: 'lisbon', views: 9 },
+        { day: '2026-12-26', kind: 'story', path: '/en/lisbon/', locale: 'en', translation_key: 'lisbon', views: 1 },
+      ]);
+    });
+
+    it('loses and double counts nothing under concurrent overlapping batches', async () => {
+      const store = pgAnalyticsStore(pool, clockAt('2026-12-26T10:00:00Z').now);
+      const keys = ['/de/a/', '/de/b/', '/de/c/', '/de/d/'];
+      const writers = 24;
+      await Promise.all(Array.from({ length: writers }, (_, n) => {
+        // Rotated and reversed orders would deadlock row-by-row upserts; every batch also repeats a key.
+        const order = [...keys.slice(n % keys.length), ...keys.slice(0, n % keys.length)];
+        if (n % 2) order.reverse();
+        return store.countTraffic([...order, order[0]!].map((path) => traffic({ path, kind: 'page', locale: 'de', translationKey: null, views: 1 })));
+      }));
+      const rows = await counters();
+      expect(rows.map((row) => row.path)).toEqual(keys);
+      const total = rows.reduce((sum, row) => sum + (row.views as number), 0);
+      expect(total).toBe(writers * (keys.length + 1));
+    });
+
+    it('lands a batch completely or not at all', async () => {
+      const store = pgAnalyticsStore(pool, clockAt('2026-12-26T10:00:00Z').now);
+      await store.countTraffic([traffic({ views: 2 })]);
+      await expect(store.countTraffic([
+        traffic({ views: 5 }),
+        traffic({ path: '/de/porto/' }),
+        traffic({ kind: 'missing', path: '/de/leaked-path/', locale: null, translationKey: null }),
+      ])).rejects.toThrow();
+      await expect(store.countTraffic([traffic({ views: 0 })])).rejects.toThrow();
+      await expect(store.countTraffic([traffic({ kind: 'blog' as TrafficCount['kind'] })])).rejects.toThrow();
+      await expect(store.countTraffic([traffic({ locale: 'fr' as TrafficCount['locale'] })])).rejects.toThrow();
+      expect(await counters()).toEqual([{ day: '2026-12-26', kind: 'story', path: '/de/lissabon/', locale: 'de', translation_key: 'lisbon', views: 2 }]);
+    });
+
+    it('reports periods, zero-fills days, keeps broken links out of views and dates the first count', async () => {
+      const store = pgAnalyticsStore(pool, clockAt('2026-12-26T10:00:00Z').now);
+      expect((await store.report('7d')).traffic).toEqual({
+        current: { views: 0, storyViews: 0, missing: 0 }, previous: { views: 0, storyViews: 0, missing: 0 },
+        daily: ['20', '21', '22', '23', '24', '25', '26'].map((day) => ({ day: `2026-12-${day}`, views: 0, missing: 0 })),
+        stories: [], journeys: [], destinations: [], languages: [], since: null, comparable: false,
+      });
+
+      await store.countTraffic([
+        traffic({ views: 3 }),
+        traffic({ path: '/en/lisbon/', locale: 'en', views: 2 }),
+        traffic({ day: '2026-12-25', path: '/de/porto/', translationKey: 'porto' }),
+        traffic({ kind: 'journey', path: '/de/reisen/portugal/', translationKey: null, views: 4 }),
+        traffic({ kind: 'destination', path: '/de/ziele/portugal/', translationKey: null, views: 5 }),
+        traffic({ day: '2026-12-25', kind: 'page', path: '/en/about/', locale: 'en', translationKey: null, views: 6 }),
+        traffic({ kind: 'missing', path: '', locale: null, translationKey: null, views: 7 }),
+        traffic({ day: '2026-12-14', kind: 'page', path: '/de/', translationKey: null, views: 2 }),
+        traffic({ day: '2026-12-10', kind: 'page', path: '/de/', translationKey: null, views: 1 }),
+      ]);
+
+      const week = (await store.report('7d')).traffic;
+      expect(week.current).toEqual({ views: 21, storyViews: 6, missing: 7 });
+      expect(week.previous).toEqual({ views: 2, storyViews: 0, missing: 0 });
+      expect(week.daily.filter((day) => day.views || day.missing)).toEqual([
+        { day: '2026-12-25', views: 7, missing: 0 }, { day: '2026-12-26', views: 14, missing: 7 },
+      ]);
+      expect(week.daily).toHaveLength(7);
+      expect(week.stories).toEqual([
+        { translationKey: 'lisbon', views: 5, languages: [{ locale: 'de', path: '/de/lissabon/', views: 3 }, { locale: 'en', path: '/en/lisbon/', views: 2 }] },
+        { translationKey: 'porto', views: 1, languages: [{ locale: 'de', path: '/de/porto/', views: 1 }] },
+      ]);
+      expect(week.journeys).toEqual([{ name: '/de/reisen/portugal/', views: 4 }]);
+      expect(week.destinations).toEqual([{ name: '/de/ziele/portugal/', views: 5 }]);
+      expect(week.languages).toEqual([{ name: 'de', views: 13 }, { name: 'en', views: 8 }]);
+      // The first count lies before the previous period: `since` is global, the periods are not.
+      expect(week.since).toBe('2026-12-10');
+      expect(week.comparable).toBe(true);
+
+      const month = (await store.report('30d')).traffic;
+      expect(month.current).toEqual({ views: 24, storyViews: 6, missing: 7 });
+      expect(month.comparable).toBe(false);
+      expect(month.daily).toHaveLength(30);
+    });
+
+    it('stays independent of consent-gated detail history in both directions', async () => {
+      const clock = clockAt('2026-12-24T10:00:00Z');
+      const store = pgAnalyticsStore(pool, clock.now);
+      await record(store, {}, ['a', 'b', 'c']);
+      await store.missing('/de/gone/');
+      clock.set('2026-12-26T10:00:00Z');
+
+      const before = await store.report('7d');
+      expect(before.current).toEqual({ views: 3, visitors: 3 });
+      expect(before.traffic).toMatchObject({ current: { views: 0, storyViews: 0, missing: 0 }, stories: [], since: null });
+
+      await store.countTraffic([traffic({ views: 2 })]);
+      await store.maintain();
+      const after = await store.report('7d');
+      const { traffic: counted, ...detail } = after;
+      const { traffic: _unchanged, ...detailBefore } = before;
+      expect(detail).toEqual(detailBefore);
+      expect(counted.current).toEqual({ views: 2, storyViews: 2, missing: 0 });
+      expect(counted.since).toBe('2026-12-26');
+
+      // Detail housekeeping never rewrites the overall counters.
+      expect(await counters()).toHaveLength(1);
     });
   });
 });

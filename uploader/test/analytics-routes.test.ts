@@ -19,21 +19,29 @@ const origin = 'http://blog.test';
 const headers = { host: 'blog.test', origin, 'content-type': 'text/plain;charset=UTF-8', 'user-agent': ua };
 const daily = [{ day: '2026-12-24', views: 3, visitors: 2 }];
 const report: Statistics = { current: daily[0]!, previous: { views: 0, visitors: 0 }, daily,
+  traffic: { since: '2026-12-24', current: { views: 7, storyViews: 3, missing: 1 }, previous: { views: 0, storyViews: 0, missing: 0 },
+    daily: [{ day: '2026-12-24', views: 7, missing: 1 }], stories: [], journeys: [], destinations: [], languages: [], comparable: false },
   stories: [], sources: [], countries: [], devices: [], broken: [] };
 
-async function setup() {
+async function setup(isWritable = () => true) {
   const salt = randomBytes(32);
   const events: Array<PageView & { id: Buffer }> = [];
   const missing: string[] = [];
   const store: AnalyticsStore = {
+    countTraffic: vi.fn(async () => {}),
     view: async (event, visitor) => { events.push({ ...event, id: visitor(salt) }); },
     missing: async path => { missing.push(path); },
     report: vi.fn(async () => report), maintain: vi.fn(),
   };
   let first = true;
-  const fixture = await buildRoutesFixture(cleanup, { analytics: store, runBuild: async (root, manifest) => {
+  const fixture = await buildRoutesFixture(cleanup, { analytics: store, isWritable, runBuild: async (root, manifest) => {
     await mkdir(join(root, 'en', 'alps'), { recursive: true });
     await writeFile(join(root, 'index.html'), '<html data-site-primary="de" data-site-locales="de,en"></html>');
+    await writeFile(join(root, '404.html'), '<html>Not found</html>');
+    for (const path of ['en/journeys/alps', 'reiseziele/europa']) {
+      await mkdir(join(root, path), { recursive: true });
+      await writeFile(join(root, path, 'index.html'), '<html></html>');
+    }
     await writeFile(join(root, 'en', 'alps', 'index.html'), '<html></html>');
     if (first) {
       await mkdir(join(root, 'alpen'));
@@ -63,6 +71,94 @@ async function setup() {
 }
 
 describe('public analytics', () => {
+  it('counts only delivered public HTML without waiting for consent or retaining missing paths', async () => {
+    const { app, cookies, store, events, missing, setting } = await setup();
+    const get = (url: string, extra: Record<string, string> = {}) =>
+      app.inject({ url, headers: { ...headers, accept: 'text/html', ...extra } });
+    const flush = () => app.inject({ url: '/api/statistics?range=7d', cookies });
+    await setting(false);
+    await get('/');
+    await setting(true);
+    const excluded: Record<string, string>[] = [{ dnt: '1' }, { 'sec-gpc': '1' }, { purpose: 'prefetch' },
+      { 'sec-purpose': 'prefetch;prerender' }, { 'user-agent': 'Googlebot/2.1' }, { 'user-agent': '' },
+      { 'sec-fetch-dest': 'image' }, { host: 'images.test' }];
+    for (const h of excluded) {
+      await get('/', h);
+      await get('/not-here/', h);
+    }
+    await app.inject({ url: '/', headers, cookies });
+    await app.inject({ url: '/', headers, method: 'HEAD' });
+    for (const url of ['/admin/', '/login', '/health', '/preview/', '/api/unknown', '/rss.xml', '/image.jpg', '/?preview=1', '/en/alps', '/404.html']) await get(url);
+    await flush();
+    expect(store.countTraffic).not.toHaveBeenCalled();
+    for (const url of ['/en/alps/?utm_source=secret', '/en/alps/index.html', '/en/journeys/alps/', '/reiseziele/europa/', '/']) {
+      expect((await get(url)).statusCode).toBe(200);
+    }
+    expect((await get('/lost-secret/?q=private')).statusCode).toBe(404);
+    await flush();
+    expect(store.countTraffic).toHaveBeenCalledOnce();
+    const counts = vi.mocked(store.countTraffic).mock.calls[0]![0];
+    expect(counts).toHaveLength(5);
+    expect(counts).toEqual(expect.arrayContaining([
+      { day: expect.any(String), path: '/en/alps/', kind: 'story', translationKey: 'mountains', locale: 'en', views: 2 },
+      { day: expect.any(String), path: '', kind: 'missing', translationKey: null, locale: null, views: 1 },
+      expect.objectContaining({ path: '/', kind: 'page', locale: 'de' }),
+      expect.objectContaining({ kind: 'journey', locale: 'en' }),
+      expect.objectContaining({ kind: 'destination', locale: 'de' }),
+    ]));
+    expect(events).toEqual([]);
+    expect(missing).toEqual([]);
+    await app.quiesceMutations();
+    await get('/');
+    await flush();
+    expect(store.countTraffic).toHaveBeenCalledOnce();
+  });
+
+  it('flushes without a dashboard visit and keeps new counts separate during a slow write', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const first = Promise.withResolvers<void>();
+    try {
+      const { app, store } = await setup();
+      const save = vi.mocked(store.countTraffic).mockReturnValueOnce(first.promise);
+      const miss = () => app.inject({ url: '/gone/', headers: { ...headers, accept: 'text/html' } });
+      await miss();
+      await miss();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(save).toHaveBeenCalledWith([expect.objectContaining({ kind: 'missing', views: 2 })]);
+      await miss();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(save).toHaveBeenCalledOnce();
+      first.resolve();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(save).toHaveBeenLastCalledWith([expect.objectContaining({ kind: 'missing', views: 1 })]);
+    } finally {
+      first.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('drains pending counts only while storage ownership is valid (%s)', async (owned) => {
+    let writable = true;
+    const { app, store } = await setup(() => writable);
+    await app.inject({ url: '/alpen/', headers });
+    writable = owned;
+    await app.quiesceMutations();
+    expect(store.countTraffic).toHaveBeenCalledTimes(owned ? 1 : 0);
+  });
+
+  it('isolates an ambiguous counter write and saves later traffic without replaying it', async () => {
+    const { app, cookies, store } = await setup();
+    vi.mocked(store.countTraffic).mockRejectedValueOnce(new Error('private metadata'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const path of ['/', '/alpen/']) {
+      expect((await app.inject({ url: path, headers })).statusCode).toBe(200);
+      expect((await app.inject({ url: '/api/statistics?range=7d', cookies })).statusCode).toBe(200);
+    }
+    expect(store.countTraffic).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(store.countTraffic).mock.calls[1]![0]).toEqual([expect.objectContaining({ path: '/alpen/', views: 1 })]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private metadata');
+  });
+
   it('reads a local country file, with unknown for unmapped clients, absent or invalid files', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'analytics-country-'));
     cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -185,7 +281,10 @@ describe('public analytics', () => {
     expect(res.json()).toMatchObject({ enabled: true, daily });
     const csv = await app.inject({ url: '/api/statistics.csv?range=12m', cookies });
     expect(csv.headers['content-disposition']).toContain('statistics-12m.csv');
-    expect(csv.body).toBe('date,views,daily_visitors\r\n2026-12-24,3,2\r\n');
+    expect(csv.body).toBe('date,server_views,server_404s,measured_views,daily_visitors\r\n2026-12-24,7,1,3,2\r\n');
+    vi.mocked(store.report).mockResolvedValueOnce({ ...report, traffic: { ...report.traffic, since: null } });
+    const history = await app.inject({ url: '/api/statistics.csv?range=7d', cookies });
+    expect(history.body).toContain('2026-12-24,,,3,2\r\n');
     expect((await app.inject({ method: 'POST', url: '/settings', payload: { analyticsEnabled: false }, cookies: author })).statusCode).toBe(403);
     expect((await setting('false')).statusCode).toBe(400);
     expect((await script()).length).toBeGreaterThan(0);

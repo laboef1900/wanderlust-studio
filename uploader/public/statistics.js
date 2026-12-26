@@ -2,6 +2,9 @@
 // the Desk tile both read GET /api/statistics through `parse`, so a malformed
 // or partial report is "unavailable" in both places instead of a half-drawn
 // figure, and a story's internal translation key never reaches the interface.
+// The report has two parts that are never added together: `traffic`, counted
+// by the server for every eligible page request, and the detailed history
+// (current, daily, stories, sources...) sent by reader browsers.
 window.StatisticsView = (function () {
   'use strict';
 
@@ -16,6 +19,10 @@ window.StatisticsView = (function () {
   function totals(value) {
     if (!value || !isCount(value.views) || !isCount(value.visitors)) invalid();
     return { views: value.views, visitors: value.visitors };
+  }
+  function trafficTotals(value) {
+    if (!value || !isCount(value.views) || !isCount(value.storyViews) || !isCount(value.missing)) invalid();
+    return { views: value.views, storyViews: value.storyViews, missing: value.missing };
   }
   function rows(value, read) {
     if (!Array.isArray(value)) invalid();
@@ -39,6 +46,27 @@ window.StatisticsView = (function () {
       return { locale: language.locale, path: language.path, views: language.views };
     }).sort(byViews);
     return { views: item.views, languages };
+  }
+
+  function trafficDay(item) {
+    if (!item || !isText(item.day) || !isCount(item.views) || !isCount(item.missing)) invalid();
+    return { day: item.day, views: item.views, missing: item.missing };
+  }
+
+  /** Overall, server-counted traffic: no visitors, no per-visit rows, no missing paths. */
+  function traffic(raw) {
+    if (!raw || typeof raw.comparable !== 'boolean' || (raw.since !== null && !(typeof raw.since === 'string' && ISO_DAY.test(raw.since)))) invalid();
+    return {
+      current: trafficTotals(raw.current),
+      previous: trafficTotals(raw.previous),
+      daily: rows(raw.daily, trafficDay).sort(byDay),
+      stories: rows(raw.stories, story).filter((item) => item.languages.length).sort(byViews),
+      journeys: named(raw.journeys),
+      destinations: named(raw.destinations),
+      languages: named(raw.languages),
+      since: raw.since,
+      comparable: raw.comparable,
+    };
   }
 
   /**
@@ -65,6 +93,7 @@ window.StatisticsView = (function () {
         if (!item || !isText(item.path) || !isCount(item.count) || !isText(item.lastSeen)) invalid();
         return { path: item.path, count: item.count, lastSeen: item.lastSeen };
       }),
+      traffic: traffic(raw.traffic),
     };
   }
 
@@ -92,6 +121,30 @@ window.StatisticsView = (function () {
     if (max < 10) return Math.max(2, 2 * Math.ceil(max / 2));
     const step = 10 ** Math.floor(Math.log10(max)) / 5;
     return Math.ceil(max / step) * step;
+  }
+
+  /**
+   * How much of the overall traffic the detailed history holds, on days both
+   * report and no earlier than the first server count. It compares counts, not
+   * readers: the first server day may include earlier detail and the two use
+   * different rules, so the figure is approximate and may pass 100%.
+   * `percent` is null while there is nothing to divide by.
+   */
+  function coverage(report) {
+    const since = report.traffic.since;
+    const empty = { since, days: 0, overall: 0, detail: 0, percent: null };
+    if (since === null) return empty;
+    const detailed = new Map(report.daily.map((item) => [item.day, item.views]));
+    let overall = 0;
+    let detail = 0;
+    let days = 0;
+    for (const item of report.traffic.daily) {
+      if (item.day < since || !detailed.has(item.day)) continue;
+      overall += item.views;
+      detail += detailed.get(item.day);
+      days++;
+    }
+    return { since, days, overall, detail, percent: overall > 0 ? share(detail, overall).text : null };
   }
 
   const DAY_AXIS = { day: 'numeric', month: 'short', timeZone: 'UTC' };
@@ -130,7 +183,7 @@ window.StatisticsView = (function () {
   }
 
   return {
-    RANGES, parse, number, changeText, share, niceMax, axisLabel, dayName,
+    RANGES, parse, number, changeText, share, coverage, niceMax, axisLabel, dayName,
     labelStride, countryName, readablePath, storyLabel, seen,
   };
 })();

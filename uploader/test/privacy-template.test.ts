@@ -56,6 +56,20 @@ for (const [locale, template, title] of [['de', de, 'Datenschutzerklärung'], ['
       expect(other.bodyMarkdown).not.toMatch(/self-hosted|eigenen Server|\n{3}/);
     });
 
+    it('separates the preference and basic counts from optional details and their legal basis', () => {
+      const example = (statistics: boolean, gdpr: boolean) =>
+        renderPrivacy(template, { ...self, statistics, gdpr }, controller).bodyMarkdown;
+      const preference = locale === 'de' ? 'Statistik-Einstellungen' : 'Statistics preferences';
+      const basic = locale === 'de' ? 'ohne JavaScript' : 'without JavaScript';
+      const consent = locale === 'de' ? 'Art. 6 Abs. 1 Bst. a DSGVO' : 'Art. 6(1)(a) GDPR';
+      for (const term of [preference, basic, consent]) {
+        expect(example(true, true)).toContain(term);
+        expect(example(false, true)).not.toContain(term);
+      }
+      expect(example(true, false)).not.toContain(consent);
+      expect(example(true, false)).toContain(basic);
+    });
+
     it('requires contract information only for the included check and renders actual retention values', () => {
       const blocks = { ...external, statistics: true, comments: true, photos_of_people: true, gdpr: true, server_logs: true };
       const terms = { ...controller, hosting_provider: 'Host', log_retention_days: 12,
