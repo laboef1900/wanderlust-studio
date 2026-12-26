@@ -20,8 +20,7 @@ describe('paths', () => {
   it('region pages keep the live WordPress slugs', () => {
     expect(regionsIndexPath('de')).toBe('/reiseziele/');
     expect(regionsIndexPath('en')).toBe('/en/destinations/');
-    // Only these three exist on WordPress (src/redirects.ts maps their old
-    // /category/ URLs); they must never change.
+    // Only these three exist on WordPress; they must never change.
     expect(regionPath('europe', 'de')).toBe('/reiseziele/europa/');
     expect(regionPath('europe', 'en')).toBe('/en/destinations/europe/');
     expect(regionPath('north-america', 'de')).toBe('/reiseziele/nordamerika/');

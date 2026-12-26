@@ -24,8 +24,8 @@ export type Region = (typeof regions)[number];
  * Region page slugs per locale.
  * @ai-warning `europe`, `north-america` and `south-america` are the live
  * WordPress slugs — preserved exactly (SEO requirement, Golden Rule 2). The
- * other four were added 2026-10-19 with no WordPress counterpart (and no legacy
- * redirect); now that they are public URLs they must not change either.
+ * other four were added 2026-10-19 with no WordPress counterpart; now that they
+ * are public URLs they must not change either.
  * Slugs are per locale and mode-independent; only localePrefix varies with
  * the primary locale (owner-approved #283, 2026-10-27).
  */
