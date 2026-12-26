@@ -4,6 +4,7 @@ import { classifyRow, postgresTripsLoader, rowToEntryInput } from './postgres-lo
 import { renderMarkdown } from './render-markdown.js';
 import { publicTrackSchema, type PublicTrack } from './public-track';
 import { publicStopRouteSchema, type PublicStopRoute } from './public-stop-route';
+import { storySeoTitleSchema } from './story-seo-title';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -137,6 +138,14 @@ describe('rowToEntryInput', () => {
     expect('featured' in rowToEntryInput({ ...row, featured: false } as never, 'https://img').data).toBe(false);
     expect(rowToEntryInput({ ...row, featured: true } as never, 'https://img').data.featured).toBe(true);
   });
+  it('maps a stored seo_title to seoTitle; null and a missing key stay unset, invalid present values are forwarded to the schema', () => {
+    expect(rowToEntryInput({ ...row, seo_title: 'Bukarest in 4 Tagen' } as never, 'https://img').data.seoTitle).toBe('Bukarest in 4 Tagen');
+    for (const unset of [row, { ...row, seo_title: null }]) {
+      expect(rowToEntryInput(unset as never, 'https://img').data).not.toHaveProperty('seoTitle');
+    }
+    expect(rowToEntryInput({ ...row, seo_title: '' } as never, 'https://img').data).toHaveProperty('seoTitle', '');
+    expect(rowToEntryInput({ ...row, seo_title: 7 } as never, 'https://img').data).toHaveProperty('seoTitle', 7);
+  });
   it('passes only the snapshot track to schema validation, without a route default', () => {
     expect(rowToEntryInput({ ...row, track: publicTrack }, 'https://img').data.track).toEqual(publicTrack);
     expect(rowToEntryInput(row, 'https://img').data).not.toHaveProperty('track');
@@ -216,6 +225,7 @@ function fakeLoadContext(): { entries: Map<string, StoredEntry>; ctx: LoaderCont
     parseData: async ({ data }: { id: string; data: Record<string, unknown> }) => {
       if ('track' in data) publicTrackSchema.parse(data.track);
       if ('stopRoute' in data) publicStopRouteSchema.parse(data.stopRoute);
+      if ('seoTitle' in data) storySeoTitleSchema.parse(data.seoTitle);
       return data;
     },
     renderMarkdown: async (md: string) => ({ html: await renderMarkdown(md) }),
@@ -479,6 +489,38 @@ describe('postgresTripsLoader load()', () => {
     const { entries, ctx } = fakeLoadContext();
     await expect(postgresTripsLoader().load(ctx)).rejects.toThrow();
     expect(entries.size).toBe(0);
+  });
+
+  it('loads each published locale seoTitle independently and never reads the working column', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://mocked/never-dialed');
+    db.rows = [
+      { ...row, seo_title: 'WORKING DE', status: 'published', published_snapshot: { ...row, seo_title: 'Rumänien: 4 Tage Bukarest' } },
+      { ...row, locale: 'en', seo_title: 'WORKING EN', status: 'published', published_snapshot: { ...row, locale: 'en', seo_title: null } },
+    ];
+    const { entries, ctx } = fakeLoadContext();
+    await postgresTripsLoader().load(ctx);
+    expect(entries.get(`de/${row.slug}`)?.data?.seoTitle).toBe('Rumänien: 4 Tage Bukarest');
+    expect(entries.get(`en/${row.slug}`)?.data).not.toHaveProperty('seoTitle');
+    expect(db.sql.some((sql) => /\bseo_title\b/.test(sql))).toBe(false);
+  });
+
+  it.each(['', ' padded ', 'two\nlines', 'bell\u0007', 'a\u2028b', 'x'.repeat(121), 7, {}])(
+    'fails the build for a corrupt published seoTitle %j instead of dropping it', async (seoTitle) => {
+      vi.stubEnv('DATABASE_URL', 'postgres://mocked/never-dialed');
+      db.rows = [{ ...row, status: 'published', published_snapshot: { ...row, seo_title: seoTitle } }];
+      const { entries, ctx } = fakeLoadContext();
+      await expect(postgresTripsLoader().load(ctx)).rejects.toThrow();
+      expect(entries.size).toBe(0);
+    },
+  );
+
+  it('accepts a 120-code-point seoTitle counted by code points, not UTF-16 units', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://mocked/never-dialed');
+    const seoTitle = '🧭'.repeat(120);
+    db.rows = [{ ...row, status: 'published', published_snapshot: { ...row, seo_title: seoTitle } }];
+    const { entries, ctx } = fakeLoadContext();
+    await postgresTripsLoader().load(ctx);
+    expect(entries.get(`de/${row.slug}`)?.data?.seoTitle).toBe(seoTitle);
   });
 
   it('renders only the published stop route, never the working one, and makes no network request (#513)', async () => {

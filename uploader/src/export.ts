@@ -94,6 +94,7 @@ export async function renderPostToMdx(pair: PostPair, locale: Locale, track?: Pu
   const lines = [
     '---',
     `title: ${q(p.title)}`,
+    ...(p.seoTitle ? [`seoTitle: ${q(p.seoTitle)}`] : []),
     `date: ${s.date}`,
     `country: ${q(p.country)}`,
     `countryCode: ${q(s.countryCode)}`,

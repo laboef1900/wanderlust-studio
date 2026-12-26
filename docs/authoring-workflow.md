@@ -341,6 +341,7 @@ Media may still be encoding: wait until it is ready before publishing.
    | **Country (ISO)** | ISO-3166 alpha-2 (e.g. `GR`) |
    | **Region** | `europe` \| `asia` \| `africa` \| `north-america` \| `south-america` \| `oceania` \| `antarctica` — a region's destination page appears once it has a published story |
    | **Excerpt** | 1-2 sentence summary |
+   | **Google title (optional)** | One line per language, up to 120 characters. Replaces the browser and search title without adding the site name. Leave blank to use the article title and site name. |
    | **Hero image** | Open Story details → **Choose from library**; edit alt text beside the preview and use **Adjust framing** for the focal point |
    | **Title image (optional)** | A separate wide photograph for the story header; choose it from the library in Story details, add alt text and adjust framing. Leave empty to use the hero |
    | **Coordinates** | `lat`, `lng` decimal |
@@ -386,6 +387,13 @@ are preserved. **Use country center** explicitly replaces them. An existing ISO 
 preserved too; the editor warns when it disagrees with the country. Conflicting DE/EN
 countries are not guessed. Loading a post never silently fills or moves its map pin.
 Save draft to keep the result.
+
+### Preview a search result
+
+The search preview in **Story details** follows the current title, permalink and excerpt.
+Google may display different text. **Review story → Quick checks** counts the title shown
+in the preview and flags duplicates in the same language. The 30–60 character target and
+duplicate warnings never prevent publishing. **Translate with AI** leaves Google titles alone.
 
 ### Generate an excerpt
 
@@ -606,8 +614,8 @@ the current private attachment. Never-published routes are omitted; edited/detac
 keep the last published line until Publish. These are reference copies — Postgres is the
 source of truth.
 
-GPX originals/private geometry are excluded from MDX. Recovery requires the private v15
-database dump (readers accept v1–v15) **and its manifest-matched route archive**, available to admins in Settings.
+GPX originals/private geometry are excluded from MDX. Recovery requires the private v16
+database dump (readers accept v1–v16) **and its manifest-matched route archive**, available to admins in Settings.
 The images archive does not contain GPX originals. See
 [Database dumps](../ARCHITECTURE.md#database-dumps) for the offline restore procedure.
 

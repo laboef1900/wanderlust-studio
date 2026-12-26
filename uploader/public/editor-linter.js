@@ -12,7 +12,18 @@ window.EditorLinter = (function () {
     return { status: 'pass', count: count };
   }
 
-  function lintTitle(value) { return lintLength(value, 20, 70, 'Title'); }
+  // Mirror the story document title, not the article title sent to AI review.
+  function documentTitle(locale, title, seoTitle) {
+    const override = text(seoTitle).trim();
+    if (override) return override;
+    const article = text(title).trim();
+    return article ? article + ' – ' + (window.SiteIdentity?.siteName || window.EditorCopy[locale].siteTitleFallback) : '';
+  }
+
+  function lintTitle(value) {
+    const count = Array.from(text(value)).length;
+    return { status: count < 30 || count > 60 ? 'warn' : 'pass', count };
+  }
   function lintExcerpt(value) { return lintLength(value, 100, 160, 'Excerpt'); }
 
   function result(findings) {
@@ -249,6 +260,7 @@ window.EditorLinter = (function () {
   }
 
   return {
+    documentTitle: documentTitle,
     lintTitle: lintTitle,
     lintExcerpt: lintExcerpt,
     lintHeadings: lintHeadings,

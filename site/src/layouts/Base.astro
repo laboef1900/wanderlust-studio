@@ -17,6 +17,8 @@ import type { PageLayout } from '../lib/site-inventory';
 
 interface Props {
   title: string;
+  /** Exact document `<title>` (no site-name suffix); only the story page sets it. og:title keeps `title`. */
+  seoTitle?: string;
   description: string;
   locale: Locale;
   /** Paths of this page in both languages; drives hreflang + language switcher. */
@@ -29,7 +31,7 @@ interface Props {
   notFound?: boolean;
 }
 
-const { title, description, locale, alternates: requestedAlternates, image, ogType = 'website', layout } = Astro.props;
+const { title, seoTitle, description, locale, alternates: requestedAlternates, image, ogType = 'website', layout } = Astro.props;
 const language = siteLanguage();
 const alternates = language.locales.length === 2 ? requestedAlternates : undefined;
 const t = useTranslations(locale);
@@ -67,7 +69,7 @@ const shikiStyle = `<style>${SHIKI_CSS}</style>`;
     <script is:inline defer src="/api/analytics.js" data-missing={Astro.props.notFound ? '1' : undefined}></script>
     <script is:inline src="/appearance.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title} – {identitySiteName(locale)}</title>
+    <title>{seoTitle ?? `${title} – ${identitySiteName(locale)}`}</title>
     <meta name="description" content={description} />
     {identity.canonicalOrigin === null && <meta name="robots" content="noindex" />}
     {identity.assets.favicon ? (

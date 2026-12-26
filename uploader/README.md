@@ -919,8 +919,11 @@ gate, and supplies the Review Story drawer's immediate quick checks.
 Await `lintStory({ title, excerpt, markdown, heroSrc, heroAlt })`, or the body-dependent
 `lintHeadings`, `lintAltText`, and `lintInternalLinks` checks. `lintTitle` and
 `lintExcerpt` remain synchronous.
-Title (20–70) and excerpt (100–160) limits use the exact field's JavaScript string length,
-including spaces. The result contains each check, `pass`, and `warningCount` (individual
+The title check counts Unicode code points in the search preview (aim for 30–60),
+including the site-name suffix when the Google title is empty. Review Story also checks
+for matching titles on other stories in the same language, using saved drafts and
+published versions. The excerpt target (100–160) uses the field's JavaScript string length,
+including spaces. The linter result contains each check, `pass`, and `warningCount` (individual
 findings, not categories). Findings have stable `code` values and readable `message`s;
 alt findings identify `target: 'hero' | 'inline' | 'gallery'`. Markdown `line` values are
 **1-indexed**; subtract one for CodeMirror. Hero and document-wide link findings have no line.

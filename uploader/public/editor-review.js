@@ -4,7 +4,7 @@ window.EditorReview = (function () {
   'use strict';
 
   const quickChecks = [
-    ['title', 'Title length'], ['excerpt', 'Excerpt length'],
+    ['title', EditorCopy.en.seoTitleCheck], ['excerpt', 'Excerpt length'],
     ['headings', 'Heading hierarchy'], ['altText', 'Alt text'],
     ['internalLinks', 'Internal links'],
   ];
@@ -203,9 +203,33 @@ window.EditorReview = (function () {
       return button;
     }
 
+    async function checkDuplicate(request, node) {
+      const { documentTitle, identity, story } = request.snapshot;
+      if (!documentTitle) return;
+      let duplicate;
+      try {
+        const response = await fetch('/posts?titleLocale=' + story.locale, { cache: 'no-store', signal: request.controller.signal });
+        if (!response.ok) throw new Error();
+        const candidates = await response.json();
+        duplicate = candidates.some(row => row.translationKey !== identity &&
+          window.EditorLinter.documentTitle(story.locale, row.title, row.seoTitle) === documentTitle);
+      } catch {
+        if (owns(request)) node.appendChild(element('p', '', copy.seoTitleUnavailable));
+        return;
+      }
+      if (!owns(request) || !duplicate) return;
+      const badge = node.querySelector('.review-badge');
+      badge.classList.remove('review-badge--pass');
+      badge.classList.add('review-badge--warn');
+      badge.textContent = statusLabels.warn;
+      node.appendChild(element('p', '', copy.seoTitleDuplicate));
+    }
+
     async function renderInstant(request, story) {
       let result;
-      try { result = await window.EditorLinter.lintStory(story || request.snapshot.story); }
+      try {
+        result = await window.EditorLinter.lintStory({ ...(story || request.snapshot.story), title: request.snapshot.documentTitle });
+      }
       catch (error) {
         if (!owns(request)) return;
         if (error?.status === 401) { invalidate(); options.on401(); return; }
@@ -223,8 +247,10 @@ window.EditorReview = (function () {
         const check = result[key];
         const node = card(key, title, check.status);
         if (key === 'title' || key === 'excerpt') {
-          const range = key === 'title' ? '20–70' : '100–160';
-          node.appendChild(element('p', 'review-count', check.count + ' characters · aim for ' + range));
+          node.appendChild(element('p', 'review-count', key === 'title'
+            ? copy.seoTitleCount.replace('{count}', String(check.count))
+            : check.count + ' characters · aim for 100–160'));
+          if (key === 'title') void checkDuplicate(request, node);
           if (check.message) node.appendChild(element('p', '', check.message));
         } else {
           if (key === 'internalLinks') {
