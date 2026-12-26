@@ -57,12 +57,28 @@ test('sign in, save/reload, recover an expired session, and publish through a ke
   const title = page.locator('#deTitle');
   await expect(title).toHaveValue('Browser fixture');
   await title.fill('Browser saved story');
+  const searchTitle = page.getByLabel('Google title (DE)', { exact: true });
+  await expect(page.locator('#deSeoHeading')).toHaveText(/^Browser saved story – /);
+  await searchTitle.fill('Sehenswürdigkeiten in Budapest: Tipps für 4 Tage');
+  await expect(page.locator('#deSeoUrl')).toHaveText(studio.base + '/browser-story/');
+  await expect(page.locator('#deSeoExcerpt')).toHaveText('A browser smoke story.');
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 850 });
+    if (width === 375) await page.locator('#inspectorToggle').click();
+    await page.locator('#deSeoHeading').scrollIntoViewIfNeeded();
+    await expect(page.locator('#deSeoHeading')).toBeInViewport();
+    await page.screenshot({ path: info.outputPath(`search-preview-${width}.png`) });
+    if (width === 375) await page.keyboard.press('Escape');
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('#saveDraft').click();
   await expect.poll(async () => (await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title).toBe('Browser saved story');
   await page.reload();
   await expect(title).toHaveValue('Browser saved story');
+  await expect(searchTitle).toHaveValue('Sehenswürdigkeiten in Budapest: Tipps für 4 Tage');
 
   await title.fill('Recovered unsaved story');
+  await searchTitle.fill('Budapest & Berlin');
   // Expire the real session at the save boundary, not before Playwright can
   // click: background read refreshes can otherwise redirect ahead of the action.
   const savePath = studio.base + `/posts/${studio.tk}`;
@@ -87,6 +103,7 @@ test('sign in, save/reload, recover an expired session, and publish through a ke
   await expect(restore).toHaveAccessibleName(/\S/);
   await restore.getByRole('button', { name: /restore/i }).click();
   await expect(title).toHaveValue('Recovered unsaved story');
+  await expect(searchTitle).toHaveValue('Budapest & Berlin');
   expect((await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title).toBe('Browser saved story');
   await page.locator('#saveDraft').click();
   await expect.poll(async () => (await studio.pool.query("SELECT title FROM posts WHERE translation_key=$1 AND locale='de'", [studio.tk])).rows[0]?.title).toBe('Recovered unsaved story');
@@ -115,6 +132,8 @@ test('sign in, save/reload, recover an expired session, and publish through a ke
   await expect(dialog).not.toBeVisible();
   const publicPage = await context.newPage();
   await publicPage.goto(studio.base + '/browser-story/');
+  await expect(publicPage).toHaveTitle('Budapest & Berlin');
+  await expect(publicPage.locator('meta[property="og:title"]')).toHaveAttribute('content', 'Recovered unsaved story');
   await expect(publicPage.getByRole('heading', { level: 1 })).toHaveText('Recovered unsaved story');
   await expect(publicPage.locator('main')).toContainText('Original story body.');
   await publicPage.screenshot({ path: info.outputPath('published-story.png'), fullPage: true });

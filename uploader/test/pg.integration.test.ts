@@ -157,6 +157,41 @@ maybe('pgPostStore (integration)', () => {
     en: { locale: 'en' as const, slug: 'en-slug', title: 'T', excerpt: 'e', country: 'X', heroImage: { src: 'https://i/h', width: 10, height: 10, alt: 'a' }, bodyMarkdown: '## b', images: {} },
   };
 
+  it('keeps SEO-only edits private, versioned and conflict-checked, including legacy snapshots', async () => {
+    const pool = createPool(url!);
+    try {
+      const store = pgPostStore(pool);
+      const slug = `seo-${randomUUID()}`;
+      const { translationKey: tk } = await store.upsertDraft({ ...base,
+        de: { ...base.de, slug, seoTitle: '  Tipps für Budapest  ' }, en: { ...base.en, slug },
+      });
+      await store.publish(tk, await publishTokens(store, tk));
+      await pool.query(`UPDATE posts SET published_snapshot=published_snapshot-'seo_title' WHERE translation_key=$1 AND locale='en'`, [tk]);
+      await ensureSchema(pool);
+      const live = (await store.get(tk))!;
+      expect(live.publication).toMatchObject({ draftDiffers: false });
+      const draft = await store.upsertDraft({ ...live, de: { ...live.de, seoTitle: '' },
+        en: { ...live.en, seoTitle: 'Budapest highlights' } }, live.updatedAt);
+      expect(draft.publication).toMatchObject({ draftDiffers: true });
+      expect(draft.de.seoTitle).toBeUndefined();
+      expect(draft.en.seoTitle).toBe('Budapest highlights');
+      await expect(store.upsertDraft(live, live.updatedAt)).rejects.toMatchObject({ code: 'conflict' });
+      const revision = (await store.listRevisions(tk))[0]!;
+      const previous = (await store.getRevision(tk, revision.id))!.snapshot;
+      expect(previous.de.seoTitle).toBe('Tipps für Budapest');
+      expect(previous.en.seoTitle).toBeUndefined();
+      const titles = async () => (await pool.query(
+        `SELECT locale, published_snapshot->>'seo_title' AS title FROM posts WHERE translation_key=$1 ORDER BY locale`, [tk],
+      )).rows;
+      expect(await titles()).toEqual([{ locale: 'de', title: 'Tipps für Budapest' }, { locale: 'en', title: null }]);
+      expect((await store.titleCandidates('de')).filter(row => row.translationKey === tk).map(row => row.seoTitle))
+        .toEqual(expect.arrayContaining([null, 'Tipps für Budapest']));
+      await store.publish(tk, await publishTokens(store, tk));
+      expect(await titles()).toEqual([{ locale: 'de', title: null }, { locale: 'en', title: 'Budapest highlights' }]);
+      expect((await store.get(tk))?.publication).toMatchObject({ draftDiffers: false });
+    } finally { await pool.end(); }
+  });
+
   it('round-trips title images and keeps live snapshots isolated through schema reruns and removal', async () => {
     const pool = createPool(url!);
     try {

@@ -808,7 +808,7 @@ with a line along roads. Data and flow:
   (`site/src/lib/public-stop-route.ts`, strict Zod); `tripGeometry` drops via stops and prefers a
   track; the mini-map draws road runs like a GPX track and straight runs dashed, with OSM
   attribution on the route source. No routing request happens at build or in the browser.
-- **Backups** v15, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
+- **Backups** v16, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
 
 Spec: `docs/superpowers/specs/2026-11-03-issue-513-stop-routing-design.md`.
 
@@ -977,6 +977,9 @@ Created idempotently by `uploader/src/db.ts` (`ensureSchema`):
   (#705): the expedition details the server filled in and the author has not affirmed. It is
   recomputed on every save and never published; a requested row that carries it cannot be
   published. Dumps carry it; the site build and MDX export do not.
+  Optional **`seo_title`** (nullable text) overrides only the story's HTML document title.
+  It is independent per locale and per working/published version. Missing legacy snapshot
+  values compare equal to NULL; existing stories retain their article title and site-name suffix.
   Optional **`title_image`** (nullable jsonb) holds an independent per-locale story banner.
   It uses the hero's image shape, including format and focal point. The story header and
   draft preview prefer it; overview, homepage and social images retain `hero_image`.
@@ -1108,7 +1111,7 @@ and the [approved contract](docs/superpowers/specs/2026-10-27-issue-278-first-ru
 
 Full recovery needs the **Postgres content** (`users`, `posts`, `pages`, `media`,
 `media_folders`, `app_secrets`, `comments`, `post_routes`, `site_identity`,
-`site_identity_assets`, `site_language`, `site_nav` and the journey tables in current v15
+`site_identity_assets`, `site_language`, `site_nav` and the journey tables in current v16
 dumps), the
 **`/data` files** (image originals + variants, private GPX originals, settings, site releases,
 MDX exports and backups), and **separately escrowed configuration/key material**. A logical
@@ -1128,7 +1131,7 @@ default bind `./uploader/data` is not sufficient when material lives elsewhere.
 
 | Material | Recovery requirement |
 |---|---|
-| Current `db-*.json.gz` (v15) | Content, accounts/password hashes, comments, media metadata, encrypted `app_secrets`, private `post_routes`, site identity and its logo/favicon assets, language mode, navigation, journeys and stop routes; validate the selected dump. Gzip is not encryption. |
+| Current `db-*.json.gz` (v16) | Content including Google titles, accounts/password hashes, comments, media metadata, encrypted `app_secrets`, private `post_routes`, site identity and its logo/favicon assets, language mode, navigation, journeys and stop routes; validate the selected dump. Gzip is not encryption. |
 | Private GPX originals | Keep each retained dump's manifest-referenced `routes-*.tar`, including its declared degraded-source states; include retained private route storage in a host copy. Public simplified tracks and image tars are not substitutes. Originals may retain removed locations/times after detachment or public trimming. |
 | Image originals and variants | Capture the configured image storage and/or every archive needed for the selected recovery point. Replay a complete chain oldest-first into an empty isolated directory. Originals may contain EXIF/GPS; deletion from the media library does not erase old archives or offsite copies. |
 | `settings.json` and any `settings.json.pre-ai-registry` | Operator copy, outside logical dumps. Capture the current settings coherently with the dump; the migration copy is not necessarily current pre-upgrade settings. Provider registry URLs/assignments must match the encrypted credential generation. |
@@ -1214,7 +1217,7 @@ disposable `/data` host path and the credential-free database target printed by 
   the directory, so the finished temp file is published with `link(2)` (fails with `EEXIST`
   where `rename` would clobber) and a taken name advances to the next free second while
   `createdAt` keeps the real time (#114).
-  `version` lets restore reject incompatible dumps; the guard is an **allow-list** (1 to 15), so
+  `version` lets restore reject incompatible dumps; the guard is an **allow-list** (1 to 16), so
   every bump must widen it or newly written dumps become unrestorable. v1 predates `pages`, v2
   predates the media tables, v3 predates `posts.categories`/`tags`/`scheduled_at`, v4 predates
   `posts.featured` (the homepage-cover flag); all still restore and leave what they never
@@ -1299,6 +1302,8 @@ disposable `/data` host path and the credential-free database target printed by 
   captured; only Publish judges freshness. Pre-v15 dumps restore `stop_route` as NULL and are
   refused if they carry route data; a recovery set taken before the column exists is labelled
   below v15.
+  v16 adds per-language Google titles to working rows and published snapshots. Earlier
+  dumps restore without overrides. Use a v16-capable reader for new dumps.
   Two ordering details the naive version gets wrong: `media` and `media_folders` are deleted
   **before** `users` (`media.uploaded_by` is `ON DELETE SET NULL`, so the other order silently
   nulls every attribution), and `tags` is `text[]`, which cannot round-trip through the
@@ -1753,11 +1758,11 @@ recovery never implies a cluster downgrade.
    (**Settings → Rebuild site now**, or `POST /rebuild`), then rescan and verify restored content
    before reopening ingress. On failure keep the app stopped and preserve recovery evidence.
 
-Current v15 dumps cover `users`, `posts`, `pages`, `media`, `media_folders`, `app_secrets`,
+Current v16 dumps cover `users`, `posts`, `pages`, `media`, `media_folders`, `app_secrets`,
 `comments`, `post_routes`, `site_identity`, `site_identity_assets`, `site_language`, `site_nav`,
 `journeys`, `journey_locales` and `journey_members`, plus manifest-paired private originals.
 See [Database dumps](#database-dumps) for version-specific absent-field behavior:
-old dumps are not equivalent to v15. `settings.json` and the permanent restore fence are
+old dumps are not equivalent to v16. `settings.json` and the permanent restore fence are
 external; sessions are never restored and every login is invalidated. Prefer the
 `pg_dump`/`psql` path above as primary for full database fidelity; neither database format
 replaces image/private-file recovery, fencing or settings/key escrow.
