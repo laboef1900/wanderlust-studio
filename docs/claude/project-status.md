@@ -4,6 +4,13 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Category redirects moved to the reverse proxy (2026-12-26):** The six `/category/<region>/`
+  301s specific to simonswanderlust.com left `uploader/src/redirects.ts`; Traefik owns them. The
+  generic `/feed/` family stays, and `category` is no longer a reserved slug. **Before release:**
+  the six rules must be live in Traefik ahead of its `/category/*` and `/en/category/*`
+  catch-alls, or those URLs lose their region target. **Rollback:** revert the
+  `feature/remove-category-redirects` branch.
+
 - **Photo-backed AI story drafting (2026-12-25):** Extended **Draft with AI** with an optional
   Media folder picker (full pagination, `status='ready'` filter, thumbnail selection, `header-*`
   title-image offer, EXIF → filename-date → folder-order sorting) plus **Add photos with AI**

@@ -2,10 +2,9 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_LANGUAGE, validateLanguage, type LanguageConfig } from './language.js';
 
-// Legacy WordPress URL redirects (issue #35). The old WP site served a family
-// of non-post URLs (feeds, auto-generated category archives) that the Astro
-// rebuild has no routes for; the not-found handler in server.ts 301s them to
-// their new equivalents so subscribers and indexed links survive the cutover.
+// Legacy WordPress URL redirects (issue #35). WordPress serves a family of feed
+// URLs that the Astro rebuild has no routes for; the not-found handler in
+// server.ts 301s them to the RSS feeds so subscribers survive the cutover.
 //
 // @ai-context This map encodes the DE-primary WordPress layout (#283 §8.7).
 // The targets are frozen by Golden Rule 2; language eligibility comes from
@@ -20,13 +19,9 @@ import { DEFAULT_LANGUAGE, validateLanguage, type LanguageConfig } from './langu
 // - /?p=<id> shortlinks resolve to `/` and serve the homepage — acceptable.
 //   The same applies to the `/?feed=rss2` query-form feed URL: it also
 //   resolves to `/` and stays unmapped (query-based routing is out of scope).
-// - Tag/date archives are not mappable from repo data; extend the map below
-//   once the real WXR inventory is available.
-// - The `/category/` (DE) and `/en/category/` (EN) archive bases are
-//   best-effort: the real WP install may have used a localized or custom
-//   category base, which is unverifiable from the repo (no real WXR export
-//   checked in). Wrong entries are harmless (those URLs 404 today anyway);
-//   confirm the actual base from the WXR inventory before Phase 4.
+// - Category, tag, author and date archives are specific to one WordPress
+//   install (custom bases, term slugs). Redirect them in that install's
+//   reverse proxy, not in this shared map.
 
 /**
  * Ordered legacy-URL map. Keys are normalized paths (no query string, no
@@ -49,17 +44,6 @@ export const LEGACY_REDIRECTS: ReadonlyArray<readonly [string, string]> = [
   ['/en/feed/rss', '/en/rss.xml'],
   ['/en/feed/rdf', '/en/rss.xml'],
   ['/en/comments/feed', '/en/rss.xml'],
-  // WP auto category archives → region pages (slugs from paths.ts regionSlugs).
-  // Only these three regions existed on WordPress; asia/africa/oceania/
-  // antarctica (2026-10-19) never had a /category/ URL, so they get no entry.
-  // A target is only built while its region has a published story in that
-  // locale (site `liveRegions`) — an empty region's archive 301s into a 404.
-  ['/category/europa', '/reiseziele/europa/'],
-  ['/category/nordamerika', '/reiseziele/nordamerika/'],
-  ['/category/suedamerika', '/reiseziele/suedamerika/'],
-  ['/en/category/europe', '/en/destinations/europe/'],
-  ['/en/category/north-america', '/en/destinations/north-america/'],
-  ['/en/category/south-america', '/en/destinations/south-america/'],
 ];
 
 const lookup: ReadonlyMap<string, string> = new Map(LEGACY_REDIRECTS);

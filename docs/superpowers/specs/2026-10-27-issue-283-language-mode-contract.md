@@ -651,6 +651,11 @@ existing safety/ownership guarantees and never become public projection inputs.
 
 ### 8.7 Legacy WordPress redirects (`redirects.ts`)
 
+> **Amended 2026-12-26 (owner-approved):** the six `/category/` entries left the shared map. They
+> were specific to simonswanderlust.com, whose reverse proxy (Traefik) now owns them. The map holds
+> the 12 feed entries (6 DE, 6 EN), with unchanged language eligibility. `category` is no longer a
+> reserved slug. Entry counts and category statements in this spec describe the state before this.
+
 The map encodes the DE-primary Polylang layout of simonswanderlust.com. Eligibility is controlled
 only by the language layout, not by whether a target file currently exists:
 - **DE+EN DE-primary:** all entries (unchanged).

@@ -430,17 +430,6 @@ describe('legacy WordPress redirects', () => {
     expect(res.headers.location).toBe('/rss.xml');
   });
 
-  it('301s category archives to their region pages', async () => {
-    await release('r1', { 'index.html': '<!doctype html><html lang="de"><body>home</body></html>', '404.html': 'nf' });
-    const app = build();
-    const de = await app.inject({ method: 'GET', url: '/category/europa/', headers: { host: MAIN } });
-    expect(de.statusCode).toBe(301);
-    expect(de.headers.location).toBe('/reiseziele/europa/');
-    const en = await app.inject({ method: 'GET', url: '/en/category/europe/', headers: { host: MAIN } });
-    expect(en.statusCode).toBe(301);
-    expect(en.headers.location).toBe('/en/destinations/europe/');
-  });
-
   it('answers HEAD requests with the 301 too (feed readers probe with HEAD)', async () => {
     await release('r1', { 'index.html': '<!doctype html><html lang="de"><body>home</body></html>', '404.html': 'nf' });
     const res = await build().inject({ method: 'HEAD', url: '/feed/', headers: { host: MAIN } });
@@ -455,11 +444,18 @@ describe('legacy WordPress redirects', () => {
     expect(res.headers.location).toBeUndefined();
   });
 
-  it('lets unknown archives fall through to 404.html', async () => {
-    await release('r1', { 'index.html': 'home', '404.html': 'custom not found' });
-    const res = await build().inject({ method: 'GET', url: '/category/asien/', headers: { host: MAIN } });
-    expect(res.statusCode).toBe(404);
-    expect(res.body).toBe('custom not found');
+  it('lets category archives fall through to 404.html (the reverse proxy owns them)', async () => {
+    await release('r1', { 'index.html': '<!doctype html><html lang="de"><body>home</body></html>', '404.html': 'custom not found' });
+    const app = build();
+    for (const url of [
+      '/category/europa/', '/category/nordamerika/', '/category/suedamerika/',
+      '/en/category/europe/', '/en/category/north-america/', '/en/category/south-america/',
+    ]) {
+      const res = await app.inject({ method: 'GET', url, headers: { host: MAIN } });
+      expect(res.statusCode, url).toBe(404);
+      expect(res.headers.location, url).toBeUndefined();
+      expect(res.body, url).toBe('custom not found');
+    }
   });
 
   it('refuses to guess a language before the first release exists', async () => {
@@ -496,9 +492,6 @@ describe('legacy WordPress redirects', () => {
           const response = await app.inject({ url, headers: { host: MAIN } });
           expect(response.statusCode, `${canonicalOrigin}: ${url}`).toBe(eligible ? 301 : 404);
           expect(response.headers.location).toBe(eligible ? target : undefined);
-          if (eligible && url.includes('/category/')) {
-            expect((await app.inject({ url: target, headers: { host: MAIN } })).statusCode).toBe(404);
-          }
           expect((await app.inject({ url, headers: { host: IMG } })).statusCode).toBe(404);
         }
         // Canonical never becomes a host allow-list or an old-domain redirect.

@@ -175,6 +175,9 @@ segment is reserved regardless of how severe its shadow is.
 | `map`, `destinations`, `about-me` | site | `site/src/pages/en/*` | duplicate output path |
 | `feed`, `category`, `comments` | legacy redirect | `redirects.ts` (`/en/feed…`, `/en/category/…`, `/en/comments/feed`) | the static page wins over the 301 |
 
+**Amended 2026-12-26:** `category` is no longer reserved in either namespace; its redirects moved to
+the install's reverse proxy (see the #283 contract, §8.7).
+
 **Pages and stories reserve against each other** in the same namespace (owner types `page` and
 `story`). See D2.5.
 

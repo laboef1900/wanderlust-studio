@@ -727,10 +727,10 @@ reject unintended public hostnames.
 
 Legacy WordPress URLs are 301-redirected by the not-found handler (blog host only, before the
 404/503 fallbacks): the `/feed/` family (`/feed/`, its `/feed/{atom,rss2,rss,rdf}/` aliases,
-`/comments/feed/` and the `/en/…` Polylang equivalents) goes to `/rss.xml` resp. `/en/rss.xml`, and the six
-`/category/<region>/` archives map to their `/reiseziele/…` / `/en/destinations/…` pages. The
-data-driven map lives in `uploader/src/redirects.ts` and is extensible once the real WXR
-inventory is available. `/wp-content/uploads/*` image URLs are intentionally **not** redirected
+`/comments/feed/` and the `/en/…` Polylang equivalents) goes to `/rss.xml` resp. `/en/rss.xml`.
+The map lives in `uploader/src/redirects.ts`. Category, tag and author archives depend on one
+install's WordPress setup, so that install's reverse proxy redirects them (Traefik for
+simonswanderlust.com). `/wp-content/uploads/*` image URLs are intentionally **not** redirected
 (accepted loss — the old URLs carry no post slug, so they cannot be mapped onto the
 `trips/<slug>/…` key scheme, and no mapping table was persisted at import time).
 

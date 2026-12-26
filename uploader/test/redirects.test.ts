@@ -33,34 +33,22 @@ describe('legacyRedirect', () => {
     expect(legacyRedirect('/feed?withoutcomments=1')).toBe('/rss.xml');
   });
 
-  it('maps DE category archives to /reiseziele/ region pages', () => {
-    expect(legacyRedirect('/category/europa/')).toBe('/reiseziele/europa/');
-    expect(legacyRedirect('/category/nordamerika/')).toBe('/reiseziele/nordamerika/');
-    expect(legacyRedirect('/category/suedamerika/')).toBe('/reiseziele/suedamerika/');
-  });
-
-  it('maps EN category archives to /en/destinations/ region pages', () => {
-    expect(legacyRedirect('/en/category/europe/')).toBe('/en/destinations/europe/');
-    expect(legacyRedirect('/en/category/north-america/')).toBe('/en/destinations/north-america/');
-    expect(legacyRedirect('/en/category/south-america/')).toBe('/en/destinations/south-america/');
-  });
-
   it('returns undefined for everything else', () => {
     expect(legacyRedirect('/')).toBeUndefined();
     expect(legacyRedirect('')).toBeUndefined();
-    expect(legacyRedirect('/category/asien/')).toBeUndefined();
+    // Site-specific archives belong in the install's reverse proxy.
+    expect(legacyRedirect('/category/europa/')).toBeUndefined();
+    expect(legacyRedirect('/en/category/europe/')).toBeUndefined();
     expect(legacyRedirect('/wp-content/uploads/2021/07/x.jpg')).toBeUndefined();
     expect(legacyRedirect('/feed/extra/')).toBeUndefined();
     expect(legacyRedirect('/rumaenien/')).toBeUndefined();
   });
 
-  it('uses only contract-frozen targets with trailing slashes on page URLs', () => {
+  it('uses normalized sources and only the contract-frozen RSS targets', () => {
     for (const [from, to] of LEGACY_REDIRECTS) {
       expect(from.startsWith('/')).toBe(true);
       expect(from.endsWith('/')).toBe(false); // keys are normalized (no trailing slash)
-      // Targets are either the RSS feeds or trailing-slash page URLs
-      // (trailingSlash: 'always' contract on the Astro side).
-      expect(to === '/rss.xml' || to === '/en/rss.xml' || to.endsWith('/')).toBe(true);
+      expect(['/rss.xml', '/en/rss.xml']).toContain(to);
     }
   });
 });
@@ -72,7 +60,7 @@ describe('activated release redirect language', () => {
   it.each<LanguageConfig>([
     { primary: 'de', locales: ['de', 'en'] }, { primary: 'en', locales: ['en', 'de'] },
     { primary: 'de', locales: ['de'] }, { primary: 'en', locales: ['en'] },
-  ])('qualifies all eighteen fixed entries for $primary / $locales', async (language) => {
+  ])('qualifies every fixed entry for $primary / $locales', async (language) => {
     const dir = await mkdtemp(join(tmpdir(), 'redirect-language-')); dirs.push(dir);
     await writeFile(join(dir, 'index.html'), `<!doctype html><html data-site-primary="${language.primary}" data-site-locales="${language.locales.join(',')}" lang="${language.primary}"><head><link rel="canonical" href="https://changed-identity.example/"></head><body></body></html>`);
     for (const [from, target] of LEGACY_REDIRECTS) {
