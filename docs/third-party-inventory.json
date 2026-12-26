@@ -4,7 +4,7 @@
   "generator": "uploader/scripts/generate-third-party-inventory.mjs",
   "evidence": {
     "path": "docs/third-party-evidence.json",
-    "sha256": "ede526b3a0c5a2d09f6f606b0ebf9d84762abcf8ad2ac88d9169d8a7087d483a",
+    "sha256": "2fdd49a57c396104e72869a16a29587bf9f1448fa11e4e085e0afd63fc16a65a",
     "reviewedAt": "2026-10-27"
   },
   "imageEvidence": {
@@ -20,9 +20,9 @@
     },
     "uploader": {
       "path": "uploader/package-lock.json",
-      "sha256": "56ab7d472ea86244c357d821a8197099474ef4f125be28a57de779ed5d27b19a",
+      "sha256": "82607d432bde66d713f7dd3c2be62bda61ce77ea17ddf0e43141459164eb705b",
       "lockfileVersion": 3,
-      "entries": 383
+      "entries": 386
     }
   },
   "packages": [
@@ -10585,6 +10585,21 @@
     },
     {
       "tree": "uploader",
+      "path": "node_modules/bowser",
+      "name": "bowser",
+      "version": "2.15.1",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/bowser/-/bowser-2.15.1.tgz",
+      "integrity": "sha512-ma47ABeUiTsmG4McKDtGCgQSiTCatM97Mlbn13K42N1kPSFE14oN3WFMjtyL4KubhGvQTqYheKl4Qx2bJtMXLQ==",
+      "dev": false,
+      "optional": false,
+      "obligationIds": [
+        "MIT"
+      ],
+      "obligationStatus": "summary-only; distribution-evidence-required"
+    },
+    {
+      "tree": "uploader",
       "path": "node_modules/brace-expansion",
       "name": "brace-expansion",
       "version": "5.1.2",
@@ -11546,6 +11561,21 @@
     },
     {
       "tree": "uploader",
+      "path": "node_modules/isbot",
+      "name": "isbot",
+      "version": "5.2.8",
+      "license": "Unlicense",
+      "resolved": "https://registry.npmjs.org/isbot/-/isbot-5.2.8.tgz",
+      "integrity": "sha512-OxkunC2Zmya5ekzp7kfIw+R33Nr7FZYkOrflPJpstgqUoW4ASZzN8fZnaWlEoW08w0rVq31NApzVugmEsZjVpA==",
+      "dev": false,
+      "optional": false,
+      "obligationIds": [
+        "Unlicense"
+      ],
+      "obligationStatus": "summary-only; distribution-evidence-required"
+    },
+    {
+      "tree": "uploader",
       "path": "node_modules/js-tokens",
       "name": "js-tokens",
       "version": "10.0.0",
@@ -12021,6 +12051,21 @@
       "optional": false,
       "obligationIds": [
         "BlueOak-1.0.0"
+      ],
+      "obligationStatus": "summary-only; distribution-evidence-required"
+    },
+    {
+      "tree": "uploader",
+      "path": "node_modules/mmdb-lib",
+      "name": "mmdb-lib",
+      "version": "3.0.5",
+      "license": "MIT",
+      "resolved": "https://registry.npmjs.org/mmdb-lib/-/mmdb-lib-3.0.5.tgz",
+      "integrity": "sha512-fBhq5SQHKXwL4dPwF4/Xesw6Ai5nsPlft7RWQwBOm5fhfrQs0r1dR7FbLCaaKH9pkub2s4BKrHAeZUjq+KrX7g==",
+      "dev": false,
+      "optional": false,
+      "obligationIds": [
+        "MIT"
       ],
       "obligationStatus": "summary-only; distribution-evidence-required"
     },
@@ -13456,6 +13501,15 @@
       "url": "https://www.gnu.org/licenses/agpl-3.0.txt",
       "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
       "reviewedAt": "2026-10-27"
+    },
+    "Unlicense": {
+      "summary": "Public domain dedication without notice conditions. Retain provenance and the warranty disclaimer with the distributed notices.",
+      "url": "https://spdx.org/licenses/Unlicense.json",
+      "sha256": "cfaa34adc72071fb8b8a250449313197d81a2f4d28d8e3c98253fc9912974e1d",
+      "upstream": [
+        "https://unlicense.org/"
+      ],
+      "reviewedAt": "2026-12-26"
     },
     "0BSD": {
       "summary": "No notice-retention condition in the license text; retain provenance and warranty disclaimer in the distribution inventory.",

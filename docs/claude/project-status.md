@@ -4,6 +4,10 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Optional reader statistics (2026-12-26):** Admin-only Statistics, daily CSV and seven-day
+  Desk summary. Tracking starts off. Rebuild once after upgrade; country reporting needs a
+  local MMDB. [Collection, retention and rollback](../superpowers/specs/2026-12-26-private-statistics.md).
+
 - **Photo-backed AI story drafting (2026-12-25):** Extended **Draft with AI** with an optional
   Media folder picker (full pagination, `status='ready'` filter, thumbnail selection, `header-*`
   title-image offer, EXIF → filename-date → folder-order sorting) plus **Add photos with AI**

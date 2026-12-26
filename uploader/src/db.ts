@@ -674,5 +674,63 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
       PRIMARY KEY (media_key, model_key, prompt_version)
     )
   `);
+  // Private statistics (2026-12-26 spec): additive operational tables, deliberately outside
+  // content dumps and restores. Mirrored exactly in onboarding-bootstrap.ts.
+  // `analytics_salt` is a one-row watermark: `day` only advances and `salt` is NULL once the
+  // day expired, so a past salt can never be recreated. Raw views keep a per-day visitor
+  // hash for 90 Zurich days; everything `analytics_daily*` and `analytics_missing` is the
+  // permanent, hash-free rollup. `analytics_missing` is itself the bounded daily aggregate.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS analytics_salt (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+      day date NOT NULL,
+      salt bytea CHECK (salt IS NULL OR octet_length(salt) = 32)
+    );
+    CREATE TABLE IF NOT EXISTS analytics_views (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      day date NOT NULL,
+      path text NOT NULL,
+      translation_key text,
+      locale text,
+      referrer text,
+      utm_source text,
+      utm_medium text,
+      utm_campaign text,
+      source text NOT NULL,
+      country text NOT NULL,
+      device text NOT NULL,
+      browser text NOT NULL,
+      os text NOT NULL,
+      visitor bytea NOT NULL CHECK (octet_length(visitor) = 32)
+    );
+    CREATE INDEX IF NOT EXISTS analytics_views_day_idx ON analytics_views (day);
+    CREATE TABLE IF NOT EXISTS analytics_daily (
+      day date PRIMARY KEY,
+      views integer NOT NULL,
+      visitors integer NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS analytics_daily_stories (
+      day date NOT NULL,
+      translation_key text NOT NULL,
+      locale text NOT NULL,
+      path text NOT NULL,
+      views integer NOT NULL,
+      PRIMARY KEY (day, translation_key, locale, path)
+    );
+    CREATE TABLE IF NOT EXISTS analytics_daily_dimensions (
+      day date NOT NULL,
+      dimension text NOT NULL,
+      name text NOT NULL,
+      views integer NOT NULL,
+      PRIMARY KEY (day, dimension, name)
+    );
+    CREATE TABLE IF NOT EXISTS analytics_missing (
+      day date NOT NULL,
+      path text NOT NULL,
+      hits integer NOT NULL,
+      last_seen timestamptz NOT NULL,
+      PRIMARY KEY (day, path)
+    );
+  `);
   await ensureOnboardingSchema(pool);
 }

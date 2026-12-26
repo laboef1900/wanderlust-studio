@@ -29,16 +29,17 @@ This repo is the **Astro 7 static-site rebuild** of the current WordPress + Elem
   UI is Astro components + Tailwind 4.
 - **Primary users:** One admin/author (the owner). Public readers consume only the static blog
   output; they never reach an authenticated surface.
-- **Risk level:** **Normal.** No third-party accounts, no payments. The only reader data is
-  **reader comments** (a self-chosen display name + a plain-text body, submitted for
-  publication); no email is collected and no IP is persisted. Elevated where the app
-  touches remote fetches (WXR import), untrusted markup (body HTML), photo metadata (EXIF/GPS),
-  and the **public comment routes** (`GET`/`POST /comments`, the one unauthenticated write
-  surface besides `/login`/`/setup`).
+- **Risk level:** **Normal.** No third-party accounts, no payments. Reader data is limited to
+  **reader comments** (a self-chosen display name + a plain-text body, submitted for publication)
+  and **optional private statistics** (off by default); no email is collected and no IP is persisted.
+  Elevated where the app touches remote fetches (WXR import), untrusted markup (body HTML),
+  photo metadata (EXIF/GPS), and anonymous writes (`POST /comments`, `/api/analytics` and
+  `/api/analytics/404` besides `/login`/`/setup`).
 - **Sensitive data:** Admin account credentials (scrypt hashes) and session records in Postgres;
   photo EXIF including GPS coordinates in the media library; reader comments (display name +
   body — email is not collected, IP is not stored) in the `comments` table and in DB dumps.
-  Everything else is public content.
+  Statistics include daily visitor hashes, expiring salts, referrer hostnames, campaign names
+  and missing paths. Never store or log reader IPs or full user agents. See `SECURITY.md`.
 - **Enabled profiles:** Web/API · Frontend · Database · Containers · AI (optional browser-direct authoring tools).
 - **Authoritative product documentation:** `docs/superpowers/specs/` (design specs) and
   `docs/superpowers/plans/` (phase plans) are the source of truth for scope.
@@ -141,6 +142,7 @@ Classify a change before implementing it:
   **language mode** (`site_language`, `posts.omitted`, `PUT /language`, the `SITE_LANGUAGE_JSON`
   hand-off and the published-URL-set invariant), the
   journey tables, published snapshots and transactional membership cleanup,
+  anonymous statistics ingestion, visitor IDs and salt retention,
   canonical-origin/comment-origin roles, `/data` layout, AI credentials (the provider registry,
   `app_secrets` slots, `/ai-providers*` and `/ai-config`), the rate limiters and the block of
   rate-limited scopes at the end of `buildServer` (it MUST stay the last route registration;

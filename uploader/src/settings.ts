@@ -88,6 +88,7 @@ export interface Settings {
    * only — it never enqueues a build and never takes workLock.
    */
   commentsEnabled: boolean;
+  analyticsEnabled: boolean;
 }
 
 export class SettingsError extends Error {}
@@ -145,6 +146,7 @@ export function defaultSettings(): Settings {
     importDelayMs: 1200,
     importRetries: 3,
     commentsEnabled: false,
+    analyticsEnabled: false,
   };
 }
 
@@ -213,6 +215,7 @@ const FIELD_CHECKS: { [K in keyof Settings]: (v: unknown) => string | null } = {
   importRetries: (v) =>
     intInRange(v, 0, 5) ? null : 'Import retries must be a whole number between 0 and 5.',
   commentsEnabled: (v) => typeof v === 'boolean' ? null : 'Comments must be on or off.',
+  analyticsEnabled: (v) => typeof v === 'boolean' ? null : 'Statistics must be on or off.',
 };
 
 const SETTINGS_KEYS = Object.keys(FIELD_CHECKS) as (keyof Settings)[];
