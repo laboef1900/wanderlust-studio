@@ -1688,64 +1688,77 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   still be running" (never "done"): the grid badge reports processing → ready/failed. While any
   transfer is unsettled, a warn-toned note asks to keep the tab open; it disappears once every
   file has a result, because encoding continues on the server without the tab.
-- Settings is one flat document per tab beside a quiet vertical tab index (**Site
-  identity**, Languages, Navigation, Images, Comments, AI models, Site & backups), not a
-  stack of competing cards. It opens on Site identity. The active tab sits on the
-  accent-soft surface, is mirrored in the URL hash (unknown → Site identity) and in the
-  title (**Settings · Site identity**, the tab in muted weight). AI models holds the
-  **Providers** list — name with a small `default` badge, kind and key state as text,
-  the base URL in mono, and right-aligned text actions Edit · Set default · Test ·
+- Settings presents quiet, hairline-bordered cards capped at a `56rem` reading measure
+  beside a sticky vertical tab index (**Site identity**, Languages, Navigation, Images,
+  Comments, AI models, Site & backups) and one consolidated **Live site · Rebuild site
+  now** control in the rail (hidden on Site & backups, where Publishing owns `#rebuild`,
+  so two Rebuild buttons never appear together). It opens on Site identity. The active tab
+  sits on the accent-soft surface, is mirrored in the URL hash (unknown → Site identity)
+  and in the title (**Settings · Site identity**, the tab in muted weight). Each section's
+  pinned `.settings-savebar` uses Story review's framed bar grammar (recessed `--canvas`
+  fill, hairline border, subtle tokenized lift shadow, inline status, unstuck and stacked
+  full-width below `36rem`) and starts disabled until settings load. **Comments** holds
+  both **Reader comments** (on/off toggle + status pill + mono spam word list) and
+  **Comment check** (server-side AI spam screening with explicit HTTPS provider, daily
+  limit, framed sample test well and a quiet link back to AI providers). **AI models**
+  holds the **Providers** list — name with a small `default` badge, kind and key state as
+  text, the base URL in mono, and right-aligned text actions Edit · Set default · Test ·
   Delete (Delete red, disabled actions dimmed with a stated reason) under an **Add
-  provider** primary (including OpenAI and Anthropic presets alongside Custom / OpenRouter /
-  local providers); add/edit is an inline tinted form, never a card. Four browser tasks —
-  **Story review & excerpts**, **Photo descriptions**, **Article translation** (with
-  configurable prompt, #567; also reused by Journey **Translate**, #763) and **Story
-  drafting** (#579; also reused by Journey **Generate title & intro**, #763) — each own
-  their provider/model pair, resolved destination and privacy note. **Comment check**
-  runs on the server and needs an explicit provider, a daily limit and a sample test.
-  Prompts, timeouts and photo
-  limits sit behind each task's **Advanced settings** disclosure. **Test story review** names
-  its sample-data/possible-charge scope. One pinned **Save AI settings** saves all assignments
-  without contacting a provider. A shared model-list failure notice avoids duplicated diagnosis.
-  Model dropdowns fill from the
-  provider's own list; a saved model it does not list stays as "(saved, not listed)", and
-  **Other model ID…** reveals a text field. Images ends with **Compare quality**: a photo
-  picker, a WebP/AVIF segmented choice and **Generate preview**, then the original and the result in
-  two equal panes (stacked below 48rem) captioned with format, pixels, file size and saving,
-  with a synchronized **1:1 pixels** view. Tabs still save independently.
+  provider** button (including OpenAI and Anthropic presets alongside Custom / OpenRouter /
+  local providers); add/edit is an inline tinted form — and the **AI tasks** card with four
+  browser tasks (**Story review & excerpts**, **Photo descriptions**, **Article
+  translation**, #567 / #763, and **Story drafting**, #579 / #763), each owning its
+  provider/model pair, resolved destination, privacy note and **Advanced settings**
+  disclosure, with **Test story review** in a recessed test well. One pinned **Save AI
+  settings** saves all four browser-task assignments without contacting a provider. A
+  shared model-list failure notice avoids duplicated diagnosis. Model dropdowns fill from
+  the provider's own list; a saved model it does not list stays as "(saved, not listed)",
+  and **Other model ID…** reveals a text field. Images ends with **Compare quality** in a
+  recessed well: a photo picker, a full-height WebP/AVIF segmented control and **Generate
+  preview**, then the original and the result in two equal panes (stacked below 48rem)
+  captioned with format, pixels, file size and saving, with a synchronized **1:1 pixels**
+  view. Tabs still save independently.
 - Settings tracks unsaved intent per save scope, including identity text and its two asset
-  selections separately. A pinned notice names pending sections; save controls stack below it
-  using its measured height, never cover one another. Native leave/reload protection remains
-  until that scope is saved or explicitly discarded. **Discard all changes** confirms a reload;
-  it does not undo saved settings. No field values, API keys or files are copied into browser
-  storage. Failed saves retain pending inputs. Form fields lock during their save.
-  Identity, Navigation, AI and backup/import saves state their scope and publication timing
-  next to the action. Languages disables its save/rebuild action for the unchanged mode.
-  Timeouts and import pacing use seconds, preserving millisecond precision and API units.
-  Comments names the saved on/off state separately from the current checkbox.
+  selections separately. A framed pinned notice names pending sections; save controls stack
+  below it using its measured height, never cover one another. Native leave/reload
+  protection remains until that scope is saved or explicitly discarded. **Discard all
+  changes** confirms reloading the page; it does not undo saved settings. No field values,
+  API keys or files are copied into browser storage. Failed saves retain pending inputs.
+  Form fields lock during their save. Identity, Navigation, AI, backup/import and street
+  routing saves state their scope and publication timing next to the action. Both
+  rebuild-on-save sections (Languages and Navigation) disable their save/rebuild action
+  while unchanged. Timeouts and import pacing use seconds in mono tabular numerals,
+  preserving millisecond precision and API units. Comments and Comment check pair headings
+  with saved on/off status pills alongside their status lines.
 - While the saved database backup schedule is **Off**, Site & backups shows a
   `.notice-warn` under the schedule and the admin's Desk repeats it in the Site list with
   a link to `settings.html#site`; the Desk reads it from `GET /settings` and stays silent if
-  that read fails. Recovery details sit in a **What a full recovery needs** disclosure.
-  Site & backups shows the running **Studio version** and **Build** (#687) and has jump links
-  for Publishing, Backups & recovery, WordPress import tuning and Street routing. Publishing
-  and routing have independent actions/status. Import tuning
-  folds below backup scheduling; the action explicitly saves backup and import settings only.
-  **Last recorded backup operation** is not inferred from a file listing: missing success
-  history says it is unknown even when local files exist. Every empty archive list names
-  what is absent. Local files are not proof of offsite copies or recoverability. A failed
-  status read has an explicit reload action and does not prevent other Settings from loading.
-- Site identity groups **Public identity**, **Author profile** and **Admin appearance**, using
-  paired enabled-locale fields. Its pinned save action distinguishes saving from publishing;
-  detailed timing and domain-format guidance fold while the blank-domain indexing consequence
-  remains visible. Social links are an ordered list
-  with labelled Move up, Move down and Remove actions; a seventh link cannot be added.
-  Saving checks the loaded revision: conflicts retain the author's inputs until an explicit,
-  confirmed reload. Save never rebuilds. The timing note distinguishes the next public
-  Publish/Rebuild from immediate new author replies and next-load admin chrome; **Rebuild
-  site now** confirms that it uses saved values, not unsaved form input. Canonical origin /
-  domain configuration (`#identityCanonicalOrigin`, with a **Use current browser origin**
-  helper and ASCII preview) lives directly under Public identity.
+  that read fails. Recovery details sit in a **What a full recovery needs** disclosure, and
+  long image-archive EXIF/CLI notes fold behind a **Privacy & EXIF details** disclosure
+  below a one-line summary. Site & backups pairs its jump links (Publishing, Backups &
+  recovery, WordPress import tuning, Street routing) with the running **Studio version**
+  and **Build** (#687) in one top strip. Publishing and routing have independent
+  actions/status. Import tuning folds below backup scheduling; the action explicitly saves
+  backup and import settings only. **Last recorded backup operation** is not inferred from
+  a file listing: missing success history says it is unknown even when local files exist.
+  Archive and social lists render as clean hairline rows with mono tabular sizes (`KB`/`MB`),
+  and every empty archive list names what is absent. Local files are not proof of offsite
+  copies or recoverability. A failed status read has an explicit reload action and does not
+  prevent other Settings from loading.
+- Site identity separates the text form (**Public identity**, **Author profile**, **Admin
+  appearance**, **Social links**, saved by `#identitySave`) from **Brand assets** (a
+  distinct second card holding Logo and Favicon in inset tiles with `Custom`/`Default`
+  status badges and independent Upload/Remove actions). Its pinned save action
+  distinguishes saving from publishing; detailed timing and domain-format guidance fold
+  while the blank-domain indexing consequence remains visible with a link that focuses
+  `#identityCanonicalOrigin`. Social links are an ordered hairline list with labelled Move
+  up, Move down and Remove actions; a seventh link cannot be added. Saving checks the
+  loaded revision: conflicts retain the author's inputs until an explicit, confirmed reload.
+  Save never rebuilds; saving identity text or uploading/removing a brand asset highlights
+  the consolidated **Rebuild site now** control in the rail (which confirms it uses saved
+  values only). Canonical origin / domain configuration (`#identityCanonicalOrigin`, with a
+  **Use current browser origin** helper and ASCII preview) lives directly under Public
+  identity.
   Logo and favicon controls save/remove separately from text. Each states whether a custom
   asset is saved or the default is selected; a local filename is a selection, not a public
   preview. Accept PNG, JPEG or static WebP (2 MiB maximum), never SVG. Successful asset
@@ -1760,7 +1773,8 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   do not consume two slots. Excess input stays intact and receives focus on Save rather
   than being truncated by an HTML UTF-16 length cap. Configured wordmarks and footer text
   wrap even when a valid name or social label contains no spaces.
-- Below 72rem the index becomes a horizontal, wrapping strip above the panel (its arrow
-  keys follow) and paired fields stack; provider rows and use-case rows stack below
-  48rem. The topbar stays in normal flow.
+- Below 72rem the rail unsticks above the panel (the index becomes a horizontal, wrapping
+  strip whose arrow keys follow, and the Live site rebuild bar compacts horizontally);
+  provider rows, use-case rows and compact pairs stack below 48rem; below 36rem savebars
+  and the draft notice unstick and stack full-width. The topbar stays in normal flow.
 
