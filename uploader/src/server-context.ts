@@ -14,6 +14,7 @@ import type { LanguageConfig, LanguageLocale, LanguageStore } from './language.j
 import type { ImageUsageOptions } from './media-files.js';
 import type { ReconcileReport } from './media-sync.js';
 import type { MediaStore } from './media-store.js';
+import type { PhotoAnalysisCache } from './media-analysis-cache.js';
 import type { NavigationStore } from './navigation.js';
 import type { OnboardingStore } from './onboarding.js';
 import type { ImageDims, PagePair, PageStore, StoredPagePair } from './pages.js';
@@ -76,6 +77,7 @@ export interface ServerConfig {
   /** Per-user Calculate limiter (default 20 per 10 minutes). */
   stopRouteLimiter?: RateLimiter;
   media: MediaStore;
+  photoAnalysisCache?: PhotoAnalysisCache;
   encodeQueue: EncodeQueue;
   uploads?: UploadService;
   /**
@@ -117,7 +119,13 @@ export const FOREIGN_EXAMPLES = 5;
  * read-only, so a handler listed here must never write. media-api.js keeps
  * the same list for its `canWrite` gate (pinned equal in media-api.test.ts).
  */
-export const READ_ONLY_POST_ROUTES: Readonly<Record<string, true>> = { '/media/lookup': true, '/media/status': true };
+export const READ_ONLY_POST_ROUTES: Readonly<Record<string, true>> = {
+  '/media/lookup': true,
+  '/media/status': true,
+  '/media/photo-analysis/lookup': true,
+  '/posts/draft/segments': true,
+  '/posts/draft/compile': true,
+};
 export const isReadOnlyPost = (method: string, url: string | undefined): boolean =>
   method === 'POST' && url !== undefined && Object.hasOwn(READ_ONLY_POST_ROUTES, url);
 
@@ -129,6 +137,7 @@ export interface ServerContext {
   previewPolicy: string;
   language: LanguageStore;
   journeys: JourneyStore;
+  photoAnalysisCache: PhotoAnalysisCache;
   routingInternalOrigins: OriginAllowList;
   publication: PublicationProjection;
   requireAuth: AuthGuard;

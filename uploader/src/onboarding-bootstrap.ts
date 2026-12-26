@@ -12,7 +12,7 @@ import { DEFAULT_NAVIGATION, validateNavigation } from '../../site/src/lib/navig
 
 export interface OnboardingPaths { storageDir: string; settingsPath: string; backupDir: string; siteDir: string }
 export interface BootEvidence { priorSchema: boolean; accounts: boolean; content: boolean }
-const CONTENT_TABLES = ['posts', 'post_revisions', 'post_routes', 'route_cleanup', 'media', 'media_folders', 'comments', 'import_jobs', 'app_secrets', 'page_revisions', 'site_identity_assets', 'journeys', 'journey_locales', 'journey_members', 'upload_receipts'] as const;
+const CONTENT_TABLES = ['posts', 'post_revisions', 'post_routes', 'route_cleanup', 'media', 'media_folders', 'media_photo_analysis', 'comments', 'import_jobs', 'app_secrets', 'page_revisions', 'site_identity_assets', 'journeys', 'journey_locales', 'journey_members', 'upload_receipts'] as const;
 const CORE_TABLES = ['users', 'sessions', ...CONTENT_TABLES, 'pages', 'site_identity', 'site_language', 'site_nav'] as const;
 type Query = Pick<DbClient, 'query'>;
 
@@ -184,6 +184,7 @@ const BOOTSTRAP_COLUMNS: Record<string, Record<string, string>> = {
   page_revisions: { id: 'uuid', key: 'text', snapshot: 'jsonb', saved_at: 'timestamp with time zone' },
   media: { key: 'text', folder: 'text', title: 'text', alt_de: 'text', alt_en: 'text', caption_de: 'text', caption_en: 'text', tags: 'text[]', width: 'integer', height: 'integer', orig_bytes: 'bigint', variant_bytes: 'bigint', status: 'text', error: 'text', taken_at: 'timestamp with time zone', camera: 'text', lens: 'text', lat: 'double precision', lng: 'double precision', focal_length: 'double precision', focal_length_35mm: 'integer', f_number: 'double precision', iso: 'integer', exposure_time: 'double precision', format: 'text', encoding: 'jsonb', uploaded_at: 'timestamp with time zone', uploaded_by: 'uuid' },
   media_folders: { path: 'text', created_at: 'timestamp with time zone' },
+  media_photo_analysis: { media_key: 'text', model_key: 'text', prompt_version: 'integer', description: 'text', scene: 'text', time_of_day: 'text', people_prominent: 'boolean', quality: 'smallint', duplicate_group: 'text', updated_at: 'timestamp with time zone' },
   import_jobs: { id: 'uuid', status: 'text', started_by: 'text', started_at: 'timestamp with time zone', updated_at: 'timestamp with time zone', finished_at: 'timestamp with time zone', progress: 'jsonb', summary: 'jsonb', error: 'text' },
   app_secrets: { key: 'text', ciphertext: 'text', iv: 'text', tag: 'text', updated_at: 'timestamp with time zone' },
   site_identity: { id: 'boolean', revision: 'integer', seed_source: 'text', saved_at: 'timestamp with time zone', updated_at: 'timestamp with time zone', site_name: 'text', author_name: 'text', canonical_origin: 'text', localized: 'jsonb', social_links: 'jsonb' },
@@ -198,6 +199,7 @@ const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
   posts: ['title_image','stops','stop_route','route','key_facts','published_snapshot','published_at','scheduled_at','last_save_id','last_save_by'],
   pages: ['published_at','last_save_id','last_save_by'], upload_receipts: ['reason','result'],
   post_routes: ['geometry'], media: ['error','taken_at','camera','lens','lat','lng','focal_length','focal_length_35mm','f_number','iso','exposure_time','format','encoding','uploaded_by'],
+  media_photo_analysis: ['duplicate_group'],
   import_jobs: ['finished_at','summary','error'], site_identity: ['saved_at','canonical_origin'],
   comments: ['email','sender_hash'], site_language: ['locked_at'], onboarding_state: ['dismissed_at','retired_at'],
   journeys: ['published_snapshot', 'published_at'], journey_locales: ['hero_image', 'published_at'],
@@ -205,6 +207,7 @@ const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
 const PRIMARY_KEYS: Record<string, readonly string[]> = {
   users: ['id'], sessions: ['id'], posts: ['id'], post_revisions: ['id'], post_routes: ['translation_key'],
   route_cleanup: ['source_id'], pages: ['key','locale'], page_revisions: ['id'], media: ['key'], media_folders: ['path'],
+  media_photo_analysis: ['media_key', 'model_key', 'prompt_version'],
   import_jobs: ['id'], app_secrets: ['key'], site_identity: ['id'], site_identity_assets: ['role'], site_language: ['id'],
   comments: ['id'], onboarding_state: ['singleton'],
   site_nav: ['id'], journeys: ['id'], journey_locales: ['journey_id', 'locale'], journey_members: ['journey_id', 'translation_key'],
@@ -221,6 +224,7 @@ const BOOTSTRAP_DEFAULTS: Record<string, Record<string, string>> = {
   page_revisions: { saved_at: 'now()' },
   media: { folder: "''::text", title: "''::text", alt_de: "''::text", alt_en: "''::text", caption_de: "''::text", caption_en: "''::text", tags: "'{}'::text[]", width: '0', height: '0', orig_bytes: '0', variant_bytes: '0', status: "'processing'::text", uploaded_at: 'now()' },
   media_folders: { created_at: 'now()' }, import_jobs: { started_at: 'now()', updated_at: 'now()' },
+  media_photo_analysis: { prompt_version: '1', people_prominent: 'false', updated_at: 'now()' },
   app_secrets: { updated_at: 'now()' },
   site_identity: { id: 'true', revision: '1', updated_at: 'now()', site_name: "''::text", author_name: "''::text", localized: "'{}'::jsonb", social_links: "'[]'::jsonb" },
   site_identity_assets: { created_at: 'now()' }, comments: { status: "'pending'::text", is_author: 'false', created_at: 'now()' },

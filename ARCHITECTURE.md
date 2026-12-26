@@ -892,6 +892,18 @@ followed by a code-owned suffix. Apply reuses the generalized source-transaction
 image map untouched) and fills a slug only for a never-published story whose slug is still
 automatic. See the [#579 design](docs/superpowers/specs/2026-11-12-issue-579-ai-post-drafting.md).
 
+Photo-backed story drafting extends the same dialog with an optional Media folder picker (and
+Mode 2 **Add photos with AI** for non-empty stories): `public/photo-draft-client.js` paginates
+the folder, parses EXIF/filename capture dates (`src/photo-draft-dates.ts` parity), partitions
+`header-*` title image candidates, and runs browser-direct vision batches (`LLM.analyzePhotoBatch`)
+backed by the `media_photo_analysis` cache table (`src/media-analysis-cache.ts`, cleared on
+restore, exposed via `POST /media/photo-analysis/lookup` and `/store`). Structured drafting
+(`LLM.draftArticleWithPhotos` / `LLM.placePhotosInArticle`) references short IDs (`P001`…) only;
+`src/photo-draft.ts` (`POST /posts/draft/segments`, `POST /posts/draft/compile`) validates every
+ID against `MediaStore`, builds canonical Markdown (`#captions: hidden`) and both DE/EN `images`
+maps, verifies verbatim text preservation in Mode 2, and renders the preview via
+`renderPreviewHtml`. Without a folder, Story drafting behaves identically to #579.
+
 ### AI provider registry (2026-10-19)
 
 `settings.json` holds `aiProviders` (1–20 entries of `{ id, name, kind, baseUrl }`, `kind` one
