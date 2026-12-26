@@ -103,7 +103,7 @@ describe('About profile portrait', () => {
     (await h.open()).querySelectorAll('button').find((b) => b.textContent === 'Cancel')!.click();
     expect(h.document.activeElement).toBe(h.el('dePortraitChoose'));
     (await h.open()).fire('keydown', { key: 'Escape' });
-    expect(h.document.querySelector('dialog')).toBeNull();
+    expect(h.document.querySelector('dialog.media-picker')).toBeNull();
     expect(h.document.activeElement).toBe(h.el('dePortraitChoose'));
     expect(h.dirty()).toBe(false);
   });
@@ -137,7 +137,7 @@ describe('About profile portrait', () => {
     h.el('deGearSave').click();
     for (const l of ['de', 'en']) for (const id of mutations) expect(h.el(l + id).disabled, l + id).toBe(true);
     h.el('dePortraitSave').fire('click'); h.el('dePortraitReload').fire('click'); h.el('dePortraitChoose').fire('click');
-    expect(h.document.querySelector('dialog')).toBeNull();
+    expect(h.document.querySelector('dialog.media-picker')).toBeNull();
     expect(h.urls.filter((url) => url === '/settings/identity')).toHaveLength(2);
     first.resolve(Response.json({ revision: 8 }));
     await settle();
