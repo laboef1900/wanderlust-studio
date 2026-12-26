@@ -6,6 +6,24 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.34.0 — Privacy guidance, comment moderation and journal statistics** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.34.0`).
+
+- **Privacy pages** (#779): Start from German and English examples and check
+  each language’s answers before publishing.
+- **Reader comments** (#778): Apply moderation rules and optionally use AI
+  checks to help review submissions.
+- **Journal statistics** (#777): Enable private readership statistics in
+  Studio if needed. Collection is off by default.
+- **Search titles** (#776): Set a separate Google title for each language
+  without changing the visible story heading or URL.
+- **Upgrade:** Capture a matched backup before upgrading. After publication,
+  set `IMAGE_TAG=0.34.0` and follow the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
+  Review your privacy notice before enabling statistics or AI moderation.
+- **Recovery:** Use a v17-capable reader for new backups. Pre-v16 dumps lack
+  Google title overrides; pre-v17 dumps lack the new moderation metadata.
+  **Roll forward only; no supported downgrade.**
+
 **v0.33.0 — Photo-folder AI drafting and preview parity** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.33.0`).
 
