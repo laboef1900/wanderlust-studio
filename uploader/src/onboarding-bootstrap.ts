@@ -193,6 +193,12 @@ const BOOTSTRAP_COLUMNS: Record<string, Record<string, string>> = {
   comments: { id: 'uuid', translation_key: 'text', locale: 'text', name: 'text', email: 'text', body: 'text', status: 'text', is_author: 'boolean', sender_hash: 'text', created_at: 'timestamp with time zone' },
   onboarding_state: { singleton: 'boolean', schema_version: 'smallint', state: 'text', reason: 'text', evaluated_at: 'timestamp with time zone', dismissed_at: 'timestamp with time zone', retired_at: 'timestamp with time zone' },
   upload_receipts: { user_id: 'uuid', upload_id: 'uuid', media_key: 'text', sha256: 'text', identity: 'jsonb', frozen: 'jsonb', state: 'text', incarnation: 'uuid', claim: 'uuid', generation: 'integer', reason: 'text', original_retained: 'boolean', result: 'jsonb' },
+  analytics_salt: { singleton: 'boolean', day: 'date', salt: 'bytea' },
+  analytics_views: { id: 'bigint', day: 'date', path: 'text', translation_key: 'text', locale: 'text', referrer: 'text', utm_source: 'text', utm_medium: 'text', utm_campaign: 'text', source: 'text', country: 'text', device: 'text', browser: 'text', os: 'text', visitor: 'bytea' },
+  analytics_daily: { day: 'date', views: 'integer', visitors: 'integer' },
+  analytics_daily_stories: { day: 'date', translation_key: 'text', locale: 'text', path: 'text', views: 'integer' },
+  analytics_daily_dimensions: { day: 'date', dimension: 'text', name: 'text', views: 'integer' },
+  analytics_missing: { day: 'date', path: 'text', hits: 'integer', last_seen: 'timestamp with time zone' },
 };
 const ADDITIVE_COLUMNS: Record<string, readonly string[]> = { posts: ['published_snapshot','published_at','categories','tags','scheduled_at','title_image','seo_title','featured','comments_enabled','omitted','last_save_id','last_save_by','stop_route'], pages: ['slug','status','published_at','last_save_id','last_save_by'], media: ['format','encoding','focal_length','focal_length_35mm','f_number','iso','exposure_time'], comments: ['is_author'] };
 const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
@@ -203,6 +209,8 @@ const NULLABLE_COLUMNS: Record<string, readonly string[]> = {
   import_jobs: ['finished_at','summary','error'], site_identity: ['saved_at','canonical_origin'],
   comments: ['email','sender_hash'], site_language: ['locked_at'], onboarding_state: ['dismissed_at','retired_at'],
   journeys: ['published_snapshot', 'published_at'], journey_locales: ['hero_image', 'published_at'],
+  analytics_salt: ['salt'],
+  analytics_views: ['translation_key','locale','referrer','utm_source','utm_medium','utm_campaign'],
 };
 const PRIMARY_KEYS: Record<string, readonly string[]> = {
   users: ['id'], sessions: ['id'], posts: ['id'], post_revisions: ['id'], post_routes: ['translation_key'],
@@ -212,6 +220,9 @@ const PRIMARY_KEYS: Record<string, readonly string[]> = {
   comments: ['id'], onboarding_state: ['singleton'],
   site_nav: ['id'], journeys: ['id'], journey_locales: ['journey_id', 'locale'], journey_members: ['journey_id', 'translation_key'],
   upload_receipts: ['user_id','upload_id'],
+  analytics_salt: ['singleton'], analytics_views: ['id'], analytics_daily: ['day'],
+  analytics_daily_stories: ['day','translation_key','locale','path'], analytics_daily_dimensions: ['day','dimension','name'],
+  analytics_missing: ['day','path'],
 };
 const BOOTSTRAP_DEFAULTS: Record<string, Record<string, string>> = {
   users: { is_admin: 'false', created_at: 'now()' }, sessions: { created_at: 'now()' },
@@ -231,6 +242,7 @@ const BOOTSTRAP_DEFAULTS: Record<string, Record<string, string>> = {
   site_language: { id: 'true', updated_at: 'now()' },
   onboarding_state: { singleton: 'true', schema_version: '1' },
   upload_receipts: { generation: '0', original_retained: 'false' },
+  analytics_salt: { singleton: 'true' },
 };
 
 // PostgreSQL's deparsed expressions for ensureSchema's current CHECKs. Keep
@@ -311,6 +323,11 @@ const BOOTSTRAP_CHECKS: Record<string, { columns: readonly string[]; expression:
     { columns: ['state'], expression: "(state = ANY (ARRAY['eligible'::text, 'retired'::text]))" },
     { columns: ['state', 'reason', 'retired_at', 'dismissed_at'], expression: "(((state = 'eligible'::text) AND (reason = 'fresh'::text) AND (retired_at IS NULL)) OR ((state = 'retired'::text) AND (reason = ANY (ARRAY['existing-schema'::text, 'existing-accounts'::text, 'existing-content'::text, 'existing-data'::text, 'restored-content'::text, 'finished'::text])) AND (retired_at IS NOT NULL) AND (dismissed_at IS NULL)))" },
   ],
+  analytics_salt: [
+    { columns: ['singleton'], expression: 'singleton' },
+    { columns: ['salt'], expression: '((salt IS NULL) OR (octet_length(salt) = 32))' },
+  ],
+  analytics_views: [{ columns: ['visitor'], expression: '(octet_length(visitor) = 32)' }],
 };
 interface BootstrapConstraint {
   kind: string; columns: string[]; expression: string | null;
@@ -409,6 +426,7 @@ const BOOTSTRAP_INDEXES: Record<string, Record<string, { unique: boolean; defini
     comments_post_idx: { unique: false, definition: 'btree (translation_key, locale, status, created_at)' },
     comments_status_idx: { unique: false, definition: 'btree (status, created_at)' },
   },
+  analytics_views: { analytics_views_day_idx: { unique: false, definition: 'btree (day)' } },
 };
 const BOOTSTRAP_INDEX_NAMES = new Set(Object.values(BOOTSTRAP_INDEXES).flatMap(indexes => Object.keys(indexes)));
 interface BootstrapIndex {
@@ -469,8 +487,10 @@ export async function assertBootstrapOnlyTarget(pool: DbPool, assertOwner: () =>
       if (policies.rows.length) throw new Error('Preparation refuses row policies or rewrite rules.');
       const triggers = await client.query('SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass($1) AND NOT tgisinternal LIMIT 1', [table]);
       if (triggers.rows.length) throw new Error('Preparation refuses application triggers.');
+      // A salt-less watermark (maintain() on an idle install) is not data; a live salt is.
+      const occupied = table === 'analytics_salt' ? ' WHERE salt IS NOT NULL' : '';
       if (table !== 'pages' && table !== 'site_identity' && table !== 'site_language' && table !== 'onboarding_state' && table !== 'site_nav'
-        && (await client.query(`SELECT EXISTS(SELECT 1 FROM ${table}) AS found`)).rows[0].found) throw new Error('Preparation requires an empty bootstrap-only target.');
+        && (await client.query(`SELECT EXISTS(SELECT 1 FROM ${table}${occupied}) AS found`)).rows[0].found) throw new Error('Preparation requires an empty bootstrap-only target.');
     }
     const evidence = await inspectEvidence(client, tables);
     if (evidence.accounts || evidence.content) throw new Error('Preparation refuses existing owner content.');

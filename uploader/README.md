@@ -537,6 +537,26 @@ Three consequences worth knowing:
 Irreversible operations (`DELETE /media/items/*`, `PATCH`/`DELETE /media/folders`,
 `POST /media/rescan`) are admin-only.
 
+## Statistics
+
+Tracking starts **off**. After upgrading, publish or rebuild once to add the deferred script
+to the current journal and its 404 page. Review your privacy notice and Traefik logging, then
+open **Statistics** as an admin to turn collection on. Further changes take effect without
+rebuilding. Serve the journal and `/api/analytics*` on the same origin; keep the configured
+immediate proxy policy and forward the original Host and protocol.
+
+For country counts, provide your own readable **GeoLite2-Country.mmdb** beside the images
+directory (`/data/GeoLite2-Country.mmdb` by default). Restart the app after adding or replacing
+it. The app never downloads this file. Without it, countries appear as unknown.
+
+The Desk shows seven days. Statistics compares 7 days, 30 days or 12 months including today
+with the preceding period. Days follow Europe/Zurich. A returning reader counts again the
+next day. Expand a story to compare languages. CSV contains daily counts, not visitor IDs.
+Broken links are separate from views and limited to 200 distinct paths a day. Collection
+skips signed-in browsers, bots, DNT and Global Privacy Control. Turning tracking off keeps
+history and daily cleanup running. Raw views expire after 90 calendar days; daily totals stay
+in Postgres and are not included in Studio's content backups.
+
 ## Comment moderation
 
 `/admin/comments.html` (admin-only, like Settings) is the queue for reader comments on trip

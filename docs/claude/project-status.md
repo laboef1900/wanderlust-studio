@@ -4,6 +4,10 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Optional reader statistics (2026-12-26):** Admin-only Statistics, daily CSV and seven-day
+  Desk summary. Tracking starts off. Rebuild once after upgrade; country reporting needs a
+  local MMDB. [Collection, retention and rollback](../superpowers/specs/2026-12-26-private-statistics.md).
+
 - **Per-language Google titles (2026-12-26):** Story details previews the optional search
   title, permalink and excerpt. Quick checks flag length and same-language duplicates.
   The article title stays on the page, in feeds and in social previews. Database backups

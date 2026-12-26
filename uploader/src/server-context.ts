@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, RouteOptions } from 'fastify';
+import type { AnalyticsStore } from './analytics.js';
 import type { DbClient } from './db.js';
 import type { AuthGuard } from './authn.js';
 import type { SiteBuilder } from './build.js';
@@ -44,6 +45,7 @@ export interface ServerConfig {
   users: UserStore;
   sessions: SessionStore;
   settings: SettingsStore;
+  analytics?: AnalyticsStore;
   secrets: SecretsStore;
   identityStore?: SiteIdentityStore;
   onboarding?: OnboardingStore;

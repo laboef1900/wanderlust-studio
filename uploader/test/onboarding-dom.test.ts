@@ -308,6 +308,13 @@ describe('Desk onboarding interactions', () => {
   });
 });
 
+function statisticsReport(overrides: Record<string, unknown> = {}) {
+  return {
+    enabled: true, current: { views: 1234, visitors: 567 }, previous: { views: 1000, visitors: 500 },
+    daily: [], stories: [], sources: [], countries: [], devices: [], broken: [], ...overrides,
+  };
+}
+
 // Exercise the actual Desk markup, shared auth helper and shell, not a second
 // onboarding-only context loader. The dynamic copy endpoint is injected as data.
 async function deskPage(options: {
@@ -319,6 +326,7 @@ async function deskPage(options: {
   posts?: () => Promise<Response>;
   summary?: () => Promise<Response>;
   build?: () => Promise<Response>;
+  statistics?: () => Promise<Response>;
 } = {}) {
   const html = readFileSync('public/index.html', 'utf8');
   const dom = editorDocument(html.slice(html.indexOf('<body')));
@@ -356,6 +364,7 @@ async function deskPage(options: {
       // The Desk reads the language mode (#284) and, for admins, build status (#297) and the publication summary (#317).
       if (url === '/rebuild/status') return options.build ? options.build() : Response.json({ record: 'missing', running: null, last: null, live: null });
       if (url === '/publication/summary') return options.summary ? options.summary() : Response.json({ availability: 'available', release: 'none', posts: null, galleryDescriptions: null });
+      if (url === '/api/statistics?range=7d') return options.statistics ? options.statistics() : Response.json(statisticsReport());
       throw new Error('Unexpected Desk request: ' + url);
     },
   };
@@ -450,6 +459,7 @@ describe('Actual Desk authenticated onboarding activation', () => {
     expect(h.get('#deskOverview').hidden).toBe(true);
     expect(h.get('#deskBackupWarning').hidden).toBe(true);
     expect(h.get('#deskRebuild').hidden).toBe(true);
+    expect(h.get('#deskStatistics').hidden).toBe(true);
     expect(h.document.querySelector('a[href="/admin/settings.html"]')).toBeNull();
     expect(h.location.href).toBe('');
   });
@@ -509,6 +519,50 @@ describe('Actual Desk authenticated onboarding activation', () => {
     }) });
     expect(h.get('#deskBuildAlert').hidden).toBe(false);
     expect(h.get('#deskBuildAlert').querySelector('a')?.href).toBe('/admin/settings.html#site');
+  });
+
+  it('links an admin-only tile with the last seven days of views and daily visitors, summed', async () => {
+    const h = await deskPage();
+    expect(h.get('#deskStatistics').hidden).toBe(false);
+    expect(h.get('#deskStatisticsHeading').textContent).toBe(ui.en['editor.chrome.statisticsTitle']);
+    expect(h.get('#deskStatisticsLink').getAttribute('href')).toBe('/admin/statistics.html');
+    expect(h.get('#deskStatisticsLink').textContent).toBe(ui.en['editor.chrome.statisticsDeskOpen']);
+    const body = h.get('#deskStatisticsBody').textContent;
+    expect(body).toContain(ui.en['editor.chrome.statisticsRange7d']);
+    expect(body).toContain('1,234');
+    expect(body).toContain('567');
+    expect(body).toContain('daily visitors, summed');
+    expect(body).not.toContain(ui.en['editor.chrome.statisticsDeskOff']);
+    expect(h.requests.filter((request) => request.url.startsWith('/api/statistics')).map((request) => request.url)).toEqual(['/api/statistics?range=7d']);
+  });
+
+  it('says on the tile that tracking is off, and keeps the figures it already has', async () => {
+    const h = await deskPage({ statistics: async () => Response.json(statisticsReport({ enabled: false })) });
+    expect(h.get('#deskStatisticsBody').textContent).toContain(ui.en['editor.chrome.statisticsDeskOff']);
+    expect(h.get('#deskStatisticsBody').textContent).toContain('1,234');
+  });
+
+  it('keeps a failed or malformed statistics read on the tile and retries with a read', async () => {
+    let attempts = 0;
+    const h = await deskPage({ statistics: async () => {
+      attempts++;
+      if (attempts === 1) return Response.json({ error: 'unavailable' }, { status: 503 });
+      if (attempts === 2) return Response.json({ enabled: true, current: { views: -1, visitors: 0 } });
+      return Response.json(statisticsReport());
+    } });
+    const body = h.get('#deskStatisticsBody');
+    expect(body.textContent).toContain(ui.en['editor.chrome.statisticsDeskUnavailable']);
+    // The stories above are unaffected by the tile.
+    await h.flush();
+    expect(h.get('#deskStatus').textContent).toBe('');
+    body.querySelector('button')!.click();
+    await h.flush();
+    expect(body.textContent).toContain(ui.en['editor.chrome.statisticsDeskUnavailable']);
+    body.querySelector('button')!.click();
+    await h.flush();
+    expect(body.textContent).toContain('1,234');
+    expect(body.querySelector('button')).toBeNull();
+    expect(h.requests.every((request) => request.method === 'GET')).toBe(true);
   });
 
   it.each(['dismissed', 'retired'] as const)('respects shared %s state after the actual shell relocates the opener', async (status) => {

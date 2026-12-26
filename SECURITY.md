@@ -388,6 +388,31 @@ must invalidate the same operational evidence offline before traffic resumes.
   is gone, exactly like the list route. See
   `docs/superpowers/specs/2026-09-06-delete-post-revisions-design.md`.
 
+### Optional reader statistics
+
+**Off by default.** The [approved collection contract](docs/superpowers/specs/2026-12-26-private-statistics.md)
+adds two anonymous POSTs, `/api/analytics` and `/api/analytics/404`. Both require the exact
+request and blog Origin (no Referer fallback). Each accepts at most 2048 bytes. They share
+separate limits of 60 requests per client and 1200 per process per minute; limiter keys are
+short-lived in-memory digests, never raw addresses. All outcomes, including parser errors and
+read-only storage, return empty 204. The public HTML needs only same-origin scripts and
+connections; the script is deferred and returns empty when disabled. Its document's
+`strict-origin` referrer policy keeps URL queries out of browser-generated Referer headers.
+
+The app ignores session-bearing requests (without looking up the session), bots, empty agents,
+speculative loads, DNT and Global Privacy Control. It uses only Fastify's trusted `req.ip`.
+Only a daily HMAC, not the address or raw user agent, reaches analytics storage. A new random
+key each Zurich day prevents linking by visitor ID across days. This is **not anonymity**:
+visitors sharing a browser family and network may be counted together; campaign names,
+referring domains and missing paths can still contain sensitive text. Don't put personal data
+in URLs or campaign parameters. Keep proxy access logging of addresses, URLs and user agents
+disabled; application controls do not govern Traefik or infrastructure snapshots.
+
+The live release, not client input or a draft, determines which paths count as views. Up to
+200 distinct broken paths per Zurich day get counts and last-seen times, never visitor IDs.
+Non-browser clients can still forge traffic. Statistics and CSV require `requireAdmin`, as
+does the tracking switch. Neither salts nor raw analytics travel in Studio content backups.
+
 ### Public comments
 
 `GET /comments?tk=<translation_key>` and `POST /comments` (`uploader/src/comments-public.ts`,

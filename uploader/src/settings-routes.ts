@@ -109,6 +109,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       convertJpeg: s.convertJpeg, webpQuality: s.webpQuality, avifQuality: s.avifQuality,
       importDelayMs: s.importDelayMs, importRetries: s.importRetries,
       commentsEnabled: s.commentsEnabled,
+      analyticsEnabled: s.analyticsEnabled,
       geocodingSearchUrl: s.geocodingSearchUrl,
       routingCarUrl: s.routingCarUrl, routingBikeUrl: s.routingBikeUrl, routingFootUrl: s.routingFootUrl,
     };
@@ -289,6 +290,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
     if (b.importRetries !== undefined) partial.importRetries = Number(b.importRetries);
     if (b.convertJpeg !== undefined) partial.convertJpeg = b.convertJpeg;
     if (b.commentsEnabled !== undefined) partial.commentsEnabled = b.commentsEnabled;
+    if (b.analyticsEnabled !== undefined) partial.analyticsEnabled = b.analyticsEnabled;
     if (b.webpQuality !== undefined) partial.webpQuality = Number(b.webpQuality);
     if (b.avifQuality !== undefined) partial.avifQuality = Number(b.avifQuality);
     for (const field of [
