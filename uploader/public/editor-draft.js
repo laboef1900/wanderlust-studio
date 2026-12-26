@@ -150,7 +150,7 @@ window.EditorDraft = (function () {
     const warningsBox = $('draftWarningsBox');
     const warningsList = $('draftWarningsList');
     const previewWrap = $('draftPreviewWrap');
-    const previewFrame = $('draftPreviewFrame');
+    const previewHost = $('draftPreviewHost');
     const unusedDetails = $('draftUnusedDetails');
     const unusedSummary = $('draftUnusedSummary');
     const unusedContent = $('draftUnusedContent');
@@ -353,7 +353,7 @@ window.EditorDraft = (function () {
       if (warningsBox) warningsBox.hidden = true;
       if (warningsList) warningsList.replaceChildren();
       if (previewWrap) previewWrap.hidden = true;
-      if (previewFrame) previewFrame.setAttribute('srcdoc', '');
+      if (previewHost) previewHost.replaceChildren();
       if (unusedDetails) { unusedDetails.hidden = true; unusedDetails.open = false; }
       if (unusedContent) unusedContent.replaceChildren();
     }
@@ -1116,9 +1116,14 @@ window.EditorDraft = (function () {
           warningsBox.hidden = true;
         }
       }
-      if (previewWrap && previewFrame && compiled.previewHtml) {
-        previewFrame.setAttribute('title', copy.draftPreviewHeading || 'Rendered preview');
-        previewFrame.setAttribute('srcdoc', compiled.previewHtml);
+      if (previewWrap && previewHost && compiled.previewHtml) {
+        const frame = document.createElement('iframe');
+        frame.id = 'draftPreviewFrame';
+        frame.className = 'story-draft__preview-frame';
+        frame.setAttribute('sandbox', '');
+        frame.setAttribute('title', copy.draftPreviewHeading || 'Rendered preview');
+        frame.setAttribute('srcdoc', compiled.previewHtml);
+        previewHost.replaceChildren(frame);
         previewWrap.hidden = false;
       }
       renderUnusedSection(op, compiled.unused);
