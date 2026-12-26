@@ -3008,7 +3008,7 @@ function loadSettingsPage(extra: Record<string, unknown> = {}) {
     LLM: { mixedContentWarning: () => '', listModels: async () => [], ...PROMPT_RULES },
     AbortController, AbortSignal, Event, setTimeout, clearTimeout,
     ...extra,
-  }, ['public/tabs.js', 'public/settings-drafts.js', 'public/settings-comment-check.js']);
+  }, ['public/tabs.js', 'public/settings-drafts.js', 'public/settings-rebuild.js', 'public/settings-comment-check.js']);
 }
 
 /** Settings opens on Site identity; model lookups run only while AI models is shown. */
@@ -3225,6 +3225,75 @@ describe('Settings safety and recovery state', () => {
       backupSchedule: 'off', backupRetention: 14, importDelayMs: 1001, importRetries: 2,
     });
     expect(page.el('routingCarUrl').value).toBe('https://unsaved.example/');
+  });
+
+  it('keeps save and rail rebuild buttons disabled until ready, places Comment check in Comments, and exposes dynamic aria-labels on all reload buttons', async () => {
+    const win = new Window();
+    try {
+      const doc = new win.DOMParser().parseFromString(readFileSync('public/settings.html', 'utf8'), 'text/html');
+      for (const id of ['saveAi', 'saveCommentCheck', 'saveImages', 'saveComments', 'saveLanguage', 'identitySave', 'navigationSave', 'save', 'saveRouting', 'settingsRebuild']) {
+        expect(doc.getElementById(id)?.hasAttribute('disabled'), id).toBe(true);
+      }
+      expect(doc.getElementById('settingsRebuild')?.getAttribute('data-settings-copy')).toBe('identityRebuild');
+      expect(doc.getElementById('panel-comments')?.querySelector('#commentCheckSection')).toBe(doc.getElementById('commentCheckSection'));
+      expect(doc.getElementById('panel-ai-models')?.querySelector('#commentCheckSection')).toBeNull();
+      expect(doc.getElementById('useCaseSection')?.getAttribute('aria-labelledby')).toBe('useCaseHeading');
+      expect(doc.getElementById('useCaseHeading')?.getAttribute('data-settings-copy')).toBe('settingsAiTasks');
+      for (const id of ['reviewModelsReload', 'captionModelsReload', 'translationModelsReload', 'draftingModelsReload', 'commentCheckModelsReload']) {
+        expect(doc.getElementById(id)?.hasAttribute('aria-labelledby'), id).toBe(false);
+        expect(doc.getElementById(id)?.getAttribute('aria-label'), id).toBeTruthy();
+      }
+    } finally { await win.happyDOM.close(); }
+
+    const loaded = await apiPage(settingsResponse({
+      aiProviders: [LOCAL, ROUTER],
+      commentsEnabled: true,
+      commentCheckEnabled: true,
+      commentCheckProviderId: 'openrouter',
+      commentCheckModel: 'm',
+    }), { hash: '#comments' });
+    for (const id of ['saveAi', 'saveCommentCheck', 'saveImages', 'saveComments', 'save', 'saveRouting']) {
+      expect(loaded.el(id).disabled).toBe(false);
+    }
+    expect(loaded.el('commentsStateBadge').textContent).toBe(EDITOR_COPY.settingsStateOn);
+    expect(loaded.el('commentsStateBadge').className).toContain('status-published');
+    expect(loaded.el('commentCheckStateBadge').textContent).toBe(EDITOR_COPY.settingsStateOn);
+    expect(loaded.el('commentCheckStateBadge').className).toContain('status-published');
+    for (const id of ['reviewModelsReload', 'captionModelsReload', 'translationModelsReload', 'draftingModelsReload', 'commentCheckModelsReload']) {
+      expect(loaded.el(id).attrs['aria-labelledby']).toBeUndefined();
+      expect(loaded.el(id).attrs['aria-label']).toMatch(/^Reload models from /);
+    }
+    await loaded.el('tabbtn-site').click();
+    expect(loaded.el('settingsRebuildRail').hidden).toBe(true);
+    await loaded.el('tabbtn-comments').click();
+    expect(loaded.el('settingsRebuildRail').hidden).toBe(false);
+  });
+
+  it('scopes model discovery and AI-tab failure notices to the visible tab', async () => {
+    const HOSTED: ProviderView = { id: 'hosted', name: 'Hosted', kind: 'custom', baseUrl: 'https://llm.example.com/v1', hasApiKey: true };
+    const cred = (request: ApiRequest) => (request.url.endsWith('/credential') ? Response.json({ apiKey: 'fixture-key' }) : undefined);
+    // Opening Comments with no Comment check provider never fetches AI-models credentials or lists models.
+    const commentsOff = await apiPage(settingsResponse({ aiProviders: [LOCAL, ROUTER], aiDefaultProviderId: 'openrouter' }), { hash: '#comments', route: cred });
+    await callPage(commentsOff.ctx, 'ensureModels');
+    expect(commentsOff.listModels).not.toHaveBeenCalled();
+    expect(commentsOff.requests.some((r) => r.url.includes('/credential'))).toBe(false);
+
+    // Opening Comments with a Comment check provider lists only that provider, and its failure does not pollute AI models' banner.
+    const commentsFail = await apiPage(
+      settingsResponse({ aiProviders: [LOCAL, HOSTED], commentCheckProviderId: 'hosted', commentCheckModel: 'm' }),
+      { hash: '#comments', route: cred, listModels: async () => { throw new Error('down'); } },
+    );
+    await callPage(commentsFail.ctx, 'ensureModels');
+    expect(commentsFail.listModels.mock.calls).toEqual([[HOSTED.baseUrl, 'fixture-key']]);
+    expect(commentsFail.el('modelProviderStatus').hidden).toBe(true);
+
+    // Opening AI models lists browser-task providers only, not Comment check's separate provider.
+    const aiOnly = await apiPage(
+      settingsResponse({ aiProviders: [LOCAL, HOSTED], commentCheckProviderId: 'hosted', commentCheckModel: 'm' }),
+      { hash: '#ai-models', route: cred },
+    );
+    await callPage(aiOnly.ctx, 'ensureModels');
+    expect(aiOnly.listModels.mock.calls).toEqual([[LOCAL.baseUrl, null]]);
   });
 });
 

@@ -31,7 +31,6 @@ test('a rule hit can be rescued, but only explicit approval publishes its litera
     await page.reload();
     await expect(page.locator('#commentSpamWords')).toHaveValue('casino\nbacklink exchange');
     await inspect(page, 'rules', '#commentSpamWords');
-    await page.getByRole('tab', { name: 'AI models' }).click();
     await expect(page.getByRole('heading', { name: 'Comment check', exact: true })).toBeVisible();
     await expect(page.locator('#commentCheckEnabled')).not.toBeChecked();
     await expect(page.locator('#commentCheckProviderId')).toHaveValue('');

@@ -29,6 +29,9 @@ function settings(initial = state('de', ['de'])) {
   const requests: { url: string; init: RequestInit }[] = [];
   const questions: { body: string }[] = [];
   const lifecycle: string[] = [];
+  let rebuildNeeded = 0;
+  let rebuildCleared: (number | undefined)[] = [];
+  let rebuildGen = 3;
   let answer = response(state(initial.primary, [initial.primary, initial.primary === 'de' ? 'en' : 'de']));
   let confirmed = true;
   const events = new EventTarget();
@@ -49,9 +52,17 @@ function settings(initial = state('de', ['de'])) {
   vm.createContext(context);
   for (const file of ['admin-ui.js', 'build-reporting.js', 'language.js', 'settings-drafts.js', 'settings-language.js']) vm.runInContext(readFileSync('public/' + file, 'utf8'), context);
   // The VM boundary loses the type of this production entry point.
-  const controller = context.SettingsLanguage as { init(publication: { beginAction(): void; endAction(): void }): Promise<void> };
+  const controller = context.SettingsLanguage as { init(publication: { beginAction(): void; endAction(): void; markRebuildNeeded?(): void; clearRebuildNeeded?(since?: number): void; rebuildGeneration?(): number }): Promise<void> };
   return { el, requests, questions, context, lifecycle,
-    init: () => controller.init({ beginAction: () => { lifecycle.push('begin'); }, endAction: () => { lifecycle.push('end'); } }),
+    rebuildNeeded: () => rebuildNeeded,
+    rebuildCleared: () => rebuildCleared,
+    init: () => controller.init({
+      beginAction: () => { lifecycle.push('begin'); },
+      endAction: () => { lifecycle.push('end'); },
+      markRebuildNeeded: () => { rebuildNeeded += 1; },
+      clearRebuildNeeded: (since?: number) => { rebuildCleared.push(since); },
+      rebuildGeneration: () => rebuildGen,
+    }),
     answer: (body: unknown, status: number) => { answer = response(body, status); },
     confirm: (value: boolean) => { confirmed = value; },
     submit: async () => { el('languageForm').fire('submit'); await settle(); },
@@ -63,6 +74,8 @@ describe('Language Settings', () => {
     const h = settings(state('de', ['de', 'en'], stamp));
     await h.init();
     expect(h.el('saveLanguage').disabled).toBe(true);
+    expect(h.el('languageLockedNote').hidden).toBe(false);
+    expect(h.el('languageLockedNote').textContent).toBe(ui.en['editor.chrome.languageLockedOptionsNote']);
     const format = h.context.AdminFormat as { dateTime(value: string): string };
     expect(h.el('languageLock').textContent).toBe(ui.en['editor.chrome.languageLocked'].replace('{date}', format.dateTime(stamp)));
     expect(h.el('languageLock').textContent).not.toContain('2026-10-27T');
@@ -115,7 +128,22 @@ describe('Language Settings', () => {
     expect(h.el('languageStatus').textContent).toContain(ui.en['admin.build.noLive']);
     expect(h.el('languageStatus').textContent).not.toContain('SECRET');
     expect(h.el('languageStatus').textContent).toContain('Rebuild site now');
+    expect(h.rebuildNeeded()).toBe(1);
     expect(h.requests.filter(({ init }) => init.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('disables saveLanguage while submitting and clears the rebuild indicator with its captured generation on successful build', async () => {
+    const h = settings();
+    await h.init();
+    expect(h.el('languageLockedNote').hidden).toBe(true);
+    h.el('languageMode').value = 'de:de,en';
+    h.el('languageMode').fire('change');
+    expect(h.el('saveLanguage').disabled).toBe(false);
+    h.answer({ ...state('de', ['de', 'en']), build: { ok: true, release: 'r1', liveRelease: 'r1' } }, 200);
+    const saving = h.submit();
+    expect(h.el('saveLanguage').disabled).toBe(true);
+    await saving;
+    expect(h.rebuildCleared()).toEqual([3]);
   });
 
   it('does not mutate mode when confirmation is cancelled', async () => {
