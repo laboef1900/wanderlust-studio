@@ -21,6 +21,7 @@ async function page(options: { primary?: 'de' | 'en'; locales?: ('de' | 'en')[];
   const initial = { config: structuredClone(DEFAULT_NAVIGATION), updatedAt: '2026-01-01T00:00:00.000Z',
     language: { primary: options.primary ?? 'de', locales: options.locales ?? ['de', 'en'] }, socialLinks: [{ label: '<img onerror=x>', url: 'https://social.example/' }] };
   const requests: Request[] = []; const confirms: unknown[] = []; const lifecycle: string[] = [];
+  let rebuildNeeded = 0; let rebuildCleared = 0;
   const events = new EventTarget();
   const context: Record<string, unknown> = { document, EditorCopy: { en: copy,
     de: Object.fromEntries(Object.entries(ui.de).filter(([key]) => key.startsWith('editor.chrome.')).map(([key, value]) => [key.slice('editor.chrome.'.length), value])) },
@@ -59,16 +60,18 @@ async function page(options: { primary?: 'de' | 'en'; locales?: ('de' | 'en')[];
     apply: value => reporting.renderStatus(el('buildStatus'), value),
     unavailable() { el('buildStatus').textContent = ''; },
   });
-  const controller = context.SettingsNavigation as { init(publication: { beginAction(): void; endAction(): void }): Promise<void> };
+  const controller = context.SettingsNavigation as { init(publication: { beginAction(): void; endAction(): void; markRebuildNeeded?(): void; clearRebuildNeeded?(): void }): Promise<void> };
   // Record the controller's begin/end around each mutation while keeping the real refresh behaviour.
   await controller.init({
     beginAction: () => { lifecycle.push('begin'); publication.beginAction(); },
     endAction: () => { lifecycle.push('end'); publication.endAction(); },
+    markRebuildNeeded: () => { rebuildNeeded += 1; },
+    clearRebuildNeeded: () => { rebuildCleared += 1; },
   });
   publication.start(false);
   const edit = (id: string, value: string, event = 'input') => { el(id).value = value; el(id).fire(event); };
   const submit = async () => { el('navigationForm').fire('submit'); await settle(); };
-  return { el, edit, submit, requests, confirms, document, initial, lifecycle };
+  return { el, edit, submit, requests, confirms, document, initial, lifecycle, rebuildNeeded: () => rebuildNeeded, rebuildCleared: () => rebuildCleared };
 }
 describe('owner-usable navigation settings', () => {
   it('discloses a row through its Edit link button, keeps the edited row expanded after reordering, and labels fields with the locale code', async () => {
@@ -111,12 +114,14 @@ describe('owner-usable navigation settings', () => {
     expect(h.el('settingsDraftBar').hidden).toBe(true);
   });
 
-  it('names the save as one joined command and returns focus to it after saving', async () => {
+  it('names the save as one joined command, disables it while clean, and focuses status after saving', async () => {
     const pending = Promise.withResolvers<Response>();
     const h = await page({ save: () => pending.promise });
     expect(h.el('navigationSave').textContent).toBe('Save navigation & rebuild');
     expect(copy.navigationSave).toBe('Save navigation & rebuild');
+    expect(h.el('navigationSave').disabled).toBe(true);
     h.edit('nav-header-0-label-de', 'Berichte');
+    expect(h.el('navigationSave').disabled).toBe(false);
     h.el('navigationSave').focus();
     h.el('navigationForm').fire('submit');
     await settle();
@@ -125,7 +130,8 @@ describe('owner-usable navigation settings', () => {
     h.document.body!.focus();
     pending.resolve(Response.json({ saved: { ...h.initial, config: { ...h.initial.config }, updatedAt: '2026-01-02T00:00:00.000Z' }, build: successfulBuild }));
     await settle();
-    expect(h.el('navigationSave').disabled).toBe(false);
+    expect(h.el('navigationSave').disabled).toBe(true);
+    expect(h.rebuildCleared()).toBe(1);
     // The outcome line takes focus so it is read out; it is never left on <body>.
     expect(h.document.activeElement).toBe(h.el('navigationStatus'));
     expect(h.el('navigationStatus').textContent).toContain(ui.en['admin.build.navigation']);
@@ -163,9 +169,11 @@ describe('owner-usable navigation settings', () => {
     expect(h.el('navigationSave').disabled).toBe(true);
     await h.submit(); expect(h.requests.filter((request) => request.method === 'PUT')).toHaveLength(1);
     h.el('navigationReload').click(); await settle();
-    expect(h.confirms).toHaveLength(1); expect(h.el('navigationSave').disabled).toBe(false);
+    expect(h.confirms).toHaveLength(1); expect(h.el('navigationSave').disabled).toBe(true);
+    h.edit('nav-header-0-label-de', 'After reload');
+    expect(h.el('navigationSave').disabled).toBe(false);
   });
-  it('adopts the acknowledged token after failed rebuild and retries rebuild without resaving', async () => {
+  it('adopts the acknowledged token after failed rebuild and signals the consolidated rebuild control', async () => {
     const h = await page({ save: (request) => Response.json({ build: failedBuild,
       saved: { config: JSON.parse(request.body!).config, updatedAt: '2026-01-03T00:00:00.000Z', language: { primary: 'de', locales: ['de', 'en'] } } }) });
     h.edit('nav-header-0-label-de', 'Saved despite failed rebuild');
@@ -175,19 +183,15 @@ describe('owner-usable navigation settings', () => {
     expect(status.textContent).toContain(ui.en['admin.build.noLive']);
     expect(status.textContent).not.toContain('PRIVATE');
     expect(h.el('nav-header-0-label-de').value).toBe('Saved despite failed rebuild');
-    expect(h.el('navigationSave').disabled).toBe(false);
+    expect(h.el('navigationSave').disabled).toBe(true);
+    expect(h.rebuildNeeded()).toBe(1);
     expect(status.querySelector('a')?.href).toBe('/admin/settings.html#site');
     expect(status.querySelector('a')?.textContent.trim()).not.toBe('');
     expect(h.document.activeElement).toBe(status);
-    h.el('navigationRebuild').click(); await settle();
-    expect(h.requests.filter((request) => request.method === 'PUT')).toHaveLength(1);
-    expect(h.requests.filter((request) => request.url === '/rebuild')).toHaveLength(1);
-    expect(h.el('navigationStatus').textContent).toContain(ui.en['admin.build.built']);
-    expect(h.el('navigationStatus').textContent).toContain('The live site is serving the version built');
     h.edit('nav-header-0-label-de', 'Next'); await h.submit();
     expect(JSON.parse(h.requests.filter((request) => request.method === 'PUT')[1]!.body!).updatedAt).toBe('2026-01-03T00:00:00.000Z');
     // Every build-triggering mutation suspends the shared publication refresh (#317), like identity/language.
-    expect(h.lifecycle).toEqual(['begin', 'request', 'end', 'begin', 'request', 'end', 'begin', 'request', 'end']);
+    expect(h.lifecycle).toEqual(['begin', 'request', 'end', 'begin', 'request', 'end']);
   });
   it('retains input on unacknowledged network failure and cancelled reload/removal', async () => {
     const h = await page({ confirm: false, save: () => Promise.reject(new Error('network lost')) });

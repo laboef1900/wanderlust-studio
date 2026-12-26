@@ -3008,7 +3008,7 @@ function loadSettingsPage(extra: Record<string, unknown> = {}) {
     LLM: { mixedContentWarning: () => '', listModels: async () => [], ...PROMPT_RULES },
     AbortController, AbortSignal, Event, setTimeout, clearTimeout,
     ...extra,
-  }, ['public/tabs.js', 'public/settings-drafts.js', 'public/settings-comment-check.js']);
+  }, ['public/tabs.js', 'public/settings-drafts.js', 'public/settings-rebuild.js', 'public/settings-comment-check.js']);
 }
 
 /** Settings opens on Site identity; model lookups run only while AI models is shown. */
@@ -3225,6 +3225,37 @@ describe('Settings safety and recovery state', () => {
       backupSchedule: 'off', backupRetention: 14, importDelayMs: 1001, importRetries: 2,
     });
     expect(page.el('routingCarUrl').value).toBe('https://unsaved.example/');
+  });
+
+  it('keeps save buttons disabled until settings load, places Comment check in Comments, and exposes dynamic aria-labels on all reload buttons', async () => {
+    const win = new Window();
+    try {
+      const doc = new win.DOMParser().parseFromString(readFileSync('public/settings.html', 'utf8'), 'text/html');
+      for (const id of ['saveAi', 'saveCommentCheck', 'saveImages', 'saveComments', 'saveLanguage', 'identitySave', 'navigationSave', 'save', 'saveRouting']) {
+        expect(doc.getElementById(id)?.hasAttribute('disabled'), id).toBe(true);
+      }
+      expect(doc.getElementById('panel-comments')?.querySelector('#commentCheckSection')).toBe(doc.getElementById('commentCheckSection'));
+      expect(doc.getElementById('panel-ai-models')?.querySelector('#commentCheckSection')).toBeNull();
+      expect(doc.getElementById('useCaseSection')?.getAttribute('aria-labelledby')).toBe('useCaseHeading');
+      expect(doc.getElementById('useCaseHeading')?.getAttribute('data-settings-copy')).toBe('settingsAiTasks');
+      for (const id of ['reviewModelsReload', 'captionModelsReload', 'translationModelsReload', 'draftingModelsReload', 'commentCheckModelsReload']) {
+        expect(doc.getElementById(id)?.hasAttribute('aria-labelledby'), id).toBe(false);
+        expect(doc.getElementById(id)?.getAttribute('aria-label'), id).toBeTruthy();
+      }
+    } finally { await win.happyDOM.close(); }
+
+    const loaded = await apiPage(settingsResponse({ aiProviders: [LOCAL, ROUTER], commentCheckProviderId: 'openrouter', commentCheckModel: 'm' }), { hash: '#comments' });
+    for (const id of ['saveAi', 'saveCommentCheck', 'saveImages', 'saveComments', 'save', 'saveRouting']) {
+      expect(loaded.el(id).disabled).toBe(false);
+    }
+    for (const id of ['reviewModelsReload', 'captionModelsReload', 'translationModelsReload', 'draftingModelsReload', 'commentCheckModelsReload']) {
+      expect(loaded.el(id).attrs['aria-labelledby']).toBeUndefined();
+      expect(loaded.el(id).attrs['aria-label']).toMatch(/^Reload models from /);
+    }
+    await loaded.el('tabbtn-site').click();
+    expect(loaded.el('settingsRebuildRail').hidden).toBe(true);
+    await loaded.el('tabbtn-comments').click();
+    expect(loaded.el('settingsRebuildRail').hidden).toBe(false);
   });
 });
 

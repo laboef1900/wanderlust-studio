@@ -14,14 +14,21 @@ window.SettingsNavigation = (function () {
       about: 'navigationAbout', contact: 'navigationContact', privacy: 'navigationPrivacy', legal: 'navigationLegalPage' };
     for (const [id, text] of Object.entries({ navigationHeading: copy.navigationTab, navigationIntro: copy.navigationIntro,
       navigationHelp: copy.navigationLabelHelp, navigationSave: copy.navigationSave, navigationReload: copy.navigationReload,
-      navigationRebuild: copy.identityRebuild, navigationSocialHelp: copy.navigationSocial, navigationSocialLink: copy.navigationSocialLink })) $(id).textContent = text;
+      navigationSocialHelp: copy.navigationSocial, navigationSocialLink: copy.navigationSocialLink })) $(id).textContent = text;
     function status(text, focus = false) { $('navigationStatus').textContent = text; if (focus) $('navigationStatus').focus(); }
+    function syncSave() {
+      $('navigationSave').disabled = busy || !config || conflicted || !dirty;
+    }
+    function markDirty() {
+      dirty = true;
+      draft.mark();
+      syncSave();
+    }
     function lock(value) {
       busy = value;
       $('navigationFields').disabled = value || !config;
-      $('navigationSave').disabled = value || !config || conflicted;
       $('navigationReload').disabled = value;
-      $('navigationRebuild').disabled = value;
+      syncSave();
     }
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -85,12 +92,12 @@ window.SettingsNavigation = (function () {
               ? { kind: kind.value, target: kind.value === 'page' ? 'about' : 'home', label: item.label || {} }
               : { kind: kind.value, href: item.href || {}, label: item.label || {} };
             expanded.add(config[slot][index]);
-            dirty = true; draft.mark(); paint(id + '-kind');
+            markDirty(); paint(id + '-kind');
           });
           if (item.kind === 'builtin' || item.kind === 'page') {
             const allowed = item.kind === 'builtin' ? ['home', 'stories', 'map', 'regions'] : ['about', 'contact', 'privacy', 'legal'];
             const target = control(pair, id + '-target', copy.navigationTarget, item.target, Object.fromEntries(allowed.map((key) => [key, targets[key]])));
-            target.addEventListener('change', () => { item.target = target.value; dirty = true; draft.mark(); paint(id + '-target'); });
+            target.addEventListener('change', () => { item.target = target.value; markDirty(); paint(id + '-target'); });
           }
           editor.append(pair);
           for (const locale of locales) {
@@ -98,11 +105,11 @@ window.SettingsNavigation = (function () {
             const fields = element('div', undefined, 'settings-field-pair');
             const label = control(fields, id + '-label-' + locale, localized(copy.navigationLabel, locale), item.label?.[locale]);
             label.addEventListener('input', () => {
-              item.label ||= {}; if (label.value) item.label[locale] = label.value; else delete item.label[locale]; dirty = true; refreshNotice(); refreshSummary();
+              item.label ||= {}; if (label.value) item.label[locale] = label.value; else delete item.label[locale]; markDirty(); refreshNotice(); refreshSummary();
             });
             if (item.kind === 'path' || item.kind === 'external') {
               const href = control(fields, id + '-href-' + locale, localized(copy.navigationHref, locale), item.href[locale]);
-              href.addEventListener('input', () => { if (href.value) item.href[locale] = href.value; else delete item.href[locale]; dirty = true; refreshNotice(); refreshSummary(); });
+              href.addEventListener('input', () => { if (href.value) item.href[locale] = href.value; else delete item.href[locale]; markDirty(); refreshNotice(); refreshSummary(); });
             }
             editor.append(fields);
             const notice = element('p', undefined, 'muted'); notice.id = id + '-notice-' + locale;
@@ -143,13 +150,13 @@ window.SettingsNavigation = (function () {
               if (busy) return;
               if (action === 'remove') {
                 if (!await AdminConfirm.ask({ title: text, body: names[slot] + ' · ' + (item.label?.[locales[0]] || targets[item.target] || item.href?.[locales[0]] || (index + 1)) + '\n' + copy.navigationRemoveConfirm, confirmLabel: text, danger: true })) return;
-                config[slot].splice(index, 1); dirty = true; draft.mark(); paint('nav-add-' + slot);
+                config[slot].splice(index, 1); markDirty(); paint('nav-add-' + slot);
               } else {
                 const next = index + (action === 'up' ? -1 : 1);
                 [config[slot][index], config[slot][next]] = [config[slot][next], config[slot][index]];
                 // The moved row keeps its expanded editor and the pressed control's focus.
                 const edge = action === 'up' && next === 0 ? 'down' : action === 'down' && next === config[slot].length - 1 ? 'up' : action;
-                dirty = true; draft.mark(); paint('nav-' + slot + '-' + next + '-' + edge);
+                markDirty(); paint('nav-' + slot + '-' + next + '-' + edge);
               }
             });
             actions.append(button);
@@ -162,7 +169,7 @@ window.SettingsNavigation = (function () {
         add.addEventListener('click', () => {
           if (busy || config[slot].length >= max) return;
           const item = { kind: 'builtin', target: 'home' };
-          config[slot].push(item); expanded.add(item); dirty = true; draft.mark();
+          config[slot].push(item); expanded.add(item); markDirty();
           paint('nav-' + slot + '-' + (config[slot].length - 1) + '-kind');
         });
         section.append(list, add); root.append(section);
@@ -179,8 +186,12 @@ window.SettingsNavigation = (function () {
         const [data, catalogue] = await Promise.all(responses.map((response) => response.json()));
         config = data.config; updatedAt = data.updatedAt; locales = data.language.locales; pages = catalogue.pages;
         const social = $('navigationSocial'); social.replaceChildren();
-        for (const link of data.socialLinks) social.append(element('li', link.label + ' — ' + link.url));
-        dirty = conflicted = false; paint(); draft.clean(); status('');
+        for (const link of data.socialLinks) {
+          const item = element('li');
+          item.append(element('span', link.label, 'settings-file-name'), element('span', link.url, 'settings-file-meta'));
+          social.append(item);
+        }
+        dirty = conflicted = false; paint(); draft.clean(); syncSave(); status('');
       } catch { status(copy.navigationLoadFailed, true); }
       finally { lock(false); restore(); }
     }
@@ -189,7 +200,7 @@ window.SettingsNavigation = (function () {
       await load(); $('navigationReload').focus();
     });
     $('navigationForm').addEventListener('submit', async (event) => {
-      event.preventDefault(); if (busy || conflicted || !config) return;
+      event.preventDefault(); if (busy || conflicted || !config || !dirty) return;
       const restore = AdminFocus.hold($('navigationSave'));
       lock(true); publication.beginAction(); status(copy.navigationSaving);
       try {
@@ -199,23 +210,12 @@ window.SettingsNavigation = (function () {
         if (response.ok) {
           config = result.saved.config; updatedAt = result.saved.updatedAt; locales = result.saved.language.locales;
           dirty = false; paint(); draft.clean(); BuildReporting.renderOutcome($('navigationStatus'), 'navigation', result); $('navigationStatus').focus();
+          if (result.build && result.build.ok === false && publication.markRebuildNeeded) publication.markRebuildNeeded();
+          else if (result.build && result.build.ok === true && publication.clearRebuildNeeded) publication.clearRebuildNeeded();
         } else if (response.status === 409) { conflicted = true; status(copy.navigationConflict, true); }
         else if (response.status === 400) status(copy.navigationInvalid, true);
         else { conflicted = true; status(BuildReporting.text('unknown'), true); }
       } catch { conflicted = true; status(BuildReporting.text('unknown'), true); }
-      finally { lock(false); publication.endAction(); restore($('navigationStatus')); }
-    });
-    $('navigationRebuild').addEventListener('click', async () => {
-      if (busy || !await AdminConfirm.ask({ title: copy.identityRebuild, body: copy.navigationRebuildConfirm, confirmLabel: copy.identityRebuild, tone: 'publish' })) return;
-      const restore = AdminFocus.hold($('navigationRebuild'));
-      lock(true); publication.beginAction(); status(copy.identityRebuilding);
-      try {
-        const response = await fetch('/rebuild', { method: 'POST' });
-        if (response.status === 401) { location.href = '/login'; return; }
-        const result = await response.json();
-        if (response.ok) { BuildReporting.renderOutcome($('navigationStatus'), 'rebuild', result); $('navigationStatus').focus(); }
-        else status(BuildReporting.text('unknown'), true);
-      } catch { status(BuildReporting.text('unknown'), true); }
       finally { lock(false); publication.endAction(); restore($('navigationStatus')); }
     });
     return load();
