@@ -6,6 +6,23 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.35.0 — Hybrid statistics and Studio settings** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.35.0`).
+
+- **Statistics** (#783): See daily server page counts separately from detailed
+  visitor statistics. Readers can allow or decline detailed measurement and
+  change their choice in the footer. Declining leaves aggregate counting on;
+  Do Not Track and Global Privacy Control request headers stop both layers.
+- **Settings** (#782): Find related settings together, save changes more safely
+  and rebuild the journal once after making several changes.
+- **Upgrade:** If statistics are enabled, turn them off **before upgrading**.
+  Capture a matched backup, set `IMAGE_TAG=0.35.0` and follow the
+  [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
+  Update each privacy page and rebuild the journal to publish the new consent
+  controls before re-enabling statistics.
+- **Recovery:** Roll forward only. To stop both measurements without losing
+  existing statistics, turn tracking off in Studio.
+
 **v0.34.0 — Privacy guidance, comment moderation and journal statistics** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.34.0`).
 

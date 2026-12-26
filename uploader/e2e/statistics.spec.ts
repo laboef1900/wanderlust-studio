@@ -7,7 +7,7 @@ import { startStudio } from './fixture.js';
 // browser identity for the anonymous reader, never the admin's cookie jar.
 const userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
 
-test('a live page and a broken link reach Statistics once, without URL queries or admin traffic', async ({ browser, page }, info) => {
+test('server counts remain independent of consent, private signals, admin traffic and beacon detail', async ({ browser, page }, info) => {
   const studio = await startStudio();
   const { base, pool, tk } = studio;
   const reader = await browser.newContext({ userAgent });
@@ -33,10 +33,28 @@ test('a live page and a broken link reach Statistics once, without URL queries o
     expect((await save).ok()).toBe(true);
     const statsURL = page.url();
     await page.goto(base + '/browser-story/');
+    await publicPage.goto(base + '/?first=1');
+    const panel = publicPage.locator('#statistics-consent');
+    await expect(panel).toBeVisible();
+    await panel.screenshot({ path: info.outputPath('consent-desktop.png') });
+    await panel.locator('[data-choice=decline]').click();
+    await publicPage.setViewportSize({ width: 390, height: 820 });
     for (const [path, route, status] of [['/browser-story/', '', 200], ['/old-alps/', '/404', 404]] as const) {
       const sent = publicPage.waitForResponse(base + '/api/analytics' + route, { timeout: 10_000 });
       const document = await publicPage.goto(base + path + '?utm_source=instagram&secret=discard');
       expect(document?.status()).toBe(status);
+      if (status === 200) {
+        await expect(panel).toBeHidden();
+        expect(posts).toEqual([]);
+        const before = await page.request.get(base + '/api/statistics?range=7d');
+        expect(await before.json()).toMatchObject({
+          traffic: { current: { views: 2, storyViews: 1, missing: 0 } },
+          current: { views: 0, visitors: 0 }, broken: [],
+        });
+        await publicPage.locator('[data-statistics-settings] button').click();
+        await panel.screenshot({ path: info.outputPath('consent-mobile.png') });
+        await panel.locator('[data-choice=allow]').click();
+      }
       const beacon = await sent;
       expect(beacon.status()).toBe(204);
       expect(beacon.request().headers().referer ?? '').not.toContain('secret');
@@ -46,10 +64,14 @@ test('a live page and a broken link reach Statistics once, without URL queries o
     expect(await reader.cookies()).toEqual([]);
     const stats = await page.request.get(base + '/api/statistics?range=7d');
     expect(await stats.json()).toMatchObject({ current: { views: 1, visitors: 1 }, stories: [{ translationKey: tk, views: 1 }],
+      traffic: { current: { views: 2, storyViews: 1, missing: 1 }, stories: [{ translationKey: tk, views: 1 }] },
       sources: [{ name: 'social', views: 1 }], broken: [{ path: '/old-alps/', count: 1 }] });
     await page.goto(statsURL);
     await expect(page.getByText('/old-alps/', { exact: true })).toBeVisible();
-    await expect(page.getByText('/browser-story/', { exact: true })).toBeVisible();
+    for (const id of ['statsTrafficStories', 'statsStories']) {
+      await expect(page.locator('#' + id).getByText('/browser-story/', { exact: true })).toBeVisible();
+    }
+    await expect(page.locator('#statsCoverage')).toContainText('50%');
     await expect(page.locator('#statsOverview')).toContainText('daily visitors, summed');
     for (const [name, width] of [['desktop', 1440], ['mobile', 390]] as const) {
       await page.setViewportSize({ width, height: 900 });
@@ -66,7 +88,7 @@ test('a live page and a broken link reach Statistics once, without URL queries o
     }
     await page.setViewportSize({ width: 320, height: 800 });
     await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(page.getByRole('img', { name: /chart/i })).toBeVisible();
+    await expect(page.getByRole('img', { name: /chart/i })).toHaveCount(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.locator('#statsChartSection').scrollIntoViewIfNeeded();
     await expect(page.locator('#statsChart .stats-col').last()).toBeInViewport({ ratio: 0.9 });
@@ -78,6 +100,24 @@ test('a live page and a broken link reach Statistics once, without URL queries o
     await expect(page.locator('#deskStatisticsBody')).toContainText('daily visitors, summed');
     await page.locator('#deskStatistics').scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('desk.png'), animations: 'disabled' });
+
+    await publicPage.locator('[data-statistics-settings] button').click();
+    await panel.locator('[data-choice=decline]').click();
+    await publicPage.goto(base + '/?withdrawn=1');
+    const noScript = await browser.newPage({ userAgent, javaScriptEnabled: false });
+    try {
+      await noScript.goto(base + '/browser-story/');
+      await noScript.setExtraHTTPHeaders({ DNT: '1' });
+      await noScript.goto(base + '/?private=1');
+      await noScript.setExtraHTTPHeaders({ 'Sec-GPC': '1' });
+      await noScript.goto(base + '/missing/');
+    } finally { await noScript.close(); }
+    const after = await page.request.get(base + '/api/statistics?range=7d');
+    expect(await after.json()).toMatchObject({
+      traffic: { current: { views: 4, storyViews: 2, missing: 1 } },
+      current: { views: 1, visitors: 1 }, broken: [{ path: '/old-alps/', count: 1 }],
+    });
+    expect(posts).toEqual([base + '/api/analytics', base + '/api/analytics/404']);
   } finally {
     await reader.close();
     await studio.close();

@@ -311,7 +311,13 @@ describe('Desk onboarding interactions', () => {
 function statisticsReport(overrides: Record<string, unknown> = {}) {
   return {
     enabled: true, current: { views: 1234, visitors: 567 }, previous: { views: 1000, visitors: 500 },
-    daily: [], stories: [], sources: [], countries: [], devices: [], broken: [], ...overrides,
+    daily: [], stories: [], sources: [], countries: [], devices: [], broken: [],
+    traffic: {
+      current: { views: 2345, storyViews: 1999, missing: 17 }, previous: { views: 2000, storyViews: 1800, missing: 10 },
+      daily: [], stories: [], journeys: [], destinations: [], languages: [], since: '2026-12-20',
+      comparable: false,
+    },
+    ...overrides,
   };
 }
 
@@ -534,6 +540,23 @@ describe('Actual Desk authenticated onboarding activation', () => {
     expect(body).toContain('daily visitors, summed');
     expect(body).not.toContain(ui.en['editor.chrome.statisticsDeskOff']);
     expect(h.requests.filter((request) => request.url.startsWith('/api/statistics')).map((request) => request.url)).toEqual(['/api/statistics?range=7d']);
+  });
+
+  it('leads the tile with overall traffic and keeps the detailed history as its own group, never added to it', async () => {
+    const h = await deskPage();
+    const root = h.get('#deskStatisticsBody');
+    const groups = root.querySelectorAll('ul');
+    expect(groups).toHaveLength(2);
+    const rows = (index: number) => groups[index]!.querySelectorAll('li').map((item) => item.textContent);
+    expect(rows(0)).toEqual([
+      'Views2,345', 'Story views1,999',
+      `${ui.en['editor.chrome.statisticsTrafficMissing']} ${ui.en['editor.chrome.statisticsTrafficMissingNote']}17`,
+    ]);
+    expect(rows(1)).toEqual(['Views1,234', 'Visitors daily visitors, summed567']);
+    const text = root.textContent;
+    expect(text.indexOf(ui.en['editor.chrome.statisticsTrafficHeading'])).toBeGreaterThan(text.indexOf(ui.en['editor.chrome.statisticsRange7d']));
+    expect(text.indexOf(ui.en['editor.chrome.statisticsDetailHeading'])).toBeGreaterThan(text.indexOf('17'));
+    expect(text).not.toContain('3,579');
   });
 
   it('says on the tile that tracking is off, and keeps the figures it already has', async () => {

@@ -33,12 +33,20 @@ window.SettingsIdentity = (function () {
       identityAuthorNameLabel: 'identityAuthorName', identitySocialHeading: 'identitySocialHeading',
       identitySocialHelp: 'identitySocialHelp', identitySocialEmpty: 'identitySocialEmpty',
       identityAddLink: 'identityAddLink', identitySave: 'identitySave', identityReload: 'identityReload',
-      identityRebuild: 'identityRebuild', identityAssetsHeading: 'identityAssetsHeading',
+      identityAssetsHeading: 'identityAssetsHeading',
       identityAssetsHelp: 'identityAssetsHelp',
       identityCanonicalOriginLabel: 'identityCanonicalOrigin', identityCanonicalHelp: 'identityCanonicalHelp',
       identityCanonicalAscii: 'identityCanonicalAscii', identityUseBrowserOrigin: 'identityUseBrowserOrigin',
       identityDomainNoticeText: 'identityDomainUnset', identityDomainNoticeLink: 'identityDomainConfigure',
     })) $(id).textContent = copy[key];
+
+    const domainLink = $('identityDomainNoticeLink');
+    if (domainLink) {
+      domainLink.addEventListener('click', (event) => {
+        event.preventDefault();
+        $('identityCanonicalOrigin').focus();
+      });
+    }
 
     function status(text, focus = false) {
       $('identityStatus').textContent = text;
@@ -48,7 +56,6 @@ window.SettingsIdentity = (function () {
       busy = value;
       $('identityFields').disabled = value || revision === null;
       $('identityReload').disabled = value;
-      $('identityRebuild').disabled = value;
       $('identitySave').disabled = value || revision === null || conflicted;
       for (const role of roles) {
         $('identity-' + role + '-fields').disabled = value || revision === null;
@@ -60,6 +67,11 @@ window.SettingsIdentity = (function () {
       for (const role of roles) {
         $('identity-' + role + '-state').textContent = assets[role]
           ? copy.identityAssetCustom : role === 'logo' ? copy.identityLogoDefault : copy.identityFaviconDefault;
+        const badge = $('identity-' + role + '-badge');
+        if (badge) {
+          badge.textContent = assets[role] ? copy.settingsAssetCustomBadge : copy.settingsAssetDefaultBadge;
+          badge.className = 'status-badge ' + (assets[role] ? 'status-published' : 'status-draft');
+        }
       }
     }
     function assetError(response, result, role) {
@@ -121,6 +133,7 @@ window.SettingsIdentity = (function () {
           paintAssets();
           assetDrafts[role].clean();
           status(remove ? copy.identityAssetRemoved : copy.identityAssetSaved);
+          if (publication.markRebuildNeeded) publication.markRebuildNeeded();
         }
       } catch { status(copy.identityAssetFailed, true); }
       finally {
@@ -386,28 +399,10 @@ window.SettingsIdentity = (function () {
           dirty = false;
           draft.clean();
           status(copy.identitySaved);
+          if (publication.markRebuildNeeded) publication.markRebuildNeeded();
         }
       } catch { status(BuildReporting.text('unknown'), true); }
       finally { lock(false); publication.endAction(); restore($('identityStatus')); }
-    });
-    $('identityRebuild').addEventListener('click', async () => {
-      if (busy || !await AdminConfirm.ask({ title: copy.identityRebuild, body: copy.identityRebuildConfirm, confirmLabel: copy.identityRebuild, tone: 'publish' })) return;
-      const restore = AdminFocus.hold($('identityRebuild'));
-      lock(true);
-      status(copy.identityRebuilding);
-      publication.beginAction();
-      try {
-        const response = await fetch('/rebuild', { method: 'POST' });
-        if (response.status === 401) { location.href = '/login'; return; }
-        const result = await response.json();
-        if (response.ok && typeof result.ok === 'boolean') BuildReporting.renderOutcome($('identityStatus'), 'rebuild', result);
-        else status(BuildReporting.text('unknown'), true);
-      } catch { status(BuildReporting.text('unknown'), true); }
-      finally {
-        lock(false);
-        publication.endAction();
-        restore($('identityStatus'));
-      }
     });
     return load();
   }

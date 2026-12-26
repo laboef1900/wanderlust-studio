@@ -14,14 +14,22 @@
     </header>
 
     <main class="settings-layout">
-      <div class="settings-tabs" id="settingsTabs" role="tablist" aria-orientation="vertical">
-        <button type="button" role="tab" id="tabbtn-identity" aria-controls="panel-identity" aria-selected="true" data-tab="identity"></button>
-        <button type="button" role="tab" id="tabbtn-language" aria-controls="panel-language" aria-selected="false" tabindex="-1" data-tab="language" data-language-copy="Tab"></button>
-        <button type="button" role="tab" id="tabbtn-navigation" aria-controls="panel-navigation" aria-selected="false" tabindex="-1" data-tab="navigation"></button>
-        <button type="button" role="tab" id="tabbtn-images" aria-controls="panel-images" aria-selected="false" tabindex="-1" data-tab="images">Images</button>
-        <button type="button" role="tab" id="tabbtn-comments" aria-controls="panel-comments" aria-selected="false" tabindex="-1" data-tab="comments">Comments</button>
-        <button type="button" role="tab" id="tabbtn-ai-models" aria-controls="panel-ai-models" aria-selected="false" tabindex="-1" data-tab="ai-models">AI models</button>
-        <button type="button" role="tab" id="tabbtn-site" aria-controls="panel-site" aria-selected="false" tabindex="-1" data-tab="site">Site &amp; backups</button>
+      <div class="settings-rail">
+        <div class="settings-tabs" id="settingsTabs" role="tablist" aria-orientation="vertical">
+          <button type="button" role="tab" id="tabbtn-identity" aria-controls="panel-identity" aria-selected="true" data-tab="identity"></button>
+          <button type="button" role="tab" id="tabbtn-language" aria-controls="panel-language" aria-selected="false" tabindex="-1" data-tab="language" data-language-copy="Tab"></button>
+          <button type="button" role="tab" id="tabbtn-navigation" aria-controls="panel-navigation" aria-selected="false" tabindex="-1" data-tab="navigation"></button>
+          <button type="button" role="tab" id="tabbtn-images" aria-controls="panel-images" aria-selected="false" tabindex="-1" data-tab="images">Images</button>
+          <button type="button" role="tab" id="tabbtn-comments" aria-controls="panel-comments" aria-selected="false" tabindex="-1" data-tab="comments">Comments</button>
+          <button type="button" role="tab" id="tabbtn-ai-models" aria-controls="panel-ai-models" aria-selected="false" tabindex="-1" data-tab="ai-models">AI models</button>
+          <button type="button" role="tab" id="tabbtn-site" aria-controls="panel-site" aria-selected="false" tabindex="-1" data-tab="site">Site &amp; backups</button>
+        </div>
+        <aside class="settings-rail-publish" id="settingsRebuildRail" aria-labelledby="settingsLiveSiteHeading">
+          <p id="settingsLiveSiteHeading" class="settings-rail-heading" data-settings-copy="settingsLiveSite"></p>
+          <p id="settingsRebuildHint" class="muted" data-settings-copy="settingsRebuildHint"></p>
+          <button id="settingsRebuild" type="button" class="btn-secondary settings-rebuild-btn" data-settings-copy="identityRebuild" disabled></button>
+          <p id="settingsRebuildStatus" class="page-status" role="status" tabindex="-1"></p>
+        </aside>
       </div>
       <div class="settings-sections">
       <div id="settingsDraftBar" class="settings-draft-bar" hidden>
@@ -30,6 +38,335 @@
       </div>
       <p id="settingsLoadStatus" class="page-status" role="status"></p>
       <div id="privacyReview" class="notice-warn privacy-review" role="status" hidden></div>
+
+      <section class="settings-panel" id="panel-identity" role="tabpanel" aria-labelledby="tabbtn-identity">
+        <section class="card" id="identityTextSection" aria-labelledby="identityHeading">
+          <h2 id="identityHeading" class="card-heading"></h2>
+          <div class="settings-savebar">
+            <button id="identitySave" type="submit" form="identityForm" disabled></button>
+            <p class="muted" data-settings-copy="settingsIdentityTiming"></p>
+            <p id="identityStatus" class="page-status" role="status" tabindex="-1"></p>
+          </div>
+          <details class="help-details">
+            <summary data-settings-copy="settingsIdentityDetails"></summary>
+            <p id="identityTiming" class="muted"></p>
+          </details>
+          <p id="identityDomainNotice" class="notice-warn" role="status" hidden>
+            <span id="identityDomainNoticeText"></span>
+            <a id="identityDomainNoticeLink" href="#identityCanonicalOrigin" class="action-link"></a>
+          </p>
+          <form id="identityForm" aria-describedby="identityTiming identityOptional" novalidate>
+            <fieldset id="identityFields" disabled>
+              <p id="identityOptional" class="muted"></p>
+              <h3 class="section-label" data-settings-copy="settingsIdentityPublic"></h3>
+              <div class="settings-field-pair">
+                <div>
+                  <label id="identitySiteNameLabel" for="identitySiteName"></label>
+                  <input id="identitySiteName" type="text" data-identity-max-length="80" />
+                </div>
+                <div>
+                  <label id="identityAuthorNameLabel" for="identityAuthorName"></label>
+                  <input id="identityAuthorName" type="text" data-identity-max-length="80" />
+                </div>
+              </div>
+              <div>
+                <label id="identityCanonicalOriginLabel" for="identityCanonicalOrigin"></label>
+                <input id="identityCanonicalOrigin" type="url" autocomplete="off" spellcheck="false" aria-describedby="identityCanonicalHelp identityCanonicalAscii" />
+                <p class="muted" data-settings-copy="settingsDomainHelp"></p>
+                <details class="help-details">
+                  <summary data-settings-copy="settingsDomainDetails"></summary>
+                  <p id="identityCanonicalHelp" class="muted"></p>
+                </details>
+                <p id="identityCanonicalAscii" class="muted" role="status" hidden></p>
+                <div class="form-actions">
+                  <button id="identityUseBrowserOrigin" type="button" class="btn-secondary btn-sm"></button>
+                </div>
+              </div>
+              <div id="identityLocalized"></div>
+              <h3 id="identitySocialHeading" class="section-label"></h3>
+              <p id="identitySocialHelp" class="muted"></p>
+              <p id="identitySocialEmpty" class="muted"></p>
+              <ol id="identitySocialLinks" class="identity-social-links"></ol>
+              <button id="identityAddLink" type="button" class="btn-secondary btn-sm"></button>
+            </fieldset>
+          </form>
+          <div class="form-actions settings-footer-actions">
+            <button id="identityReload" type="button" class="btn-secondary"></button>
+          </div>
+        </section>
+
+        <section class="card identity-assets" id="identityAssetsSection" aria-labelledby="identityAssetsHeading">
+          <h2 id="identityAssetsHeading" class="card-heading"></h2>
+          <p id="identityAssetsHelp" class="muted"></p>
+          <div class="settings-field-pair">
+            <fieldset id="identity-logo-fields" class="identity-asset-fields" disabled>
+              <legend id="identity-logo-label"></legend>
+              <p class="settings-asset-state-row">
+                <span id="identity-logo-badge" class="status-badge status-draft"></span>
+                <span id="identity-logo-state" class="muted"></span>
+              </p>
+              <label id="identity-logo-file-label" for="identity-logo-file"></label>
+              <input id="identity-logo-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="identityAssetsHelp identity-logo-help" />
+              <p id="identity-logo-help" class="muted"></p>
+              <div class="form-actions">
+                <button id="identity-logo-upload" type="button" class="btn-secondary"></button>
+                <button id="identity-logo-remove" type="button" class="btn-remove"></button>
+              </div>
+            </fieldset>
+            <fieldset id="identity-favicon-fields" class="identity-asset-fields" disabled>
+              <legend id="identity-favicon-label"></legend>
+              <p class="settings-asset-state-row">
+                <span id="identity-favicon-badge" class="status-badge status-draft"></span>
+                <span id="identity-favicon-state" class="muted"></span>
+              </p>
+              <label id="identity-favicon-file-label" for="identity-favicon-file"></label>
+              <input id="identity-favicon-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="identityAssetsHelp identity-favicon-help" />
+              <p id="identity-favicon-help" class="muted"></p>
+              <div class="form-actions">
+                <button id="identity-favicon-upload" type="button" class="btn-secondary"></button>
+                <button id="identity-favicon-remove" type="button" class="btn-remove"></button>
+              </div>
+            </fieldset>
+          </div>
+        </section>
+      </section>
+
+      <section class="settings-panel" id="panel-language" role="tabpanel" aria-labelledby="tabbtn-language" hidden>
+        <section class="card" aria-labelledby="languageHeading">
+          <h2 id="languageHeading" class="card-heading" data-language-copy="Heading"></h2>
+          <div class="settings-savebar">
+            <button id="saveLanguage" type="submit" form="languageForm" class="btn-primary" disabled data-language-copy="Save"></button>
+            <p id="languageLock" class="muted" role="status" data-language-copy="Loading"></p>
+            <p id="languageStatus" class="page-status" role="status" tabindex="-1"></p>
+          </div>
+          <form id="languageForm">
+            <fieldset id="languageFields" disabled>
+              <label for="languageMode" data-language-copy="Mode"></label>
+              <select id="languageMode" class="settings-select-narrow" aria-describedby="languageLock languageLockedNote languageScope">
+                <option value="de:de,en" data-language-copy="ModeDeBoth"></option>
+                <option value="en:en,de" data-language-copy="ModeEnBoth"></option>
+                <option value="de:de" data-language-copy="ModeDeOnly"></option>
+                <option value="en:en" data-language-copy="ModeEnOnly"></option>
+              </select>
+              <p id="languageLockedNote" class="muted" hidden></p>
+              <p id="languageScope" class="muted" data-language-copy="Intro"></p>
+            </fieldset>
+          </form>
+          <p><a id="prepareLanguage" class="action-link" hidden></a></p>
+          <ul id="languageBlockers" class="settings-blockers"></ul>
+          <div class="form-actions settings-footer-actions">
+            <button type="button" id="languageReload" class="btn-secondary" data-language-copy="Reload"></button>
+          </div>
+        </section>
+      </section>
+
+      <section class="settings-panel" id="panel-navigation" role="tabpanel" aria-labelledby="tabbtn-navigation" hidden>
+        <section class="card" aria-labelledby="navigationHeading">
+          <h2 id="navigationHeading" class="card-heading"></h2>
+          <div class="settings-savebar">
+            <button id="navigationSave" type="submit" form="navigationForm" class="btn-primary" disabled></button>
+            <p id="navigationIntro" class="muted"></p>
+            <p id="navigationStatus" class="page-status" role="status" tabindex="-1"></p>
+          </div>
+          <p id="navigationHelp" class="muted"></p>
+          <form id="navigationForm" aria-describedby="navigationIntro navigationHelp">
+            <fieldset id="navigationFields" disabled>
+              <div id="navigationSlots"></div>
+            </fieldset>
+          </form>
+          <div class="navigation-social-summary">
+            <p id="navigationSocialHelp" class="muted"></p>
+            <ul id="navigationSocial" class="settings-file-list"></ul>
+            <a id="navigationSocialLink" class="action-link" href="#identity"></a>
+          </div>
+          <div class="form-actions settings-footer-actions">
+            <button id="navigationReload" type="button" class="btn-secondary"></button>
+          </div>
+        </section>
+      </section>
+
+      <section class="settings-panel" id="panel-images" role="tabpanel" aria-labelledby="tabbtn-images" hidden>
+      <section class="card" id="imageSettingsSection" aria-labelledby="imageHeading">
+        <h2 id="imageHeading" class="card-heading"></h2>
+        <form id="imageSettings" novalidate>
+          <div class="settings-savebar">
+            <button id="saveImages" type="submit" disabled>Save image settings</button>
+            <p class="muted">Applies to new uploads and newly processed import images. Existing photos and queued uploads keep their settings. Original files stay private.</p>
+            <p id="imageOut" class="page-status" role="status"></p>
+          </div>
+          <fieldset id="imageFields">
+          <label class="check-field" for="convertJpeg">
+            <input id="convertJpeg" type="checkbox" aria-describedby="conversionHelp" />
+            Convert JPG images to WebP and AVIF
+          </label>
+          <p id="conversionHelp" class="muted">
+            When off, new JPG uploads keep the JPEG format. Responsive sizes and GPS removal
+            stay enabled. Other image formats still produce WebP and AVIF.
+          </p>
+
+          <div class="settings-field-pair settings-field-pair--compact">
+            <div>
+              <label for="webpQuality">WebP quality</label>
+              <input id="webpQuality" type="number" min="1" max="100" step="1" required aria-describedby="imageQualityHelp" />
+            </div>
+            <div>
+              <label for="avifQuality">AVIF quality</label>
+              <input id="avifQuality" type="number" min="1" max="100" step="1" required aria-describedby="imageQualityHelp" />
+            </div>
+          </div>
+          <p id="imageQualityHelp" class="muted">
+            1–100. Higher quality generally means larger files. Defaults: WebP 75, AVIF 55.
+            These controls apply to WebP and AVIF output, not JPEG.
+          </p>
+          </fieldset>
+        </form>
+
+        <section class="quality-preview" id="qualityPreview" aria-labelledby="qualityPreviewHeading">
+          <h3 class="section-label" id="qualityPreviewHeading">Compare quality</h3>
+          <p id="qualityPreviewHelp" class="muted">
+            Encode a test photo with the quality set above — saved or not — exactly as an upload
+            would be, then compare it with the original. Nothing is saved, and the photo is not
+            added to the media library.
+          </p>
+          <div class="quality-preview-controls">
+            <div class="quality-preview-file">
+              <label for="previewFile">Test photo</label>
+              <input id="previewFile" type="file" accept="image/*" aria-describedby="qualityPreviewHelp" />
+            </div>
+            <div>
+              <p class="quality-preview-label" id="previewFormatLabel">Format</p>
+              <div class="segmented-control" role="group" aria-labelledby="previewFormatLabel">
+                <button id="previewFormatWebp" type="button" class="segmented-btn active" aria-pressed="true" data-format="webp">WebP</button>
+                <button id="previewFormatAvif" type="button" class="segmented-btn" aria-pressed="false" data-format="avif">AVIF</button>
+              </div>
+            </div>
+            <button id="previewRun" type="button" class="btn-secondary" data-settings-copy="settingsPreview"></button>
+          </div>
+          <p id="previewOut" class="page-status" role="status"></p>
+          <div id="previewResult" class="quality-compare" hidden>
+            <label class="check-field" for="previewActual">
+              <input id="previewActual" type="checkbox" />
+              1:1 pixels
+            </label>
+            <div class="quality-compare-panes">
+              <figure class="quality-pane">
+                <div class="quality-pane-box" id="previewOriginalBox" role="region" tabindex="0" aria-label="Original photo">
+                  <img id="previewOriginal" alt="Original test photo" hidden />
+                </div>
+                <figcaption id="previewOriginalCaption"></figcaption>
+              </figure>
+              <figure class="quality-pane">
+                <div class="quality-pane-box" id="previewEncodedBox" role="region" tabindex="0" aria-label="Encoded preview">
+                  <img id="previewEncoded" alt="" hidden />
+                </div>
+                <figcaption id="previewEncodedCaption"></figcaption>
+              </figure>
+            </div>
+          </div>
+        </section>
+      </section>
+      </section>
+
+      <section class="settings-panel" id="panel-comments" role="tabpanel" aria-labelledby="tabbtn-comments" hidden>
+      <section class="card" id="commentSettings" aria-labelledby="commentsHeading">
+        <div class="settings-card-head">
+          <h2 id="commentsHeading" class="card-heading"></h2>
+          <span id="commentsStateBadge" class="status-badge status-draft"></span>
+        </div>
+        <div class="settings-savebar">
+          <button id="saveComments" type="button" disabled data-settings-copy="settingsCommentsSave"></button>
+          <p class="muted" data-settings-copy="settingsCommentsTiming"></p>
+          <p id="commentsOut" class="page-status" role="status"></p>
+        </div>
+        <label class="check-field" for="commentsEnabled">
+          <input id="commentsEnabled" type="checkbox" aria-describedby="commentsHelp" />
+          Enable comments on the site
+        </label>
+        <p id="commentsSavedState" class="muted" role="status"></p>
+        <p id="commentsHelp" class="muted" data-settings-copy="settingsCommentsHelp"></p>
+        <label for="commentSpamWords" id="commentSpamWordsLabel" data-settings-copy="settingsSpamWords"></label>
+        <textarea id="commentSpamWords" class="settings-code-list" rows="10" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="commentSpamWordsHelp commentSpamWordsCount"></textarea>
+        <p id="commentSpamWordsHelp" class="muted" data-settings-copy="settingsSpamWordsHelp"></p>
+        <div class="settings-field-meta">
+          <p id="commentSpamWordsCount" class="muted"></p>
+          <button id="commentSpamWordsReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsSpamWordsReset" disabled></button>
+        </div>
+        <div class="form-actions">
+          <a href="/admin/comments.html" class="action-link" data-settings-copy="settingsCommentsManage"></a>
+        </div>
+      </section>
+
+      <section class="card" id="commentCheckSection" aria-labelledby="commentCheckHeading">
+        <div class="settings-card-head">
+          <h2 id="commentCheckHeading" class="card-heading" data-settings-copy="settingsCommentCheck"></h2>
+          <span id="commentCheckStateBadge" class="status-badge status-draft"></span>
+        </div>
+        <div class="settings-savebar">
+          <button id="saveCommentCheck" type="button" disabled data-settings-copy="settingsCommentCheckSave"></button>
+          <p class="muted" data-settings-copy="settingsCommentCheckTiming"></p>
+          <p id="commentCheckOut" class="page-status" role="status"></p>
+        </div>
+        <p class="notice-info" data-settings-copy="settingsCommentCheckPrivacy"></p>
+        <fieldset id="commentCheckFields">
+          <label class="check-field" for="commentCheckEnabled">
+            <input id="commentCheckEnabled" type="checkbox" aria-describedby="commentCheckState" />
+            <span data-settings-copy="settingsCommentCheckEnable"></span>
+          </label>
+          <p id="commentCheckState" class="muted" role="status"></p>
+          <div class="use-case-row">
+            <div class="use-case-field">
+              <label for="commentCheckProviderId" id="commentCheckProviderLabel" data-settings-copy="settingsCommentCheckProvider"></label>
+              <select id="commentCheckProviderId" aria-labelledby="commentCheckHeading commentCheckProviderLabel"></select>
+            </div>
+            <div class="use-case-field">
+              <label for="commentCheckModel" id="commentCheckModelLabel" data-settings-copy="settingsCommentCheckModel"></label>
+              <div class="model-picker">
+                <select id="commentCheckModel" aria-labelledby="commentCheckHeading commentCheckModelLabel" aria-describedby="commentCheckModelStatus"></select>
+                <button id="commentCheckModelsReload" type="button" class="btn-secondary model-reload" aria-label="Reload models"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+              </div>
+              <div id="commentCheckModelOther" class="model-other" hidden>
+                <label for="commentCheckModelOtherInput" id="commentCheckModelOtherLabel" data-settings-copy="settingsCommentCheckModelId"></label>
+                <input id="commentCheckModelOtherInput" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-labelledby="commentCheckHeading commentCheckModelOtherLabel" />
+              </div>
+            </div>
+            <p id="commentCheckModelStatus" class="use-case-models" role="status"></p>
+            <p class="use-case-resolved"><span id="commentCheckResolved"></span> <span id="commentCheckDestination" class="use-case-url"></span></p>
+            <p id="commentCheckProviderWarn" class="notice-warn" role="status" hidden></p>
+          </div>
+          <p class="settings-inline-link"><a href="#ai-models" id="commentCheckProvidersLink" class="action-link" data-settings-copy="settingsCommentCheckProvidersLink"></a></p>
+          <details class="help-details settings-advanced" id="commentCheckAdvanced">
+            <summary data-settings-copy="settingsAdvanced"></summary>
+            <div class="settings-field-pair settings-field-pair--compact">
+              <div>
+                <label for="commentCheckTimeoutSeconds" data-settings-copy="settingsCommentCheckTimeout"></label>
+                <input id="commentCheckTimeoutSeconds" type="number" min="1" max="120" step="0.001" />
+              </div>
+              <div>
+                <label for="commentCheckDailyLimit" data-settings-copy="settingsCommentCheckLimit"></label>
+                <input id="commentCheckDailyLimit" type="number" min="1" max="1000" step="1" aria-describedby="commentCheckLimitHelp" />
+              </div>
+            </div>
+            <p id="commentCheckLimitHelp" class="muted" data-settings-copy="settingsCommentCheckLimitHelp"></p>
+            <label for="commentCheckPrompt" id="commentCheckPromptLabel" data-settings-copy="settingsCommentCheckPrompt"></label>
+            <textarea id="commentCheckPrompt" rows="8" required aria-describedby="commentCheckPromptHelp commentCheckPromptCount"></textarea>
+            <p id="commentCheckPromptHelp" class="muted" data-settings-copy="settingsCommentCheckPromptHelp"></p>
+            <div class="settings-field-meta">
+              <p id="commentCheckPromptCount" class="muted"></p>
+              <button id="commentCheckPromptReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsCommentCheckPromptReset" disabled></button>
+            </div>
+          </details>
+        </fieldset>
+        <div class="settings-test-well">
+          <div class="form-actions">
+            <button id="testCommentCheck" type="button" class="btn-secondary btn-sm" aria-describedby="commentCheckTestHelp commentCheckTestNote" data-settings-copy="settingsCommentCheckTest" disabled></button>
+          </div>
+          <p id="commentCheckTestHelp" class="muted" data-settings-copy="settingsCommentCheckTestHelp"></p>
+          <p id="commentCheckTestNote" class="notice-warn" role="status" hidden></p>
+          <p id="commentCheckTestOut" class="page-status" role="status"></p>
+        </div>
+      </section>
+      </section>
+
       <section class="settings-panel" id="panel-ai-models" role="tabpanel" aria-labelledby="tabbtn-ai-models" hidden>
         <section class="card" id="providersSection" aria-labelledby="providersHeading">
           <div class="settings-section-head">
@@ -85,16 +422,17 @@
           <p id="providersOut" class="page-status" role="status"></p>
         </section>
 
-        <section class="card" id="useCaseSection" aria-labelledby="reviewUseCaseLabel captionUseCaseLabel translationUseCaseLabel draftingUseCaseLabel">
+        <section class="card" id="useCaseSection" aria-labelledby="useCaseHeading">
+          <h2 id="useCaseHeading" class="card-heading" data-settings-copy="settingsAiTasks"></h2>
           <div class="settings-savebar">
-            <button id="saveAi" type="button" data-settings-copy="settingsAiSave"></button>
+            <button id="saveAi" type="button" disabled data-settings-copy="settingsAiSave"></button>
             <p class="muted" data-settings-copy="settingsAiTiming"></p>
             <p id="aiOut" class="page-status" role="status"></p>
           </div>
           <p id="modelProviderStatus" class="notice-info" role="status" hidden></p>
           <fieldset id="aiFields">
           <section class="settings-feature" aria-labelledby="reviewUseCaseLabel">
-            <h2 class="card-heading" id="reviewUseCaseLabel"></h2>
+            <h3 class="settings-feature-heading" id="reviewUseCaseLabel"></h3>
             <p id="reviewPrivacy" class="muted"></p>
             <div class="use-case-row">
               <div class="use-case-field">
@@ -131,17 +469,19 @@
                 <button id="reviewUpdatePromptReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsReviewUpdatePromptReset" disabled></button>
               </div>
             </details>
-            <div class="form-actions">
-              <button id="testReview" type="button" class="btn-secondary btn-sm" aria-describedby="reviewTestHelp"></button>
+            <div class="settings-test-well">
+              <div class="form-actions">
+                <button id="testReview" type="button" class="btn-secondary btn-sm" aria-describedby="reviewTestHelp" disabled></button>
+              </div>
+              <p id="reviewTestHelp" class="muted">
+                Runs a built-in sample text, never a draft, with the review settings above.
+                Nothing is saved; usage charges may apply.
+              </p>
+              <p id="reviewTestOut" class="page-status" role="status"></p>
             </div>
-            <p id="reviewTestHelp" class="muted">
-              Runs a built-in sample text, never a draft, with the review settings above.
-              Nothing is saved; usage charges may apply.
-            </p>
-            <p id="reviewTestOut" class="page-status" role="status"></p>
           </section>
           <section class="settings-feature" aria-labelledby="captionUseCaseLabel">
-            <h2 class="card-heading" id="captionUseCaseLabel"></h2>
+            <h3 class="settings-feature-heading" id="captionUseCaseLabel"></h3>
             <p class="muted" data-settings-copy="settingsPhotoPrivacy"></p>
             <div class="use-case-row">
               <div class="use-case-field">
@@ -165,7 +505,7 @@
             </div>
             <details class="help-details settings-advanced">
               <summary data-settings-copy="settingsAdvanced"></summary>
-              <div class="settings-field-pair">
+              <div class="settings-field-pair settings-field-pair--compact">
                 <div>
                   <label for="captionTimeoutSeconds" data-settings-copy="settingsCaptionTimeout"></label>
                   <input id="captionTimeoutSeconds" type="number" min="1" max="600" step="0.001" />
@@ -183,7 +523,7 @@
             </details>
           </section>
             <section class="settings-feature" aria-labelledby="translationUseCaseLabel">
-              <h2 class="card-heading" id="translationUseCaseLabel" data-settings-copy="settingsTranslation"></h2>
+              <h3 class="settings-feature-heading" id="translationUseCaseLabel" data-settings-copy="settingsTranslation"></h3>
               <p class="muted" data-settings-copy="settingsTranslationPrivacy"></p>
               <div class="use-case-row">
                 <div class="use-case-field">
@@ -194,7 +534,7 @@
                   <label for="translationModel" id="translationModelLabel" data-settings-copy="settingsTranslationModel"></label>
                   <div class="model-picker">
                     <select id="translationModel" aria-labelledby="translationUseCaseLabel translationModelLabel" aria-describedby="translationModelStatus"></select>
-                    <button id="translationModelsReload" type="button" class="btn-secondary model-reload" aria-labelledby="translationReloadLabel"><span id="translationReloadLabel" class="visually-hidden" data-settings-copy="settingsTranslationReload"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+                    <button id="translationModelsReload" type="button" class="btn-secondary model-reload" aria-label="Reload models"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
                   </div>
                   <div id="translationModelOther" class="model-other" hidden>
                     <label for="translationModelOtherInput" id="translationModelOtherLabel" data-settings-copy="settingsTranslationModelId"></label>
@@ -219,7 +559,7 @@
               </details>
             </section>
             <section class="settings-feature" aria-labelledby="draftingUseCaseLabel">
-              <h2 class="card-heading" id="draftingUseCaseLabel" data-settings-copy="settingsDrafting"></h2>
+              <h3 class="settings-feature-heading" id="draftingUseCaseLabel" data-settings-copy="settingsDrafting"></h3>
               <p class="muted" data-settings-copy="settingsDraftingPrivacy"></p>
               <div class="use-case-row">
                 <div class="use-case-field">
@@ -230,7 +570,7 @@
                   <label for="draftingModel" id="draftingModelLabel" data-settings-copy="settingsDraftingModel"></label>
                   <div class="model-picker">
                     <select id="draftingModel" aria-labelledby="draftingUseCaseLabel draftingModelLabel" aria-describedby="draftingModelStatus"></select>
-                    <button id="draftingModelsReload" type="button" class="btn-secondary model-reload" aria-labelledby="draftingReloadLabel"><span id="draftingReloadLabel" class="visually-hidden" data-settings-copy="settingsDraftingReload"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+                    <button id="draftingModelsReload" type="button" class="btn-secondary model-reload" aria-label="Reload models"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
                   </div>
                   <div id="draftingModelOther" class="model-other" hidden>
                     <label for="draftingModelOtherInput" id="draftingModelOtherLabel" data-settings-copy="settingsDraftingModelId"></label>
@@ -256,332 +596,21 @@
             </section>
           </fieldset>
         </section>
-
-        <section class="card" id="commentCheckSection" aria-labelledby="commentCheckHeading">
-          <h2 id="commentCheckHeading" class="card-heading" data-settings-copy="settingsCommentCheck"></h2>
-          <div class="settings-savebar">
-            <button id="saveCommentCheck" type="button" data-settings-copy="settingsCommentCheckSave"></button>
-            <p class="muted" data-settings-copy="settingsCommentCheckTiming"></p>
-            <p id="commentCheckOut" class="page-status" role="status"></p>
-          </div>
-          <p class="notice-info" data-settings-copy="settingsCommentCheckPrivacy"></p>
-          <fieldset id="commentCheckFields">
-            <label class="check-field" for="commentCheckEnabled">
-              <input id="commentCheckEnabled" type="checkbox" aria-describedby="commentCheckState" />
-              <span data-settings-copy="settingsCommentCheckEnable"></span>
-            </label>
-            <p id="commentCheckState" class="muted" role="status"></p>
-            <div class="use-case-row">
-              <div class="use-case-field">
-                <label for="commentCheckProviderId" id="commentCheckProviderLabel" data-settings-copy="settingsCommentCheckProvider"></label>
-                <select id="commentCheckProviderId" aria-labelledby="commentCheckHeading commentCheckProviderLabel"></select>
-              </div>
-              <div class="use-case-field">
-                <label for="commentCheckModel" id="commentCheckModelLabel" data-settings-copy="settingsCommentCheckModel"></label>
-                <div class="model-picker">
-                  <select id="commentCheckModel" aria-labelledby="commentCheckHeading commentCheckModelLabel" aria-describedby="commentCheckModelStatus"></select>
-                  <button id="commentCheckModelsReload" type="button" class="btn-secondary model-reload" aria-labelledby="commentCheckReloadLabel"><span id="commentCheckReloadLabel" class="visually-hidden" data-settings-copy="settingsCommentCheckReload"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
-                </div>
-                <div id="commentCheckModelOther" class="model-other" hidden>
-                  <label for="commentCheckModelOtherInput" id="commentCheckModelOtherLabel" data-settings-copy="settingsCommentCheckModelId"></label>
-                  <input id="commentCheckModelOtherInput" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-labelledby="commentCheckHeading commentCheckModelOtherLabel" />
-                </div>
-              </div>
-              <p id="commentCheckModelStatus" class="use-case-models" role="status"></p>
-              <p class="use-case-resolved"><span id="commentCheckResolved"></span> <span id="commentCheckDestination" class="use-case-url"></span></p>
-              <p id="commentCheckProviderWarn" class="notice-warn" role="status" hidden></p>
-            </div>
-            <details class="help-details settings-advanced" id="commentCheckAdvanced">
-              <summary data-settings-copy="settingsAdvanced"></summary>
-              <div class="settings-field-pair">
-                <div>
-                  <label for="commentCheckTimeoutSeconds" data-settings-copy="settingsCommentCheckTimeout"></label>
-                  <input id="commentCheckTimeoutSeconds" type="number" min="1" max="120" step="0.001" />
-                </div>
-                <div>
-                  <label for="commentCheckDailyLimit" data-settings-copy="settingsCommentCheckLimit"></label>
-                  <input id="commentCheckDailyLimit" type="number" min="1" max="1000" step="1" aria-describedby="commentCheckLimitHelp" />
-                </div>
-              </div>
-              <p id="commentCheckLimitHelp" class="muted" data-settings-copy="settingsCommentCheckLimitHelp"></p>
-              <label for="commentCheckPrompt" id="commentCheckPromptLabel" data-settings-copy="settingsCommentCheckPrompt"></label>
-              <textarea id="commentCheckPrompt" rows="8" required aria-describedby="commentCheckPromptHelp commentCheckPromptCount"></textarea>
-              <p id="commentCheckPromptHelp" class="muted" data-settings-copy="settingsCommentCheckPromptHelp"></p>
-              <div class="settings-field-meta">
-                <p id="commentCheckPromptCount" class="muted"></p>
-                <button id="commentCheckPromptReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsCommentCheckPromptReset" disabled></button>
-              </div>
-            </details>
-          </fieldset>
-          <div class="form-actions">
-            <button id="testCommentCheck" type="button" class="btn-secondary btn-sm" aria-describedby="commentCheckTestHelp commentCheckTestNote" data-settings-copy="settingsCommentCheckTest" disabled></button>
-          </div>
-          <p id="commentCheckTestHelp" class="muted" data-settings-copy="settingsCommentCheckTestHelp"></p>
-          <p id="commentCheckTestNote" class="notice-warn" role="status" hidden></p>
-          <p id="commentCheckTestOut" class="page-status" role="status"></p>
-        </section>
-      </section>
-
-      <section class="settings-panel" id="panel-images" role="tabpanel" aria-labelledby="tabbtn-images" hidden>
-      <section class="card" id="imageSettingsSection" aria-labelledby="imageHeading">
-        <h2 id="imageHeading" class="card-heading"></h2>
-        <form id="imageSettings" novalidate>
-          <div class="settings-savebar">
-            <button id="saveImages" type="submit" disabled>Save image settings</button>
-            <p class="muted">Applies to new uploads and newly processed import images. Existing photos and queued uploads keep their settings. Original files stay private.</p>
-            <p id="imageOut" class="page-status" role="status"></p>
-          </div>
-          <fieldset id="imageFields">
-          <label class="check-field" for="convertJpeg">
-            <input id="convertJpeg" type="checkbox" aria-describedby="conversionHelp" />
-            Convert JPG images to WebP and AVIF
-          </label>
-          <p id="conversionHelp" class="muted">
-            When off, new JPG uploads keep the JPEG format. Responsive sizes and GPS removal
-            stay enabled. Other image formats still produce WebP and AVIF.
-          </p>
-
-          <div class="settings-field-pair">
-            <div>
-              <label for="webpQuality">WebP quality</label>
-              <input id="webpQuality" type="number" min="1" max="100" step="1" required aria-describedby="imageQualityHelp" />
-            </div>
-            <div>
-              <label for="avifQuality">AVIF quality</label>
-              <input id="avifQuality" type="number" min="1" max="100" step="1" required aria-describedby="imageQualityHelp" />
-            </div>
-          </div>
-          <p id="imageQualityHelp" class="muted">
-            1–100. Higher quality generally means larger files. Defaults: WebP 75, AVIF 55.
-            These controls apply to WebP and AVIF output, not JPEG.
-          </p>
-          </fieldset>
-        </form>
-
-        <section class="quality-preview" id="qualityPreview" aria-labelledby="qualityPreviewHeading">
-          <h3 class="section-label" id="qualityPreviewHeading">Compare quality</h3>
-          <p id="qualityPreviewHelp" class="muted">
-            Encode a test photo with the quality set above — saved or not — exactly as an upload
-            would be, then compare it with the original. Nothing is saved, and the photo is not
-            added to the media library.
-          </p>
-          <div class="quality-preview-controls">
-            <div class="quality-preview-file">
-              <label for="previewFile">Test photo</label>
-              <input id="previewFile" type="file" accept="image/*" aria-describedby="qualityPreviewHelp" />
-            </div>
-            <div>
-              <p class="quality-preview-label" id="previewFormatLabel">Format</p>
-              <div class="lang-switch-bar" role="group" aria-labelledby="previewFormatLabel">
-                <button id="previewFormatWebp" type="button" class="tab-btn active" aria-pressed="true" data-format="webp">WebP</button>
-                <button id="previewFormatAvif" type="button" class="tab-btn" aria-pressed="false" data-format="avif">AVIF</button>
-              </div>
-            </div>
-            <button id="previewRun" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsPreview"></button>
-          </div>
-          <p id="previewOut" class="page-status" role="status"></p>
-          <div id="previewResult" class="quality-compare" hidden>
-            <label class="check-field" for="previewActual">
-              <input id="previewActual" type="checkbox" />
-              1:1 pixels
-            </label>
-            <div class="quality-compare-panes">
-              <figure class="quality-pane">
-                <div class="quality-pane-box" id="previewOriginalBox" role="region" tabindex="0" aria-label="Original photo">
-                  <img id="previewOriginal" alt="Original test photo" hidden />
-                </div>
-                <figcaption id="previewOriginalCaption"></figcaption>
-              </figure>
-              <figure class="quality-pane">
-                <div class="quality-pane-box" id="previewEncodedBox" role="region" tabindex="0" aria-label="Encoded preview">
-                  <img id="previewEncoded" alt="" hidden />
-                </div>
-                <figcaption id="previewEncodedCaption"></figcaption>
-              </figure>
-            </div>
-          </div>
-        </section>
-      </section>
-      </section>
-
-      <section class="settings-panel" id="panel-comments" role="tabpanel" aria-labelledby="tabbtn-comments" hidden>
-      <section class="card" id="commentSettings" aria-labelledby="commentsHeading">
-        <h2 id="commentsHeading" class="card-heading"></h2>
-        <div class="settings-savebar">
-          <button id="saveComments" type="button" data-settings-copy="settingsCommentsSave"></button>
-          <p class="muted" data-settings-copy="settingsCommentsTiming"></p>
-          <p id="commentsOut" class="page-status" role="status"></p>
-        </div>
-        <label class="check-field" for="commentsEnabled">
-          <input id="commentsEnabled" type="checkbox" aria-describedby="commentsHelp" />
-          Enable comments on the site
-        </label>
-        <p id="commentsSavedState" class="muted" role="status"></p>
-        <p id="commentsHelp" class="muted" data-settings-copy="settingsCommentsHelp"></p>
-        <label for="commentSpamWords" id="commentSpamWordsLabel" data-settings-copy="settingsSpamWords"></label>
-        <textarea id="commentSpamWords" rows="12" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="commentSpamWordsHelp commentSpamWordsCount"></textarea>
-        <p id="commentSpamWordsHelp" class="muted" data-settings-copy="settingsSpamWordsHelp"></p>
-        <div class="settings-field-meta">
-          <p id="commentSpamWordsCount" class="muted"></p>
-          <button id="commentSpamWordsReset" type="button" class="btn-secondary btn-sm" data-settings-copy="settingsSpamWordsReset" disabled></button>
-        </div>
-        <p class="muted"><span data-settings-copy="settingsCommentCheckPointer"></span> <a href="#ai-models" id="commentCheckPointerLink" class="action-link" data-settings-copy="settingsCommentCheckPointerLink"></a></p>
-        <div class="form-actions">
-          <a href="/admin/comments.html" class="action-link" data-settings-copy="settingsCommentsManage"></a>
-        </div>
-      </section>
-      </section>
-
-      <section class="settings-panel" id="panel-language" role="tabpanel" aria-labelledby="tabbtn-language" hidden>
-        <section class="card">
-          <h2 class="card-heading" data-language-copy="Heading"></h2>
-          <form id="languageForm">
-            <fieldset id="languageFields" disabled>
-              <div class="settings-savebar">
-                <button id="saveLanguage" type="submit" class="btn-primary" data-language-copy="Save"></button>
-                <p id="languageLock" class="muted" role="status" data-language-copy="Loading"></p>
-                <p id="languageStatus" class="page-status" role="status" tabindex="-1"></p>
-              </div>
-              <label for="languageMode" data-language-copy="Mode"></label>
-              <select id="languageMode" aria-describedby="languageLock languageScope">
-                <option value="de:de,en" data-language-copy="ModeDeBoth"></option>
-                <option value="en:en,de" data-language-copy="ModeEnBoth"></option>
-                <option value="de:de" data-language-copy="ModeDeOnly"></option>
-                <option value="en:en" data-language-copy="ModeEnOnly"></option>
-              </select>
-              <p id="languageScope" class="muted" data-language-copy="Intro"></p>
-            </fieldset>
-          </form>
-          <p><a id="prepareLanguage" hidden></a></p>
-          <ul id="languageBlockers"></ul>
-          <div class="form-actions settings-footer-actions">
-            <button type="button" id="languageReload" class="btn-secondary" data-language-copy="Reload"></button>
-            <a href="#site" class="action-link" data-language-copy="RebuildLink"></a>
-          </div>
-        </section>
-      </section>
-
-      <section class="settings-panel" id="panel-identity" role="tabpanel" aria-labelledby="tabbtn-identity">
-        <section class="card">
-          <h2 id="identityHeading" class="card-heading"></h2>
-          <div class="settings-savebar">
-            <button id="identitySave" type="submit" form="identityForm"></button>
-            <p class="muted" data-settings-copy="settingsIdentityTiming"></p>
-            <p id="identityStatus" class="page-status" role="status" tabindex="-1"></p>
-          </div>
-          <details class="help-details">
-            <summary data-settings-copy="settingsIdentityDetails"></summary>
-            <p id="identityTiming" class="muted"></p>
-          </details>
-          <p id="identityDomainNotice" class="muted" role="status" hidden>
-            <span id="identityDomainNoticeText"></span>
-            <a id="identityDomainNoticeLink" href="/admin/settings.html#identity"></a>
-          </p>
-          <form id="identityForm" aria-describedby="identityTiming identityOptional" novalidate>
-            <fieldset id="identityFields" disabled>
-              <p id="identityOptional" class="muted"></p>
-              <h3 class="section-label" data-settings-copy="settingsIdentityPublic"></h3>
-              <div class="settings-field-pair">
-                <div>
-                  <label id="identitySiteNameLabel" for="identitySiteName"></label>
-                  <input id="identitySiteName" type="text" data-identity-max-length="80" />
-                </div>
-                <div>
-                  <label id="identityAuthorNameLabel" for="identityAuthorName"></label>
-                  <input id="identityAuthorName" type="text" data-identity-max-length="80" />
-                </div>
-              </div>
-              <div>
-                <label id="identityCanonicalOriginLabel" for="identityCanonicalOrigin"></label>
-                <input id="identityCanonicalOrigin" type="url" autocomplete="off" spellcheck="false" aria-describedby="identityCanonicalHelp identityCanonicalAscii" />
-                <p class="muted" data-settings-copy="settingsDomainHelp"></p>
-                <details class="help-details">
-                  <summary data-settings-copy="settingsDomainDetails"></summary>
-                  <p id="identityCanonicalHelp" class="muted"></p>
-                </details>
-                <p id="identityCanonicalAscii" class="muted" role="status" hidden></p>
-                <div class="form-actions">
-                  <button id="identityUseBrowserOrigin" type="button" class="btn-secondary btn-sm"></button>
-                </div>
-              </div>
-              <div id="identityLocalized"></div>
-              <h3 id="identitySocialHeading" class="section-label"></h3>
-              <p id="identitySocialHelp" class="muted"></p>
-              <p id="identitySocialEmpty" class="muted"></p>
-              <ol id="identitySocialLinks" class="identity-social-links"></ol>
-              <button id="identityAddLink" type="button" class="btn-secondary btn-sm"></button>
-            </fieldset>
-          </form>
-          <section class="identity-assets" aria-labelledby="identityAssetsHeading">
-            <h3 id="identityAssetsHeading" class="section-label"></h3>
-            <p id="identityAssetsHelp" class="muted"></p>
-            <div class="settings-field-pair">
-              <fieldset id="identity-logo-fields" class="identity-asset-fields" disabled>
-                <legend id="identity-logo-label"></legend>
-                <p id="identity-logo-state" class="muted"></p>
-                <label id="identity-logo-file-label" for="identity-logo-file"></label>
-                <input id="identity-logo-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="identityAssetsHelp identity-logo-help" />
-                <p id="identity-logo-help" class="muted"></p>
-                <div class="form-actions">
-                  <button id="identity-logo-upload" type="button" class="btn-secondary"></button>
-                  <button id="identity-logo-remove" type="button" class="btn-remove"></button>
-                </div>
-              </fieldset>
-              <fieldset id="identity-favicon-fields" class="identity-asset-fields" disabled>
-                <legend id="identity-favicon-label"></legend>
-                <p id="identity-favicon-state" class="muted"></p>
-                <label id="identity-favicon-file-label" for="identity-favicon-file"></label>
-                <input id="identity-favicon-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="identityAssetsHelp identity-favicon-help" />
-                <p id="identity-favicon-help" class="muted"></p>
-                <div class="form-actions">
-                  <button id="identity-favicon-upload" type="button" class="btn-secondary"></button>
-                  <button id="identity-favicon-remove" type="button" class="btn-remove"></button>
-                </div>
-              </fieldset>
-            </div>
-          </section>
-          <div class="form-actions settings-footer-actions">
-            <button id="identityReload" type="button" class="btn-secondary"></button>
-            <button id="identityRebuild" type="button" class="btn-secondary"></button>
-          </div>
-        </section>
-      </section>
-
-      <section class="settings-panel" id="panel-navigation" role="tabpanel" aria-labelledby="tabbtn-navigation" hidden>
-        <section class="card">
-          <h2 id="navigationHeading" class="card-heading"></h2>
-          <div class="settings-savebar">
-            <button id="navigationSave" type="submit" form="navigationForm" class="btn-primary"></button>
-            <p id="navigationIntro" class="muted"></p>
-            <p id="navigationStatus" class="page-status" role="status" tabindex="-1"></p>
-          </div>
-          <p id="navigationHelp" class="muted"></p>
-          <form id="navigationForm" aria-describedby="navigationIntro navigationHelp">
-            <fieldset id="navigationFields" disabled>
-              <div id="navigationSlots"></div>
-            </fieldset>
-          </form>
-          <div class="form-actions settings-footer-actions">
-            <button id="navigationReload" type="button" class="btn-secondary"></button>
-            <button id="navigationRebuild" type="button" class="btn-secondary"></button>
-          </div>
-          <p id="navigationSocialHelp" class="muted"></p>
-          <ul id="navigationSocial"></ul>
-          <a id="navigationSocialLink" href="#identity"></a>
-        </section>
       </section>
 
       <section class="settings-panel" id="panel-site" role="tabpanel" aria-labelledby="tabbtn-site" hidden>
-      <dl class="settings-app-info" id="appInfo" hidden>
-        <div><dt data-settings-copy="settingsStudioVersion"></dt> <dd id="appVersion"></dd></div>
-        <div><dt data-settings-copy="settingsStudioBuild"></dt> <dd id="appBuild"></dd></div>
-      </dl>
-      <ul class="settings-jumps" aria-label="Sections on this tab">
-        <li><a href="#publishingHeading" class="action-link" data-settings-section="publishingHeading" data-settings-copy="settingsPublishing"></a></li>
-        <li><a href="#siteSettingsHeading" class="action-link" data-settings-section="siteSettingsHeading" data-settings-copy="settingsBackups"></a></li>
-        <li><a href="#importTuning" class="action-link" data-settings-section="importTuning" data-settings-copy="settingsImportTuning"></a></li>
-        <li><a id="routingJump" href="#routingHeading" class="action-link" data-settings-section="routingHeading"></a></li>
-      </ul>
+      <div class="settings-site-meta">
+        <ul class="settings-jumps" aria-label="Sections on this tab">
+          <li><a href="#publishingHeading" class="action-link" data-settings-section="publishingHeading" data-settings-copy="settingsPublishing"></a></li>
+          <li><a href="#siteSettingsHeading" class="action-link" data-settings-section="siteSettingsHeading" data-settings-copy="settingsBackups"></a></li>
+          <li><a href="#importTuning" class="action-link" data-settings-section="importTuning" data-settings-copy="settingsImportTuning"></a></li>
+          <li><a id="routingJump" href="#routingHeading" class="action-link" data-settings-section="routingHeading"></a></li>
+        </ul>
+        <dl class="settings-app-info" id="appInfo" hidden>
+          <div><dt data-settings-copy="settingsStudioVersion"></dt> <dd id="appVersion"></dd></div>
+          <div><dt data-settings-copy="settingsStudioBuild"></dt> <dd id="appBuild"></dd></div>
+        </dl>
+      </div>
       <section class="card" aria-labelledby="publishingHeading">
         <h2 id="publishingHeading" class="card-heading" tabindex="-1" data-settings-copy="settingsPublishing"></h2>
         <p class="muted" data-settings-copy="settingsPublishingHelp"></p>
@@ -590,22 +619,22 @@
           <button id="publicationRefresh" class="btn-secondary btn-sm" type="button"></button>
         </div>
         <p id="out" class="page-status" role="status"></p>
-        <p id="buildStatusLabel" class="section-label"></p>
+        <h3 id="buildStatusLabel" class="section-label"></h3>
         <p id="buildStatus" class="page-status" role="status"></p>
         <p id="publicationSummary" class="page-status" role="status"></p>
       </section>
       <section class="card" id="siteSettings" aria-labelledby="siteSettingsHeading">
         <h2 class="card-heading" id="siteSettingsHeading" tabindex="-1"></h2>
         <div class="settings-savebar">
-          <button id="save" type="button" data-settings-copy="settingsBackupSave"></button>
+          <button id="save" type="button" disabled data-settings-copy="settingsBackupSave"></button>
           <p class="muted" data-settings-copy="settingsBackupTiming"></p>
           <p id="siteOut" class="page-status" role="status"></p>
         </div>
         <fieldset id="siteFields">
-        <div class="settings-field-pair">
+        <div class="settings-field-pair settings-field-pair--compact">
           <div>
             <label for="backupSchedule">Database backup schedule</label>
-            <select id="backupSchedule">
+            <select id="backupSchedule" class="settings-select-narrow">
               <option value="off">Off</option>
               <option value="daily">Daily</option>
               <option value="weekly">Weekly</option>
@@ -622,7 +651,7 @@
 
         <details id="importTuning" class="help-details settings-advanced" tabindex="-1">
         <summary data-settings-copy="settingsImportTuning"></summary>
-        <div class="settings-field-pair">
+        <div class="settings-field-pair settings-field-pair--compact">
           <div>
             <label for="importDelaySeconds" data-settings-copy="settingsImportDelay"></label>
             <input id="importDelaySeconds" type="number" min="0" max="10" step="0.001" />
@@ -659,22 +688,27 @@
         </details>
         <h3 class="section-label" data-settings-copy="settingsBackupLast"></h3>
         <p id="backupStatus" class="page-status" role="status"></p>
-        <p class="section-label">Backup files</p>
-        <ul id="backupFiles"></ul>
-        <p class="section-label">Image archives</p>
-        <p id="imageArchivePrivacy" class="muted"></p>
-        <ul id="imageArchives"></ul>
+        <h3 class="section-label">Backup files</h3>
+        <ul id="backupFiles" class="settings-file-list"></ul>
+        <h3 class="section-label">Image archives</h3>
+        <p class="muted" data-settings-copy="settingsImageArchiveSummary"></p>
+        <details class="help-details">
+          <summary data-settings-copy="settingsImageArchiveDetails"></summary>
+          <p id="imageArchivePrivacy" class="muted"></p>
+        </details>
+        <ul id="imageArchives" class="settings-file-list"></ul>
         <h3 id="routeBackupHeading" class="section-label"></h3>
         <p id="routeBackupPrivacy" class="muted"></p>
         <p id="routeBackupStatus" class="page-status" role="status"></p>
         <p id="routeCleanupStatus" class="page-status" role="status"></p>
-        <p id="routeArchivesHeading" class="section-label"></p>
-        <ul id="routeArchives"></ul>
+        <h3 id="routeArchivesHeading" class="section-label"></h3>
+        <ul id="routeArchives" class="settings-file-list"></ul>
       </section>
       <section class="card" id="routingSettings" aria-labelledby="routingHeading">
         <h2 id="routingHeading" class="card-heading" tabindex="-1"></h2>
         <div class="settings-savebar">
-          <button id="saveRouting" type="button"></button>
+          <button id="saveRouting" type="button" disabled></button>
+          <p class="muted" data-settings-copy="settingsRoutingTiming"></p>
           <p id="routingOut" class="page-status" role="status"></p>
         </div>
         <fieldset id="routingFields">
@@ -712,6 +746,7 @@
     <script src="/admin/llm.js"></script>
     <script src="/admin/tabs.js"></script>
     <script src="/admin/settings-drafts.js"></script>
+    <script src="/admin/settings-rebuild.js"></script>
     <script src="/admin/settings-comment-check.js"></script>
     <script src="/admin/settings-identity.js"></script>
     <script src="/admin/settings-navigation.js"></script>
@@ -729,7 +764,13 @@
         link.addEventListener('click', (event) => {
           event.preventDefault();
           const target = $(link.dataset.settingsSection);
-          if (target.tagName === 'DETAILS') target.open = true;
+          if (target.tagName === 'DETAILS') {
+            target.open = true;
+            const summary = target.querySelector('summary');
+            target.scrollIntoView({ block: 'start' });
+            (summary || target).focus();
+            return;
+          }
           target.scrollIntoView({ block: 'start' });
           target.focus();
         });
@@ -775,9 +816,15 @@
       // ---- tabs: the active one is mirrored in the URL hash ------------------
       const TABS = { 'ai-models': 'AI models', images: 'Images', comments: 'Comments', identity: copy.identityTab, navigation: copy.navigationTab, language: SiteLanguage.text('Tab'), site: 'Site & backups' };
 
+      let settingsRebuild = null;
+      let activeTab = 'identity';
+
       function showTabTitle(name) {
+        activeTab = name;
         $('settingsTabTitle').textContent = ' · ' + TABS[name];
         Auth.setPageTitle('Settings · ' + TABS[name]);
+        if (settingsRebuild) settingsRebuild.syncTab(name);
+        else $('settingsRebuildRail').hidden = name === 'site';
       }
 
       const settingsTabs = Tabs.wire($('settingsTabs'), {
@@ -785,7 +832,7 @@
           showTabTitle(name);
           // replaceState: tab switches are not history entries, and it fires no hashchange.
           history.replaceState(null, '', '#' + name);
-          if (name === 'ai-models') ensureModels();
+          if (name === 'ai-models' || name === 'comments') ensureModels();
         },
       });
 
@@ -797,7 +844,8 @@
         return name;
       }
       window.addEventListener('hashchange', () => {
-        if (selectTabFromHash() === 'ai-models') ensureModels();
+        const name = selectTabFromHash();
+        if (name === 'ai-models' || name === 'comments') ensureModels();
       });
       selectTabFromHash();
 
@@ -1384,10 +1432,14 @@
         return entry.promise;
       }
 
-      /** Lists the models of every provider a use case resolves to, while AI models is shown. */
+      /** Lists the models of each provider resolved by the currently visible tab (AI models or Comments). */
       function ensureModels() {
-        if (!saved || $('panel-ai-models').hidden) return Promise.resolve();
-        const providers = new Set(Object.values(USE_CASES).map(selectedProvider).filter(Boolean));
+        if (!saved) return Promise.resolve();
+        const active = [];
+        if (!$('panel-ai-models').hidden) active.push(...Object.values(USE_CASES).filter((u) => !u.explicit));
+        if (!$('panel-comments').hidden) active.push(USE_CASES.commentCheck);
+        if (!active.length) return Promise.resolve();
+        const providers = new Set(active.map(selectedProvider).filter(Boolean));
         return Promise.all([...providers].map((p) => lookupModels(p, false)));
       }
 
@@ -1480,7 +1532,7 @@
         const unavailable = new Set();
         for (const u of Object.values(USE_CASES)) {
           const p = selectedProvider(u);
-          if (p && modelFailures.get(p.id)?.baseUrl === p.baseUrl) unavailable.add(p.name);
+          if (!u.explicit && p && modelFailures.get(p.id)?.baseUrl === p.baseUrl) unavailable.add(p.name);
           renderModelSelect(u, p);
           showResolved(u, p);
           const notes = [];
@@ -1791,9 +1843,15 @@
       function fillComments(s) {
         $('commentsEnabled').checked = s.commentsEnabled === true;
         $('commentsSavedState').textContent = s.commentsEnabled ? copy.settingsCommentsOn : copy.settingsCommentsOff;
+        const badge = $('commentsStateBadge');
+        if (badge) {
+          badge.textContent = s.commentsEnabled ? copy.settingsStateOn : copy.settingsStateOff;
+          badge.className = 'status-badge ' + (s.commentsEnabled ? 'status-published' : 'status-draft');
+        }
         $('commentSpamWords').value = SettingsCommentCheck.formatWords(s.commentSpamWords);
         commentSpamWordsDefault = Array.isArray(s.commentSpamWordsDefault) ? s.commentSpamWordsDefault : null;
         $('commentSpamWordsReset').disabled = commentSpamWordsDefault === null;
+        $('saveComments').disabled = false;
         AdminField.valid($('commentSpamWords'));
         showSpamWordsCount();
         commentDraft.clean();
@@ -1806,6 +1864,7 @@
         $('importRetries').value = s.importRetries ?? 3;
         // Reflects the saved schedule, not an unsaved choice in the select.
         $('backupOffWarning').hidden = (s.backupSchedule || 'off') !== 'off';
+        $('save').disabled = false;
         siteDraft.clean();
       }
 
@@ -1822,6 +1881,7 @@
       const ROUTING_FIELDS = ['routingCarUrl', 'routingBikeUrl', 'routingFootUrl'];
       function fillRouting(s) {
         for (const field of ROUTING_FIELDS) $(field).value = typeof s[field] === 'string' ? s[field] : '';
+        $('saveRouting').disabled = false;
         routingDraft.clean();
       }
       $('saveRouting').addEventListener('click', async () => {
@@ -1941,9 +2001,15 @@
       function renderCommentCheckState() {
         const s = commentCheckSaved;
         const provider = s && s.providerId ? providerById(s.providerId) : null;
-        $('commentCheckState').textContent = !s ? '' : s.enabled && provider
+        const active = Boolean(s && s.enabled && provider);
+        $('commentCheckState').textContent = !s ? '' : active
           ? checkText('settingsCommentCheckStateOn', { provider: provider.name, model: s.model, limit: s.limit })
           : copy.settingsCommentCheckStateOff;
+        const badge = $('commentCheckStateBadge');
+        if (badge) {
+          badge.textContent = !s ? '' : active ? copy.settingsStateOn : copy.settingsStateOff;
+          badge.className = 'status-badge ' + (active ? 'status-published' : 'status-draft');
+        }
       }
 
       function showCommentCheckPromptCount() {
@@ -2366,9 +2432,13 @@
         for (const f of files) {
           const li = document.createElement('li');
           const a = document.createElement('a');
+          a.className = 'settings-file-name';
           a.href = '/backups/' + encodeURIComponent(f.name);
-          a.textContent = f.name + ' (' + Math.round(f.size / 1024) + ' kB)';
-          li.appendChild(a);
+          a.textContent = f.name;
+          const size = document.createElement('span');
+          size.className = 'settings-file-meta';
+          size.textContent = formatBytes(f.size);
+          li.append(a, size);
           ul.appendChild(li);
         }
       }
@@ -2435,27 +2505,33 @@
       $('publicationRefresh').textContent = PublicationState.text('refresh');
       $('publicationRefresh').addEventListener('click', () => publicationRefresh.refresh());
       $('rebuild').addEventListener('click', async () => {
+        if (settingsRebuild && settingsRebuild.isBusy()) return;
         const ok = await AdminConfirm.ask({
           title: 'Rebuild the live site?',
           body: 'This rebuilds the public journal from the current published content. It can take several minutes. Live pages stay unchanged until the rebuild finishes.',
           confirmLabel: 'Rebuild', tone: 'publish',
         });
-        if (!ok) return;
+        if (!ok || (settingsRebuild && settingsRebuild.isBusy())) return;
         const btn = $('rebuild');
         const restore = AdminFocus.hold(btn);
-        btn.disabled = true;
+        const startedAt = settingsRebuild ? settingsRebuild.currentGeneration() : undefined;
+        if (settingsRebuild) settingsRebuild.setBusy(true);
+        else btn.disabled = true;
         publicationRefresh.beginAction();
         $('out').textContent = 'Rebuilding the site — this takes a minute…';
         try {
           const res = await fetch('/rebuild', { method: 'POST' });
           if (res.status === 401) { location.href = '/login'; return; }
           const r = await res.json().catch(() => ({}));
-          if (res.ok && typeof r.ok === 'boolean') BuildReporting.renderOutcome($('out'), 'rebuild', r);
-          else $('out').textContent = BuildReporting.text('unknown');
+          if (res.ok && typeof r.ok === 'boolean') {
+            BuildReporting.renderOutcome($('out'), 'rebuild', r);
+            if (r.ok && settingsRebuild) settingsRebuild.clearNeeded(startedAt);
+          } else $('out').textContent = BuildReporting.text('unknown');
         } catch (e) {
           $('out').textContent = BuildReporting.text('unknown');
         } finally {
-          btn.disabled = false;
+          if (settingsRebuild) settingsRebuild.setBusy(false);
+          else btn.disabled = false;
           publicationRefresh.endAction();
           restore();
         }
@@ -2470,7 +2546,14 @@
         const publicationActions = {
           beginAction: () => publicationRefresh.beginAction(),
           endAction: () => publicationRefresh.endAction(),
+          markRebuildNeeded: () => settingsRebuild && settingsRebuild.markNeeded(),
+          clearRebuildNeeded: (since) => settingsRebuild && settingsRebuild.clearNeeded(since),
+          rebuildGeneration: () => (settingsRebuild ? settingsRebuild.currentGeneration() : undefined),
         };
+        if (window.SettingsRebuild) {
+          settingsRebuild = SettingsRebuild.init(publicationActions);
+          settingsRebuild.syncTab(activeTab);
+        }
         SettingsIdentity.init(publicationActions);
         SettingsNavigation.init(publicationActions);
         SettingsLanguage.init(publicationActions);

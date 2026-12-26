@@ -32,13 +32,17 @@ Die Website und die Bilder werden bei {{hosting_provider}} in {{hosting_country}
 Beim Lesen dieser Website werden keine Cookies gesetzt. Wenn du die Darstellung auf hell oder dunkel umstellst, wird diese Auswahl nur in deinem Browser gespeichert. Du kannst sie dort jederzeit löschen.
 
 {{#statistics}}
+Wenn du die detaillierte Statistik erlaubst oder ablehnst, speichert dein Browser nur deine Entscheidung und ihr Ablaufdatum für sechs Monate im lokalen Speicher. Du kannst den Eintrag löschen oder deine Wahl unten auf der Seite unter «Statistik-Einstellungen» ändern.
+
 ## Besucherstatistik
 
-Diese Website zählt Besuche mit einer eigenen, im System eingebauten Statistik. Sie kommt ohne Cookies aus, und es gehen keine Daten an Werbe- oder Analysedienste.
+Der Server zählt täglich die Aufrufe je Seite und Sprache sowie die Gesamtzahl nicht gefundener Seiten ohne deren Adressen. Diese Zähler bleiben dauerhaft gespeichert, ohne einzelne Besuchseinträge oder Besucherkennungen. Sie funktionieren auch ohne JavaScript und wenn du die detaillierte Statistik ablehnst.
 
-Gespeichert werden die aufgerufene Seite, die Website, von der du kommst, Kampagnen-Angaben im Link, das ungefähre Herkunftsland sowie Gerätetyp, Browser und Betriebssystem. Die IP-Adresse wird nur kurz verarbeitet und nicht in der Statistik gespeichert. Um Besuche eines Tages zu zählen, wird daraus zusammen mit einem Zufallswert ein Prüfwert (Hash) gebildet. Der Zufallswert wird täglich ersetzt und gelöscht, sodass sich Besuche nicht über mehrere Tage verbinden lassen.
+Nur wenn du «Erlauben» wählst, werden zusätzlich die aufgerufene Seite, die verweisende Domain, Kampagnenangaben im Link, das ungefähre Land, Gerätetyp, Browser und Betriebssystem erfasst. Um Besucher innerhalb eines Tages zu unterscheiden, bildet der Server aus IP-Adresse, Browserkennung, Website-Adresse und einem täglich wechselnden Zufallswert einen Prüfwert. Die Statistik speichert weder die IP-Adresse im Klartext noch eine Besucherkennung im Browser.
 
-Einzelne Einträge werden nach {{statistics_retention_days}} Tagen gelöscht. Danach bleiben nur Tagessummen. Wenn dein Browser «Do Not Track» oder «Global Privacy Control» sendet, wirst du nicht gezählt.
+Einzelne Besuchseinträge werden nach {{statistics_retention_days}} Tagen gelöscht. Zusammengefasste Zahlen und fehlerhafte Links ohne Abfrageparameter mit Anzahl und letztem Aufruf bleiben ohne Besucherkennung erhalten. Es gehen keine Daten an externe Analysedienste.
+
+Schliessen oder Ignorieren bedeutet keine Zustimmung. Ein Widerruf beendet die künftige detaillierte Erfassung, nicht die einfache Zählung. Er ändert nichts an der Rechtmässigkeit der bisherigen Verarbeitung. Erhält der Server «Do Not Track» oder «Global Privacy Control», entfallen beide Messungen.
 {{/statistics}}
 
 {{#comments}}
@@ -76,7 +80,11 @@ Du kannst Auskunft über deine Daten verlangen, sie berichtigen oder löschen la
 Du kannst dich ausserdem an die zuständige Aufsichtsbehörde wenden: {{supervisory_authority}}.
 
 {{#gdpr}}
-Soweit die Datenschutz-Grundverordnung der EU gilt, stützt sich die Verarbeitung auf das berechtigte Interesse an einem sicheren und funktionierenden Betrieb der Website (Art. 6 Abs. 1 Bst. f DSGVO). Du kannst dich auch bei der Aufsichtsbehörde an deinem Wohnort beschweren.
+Soweit die Datenschutz-Grundverordnung der EU gilt, beruht der sichere und zuverlässige Betrieb der Website auf berechtigten Interessen (Art. 6 Abs. 1 Bst. f DSGVO). Du kannst dich auch bei der Aufsichtsbehörde an deinem Wohnort beschweren.
+{{#statistics}}
+
+Die detaillierte Statistik beruht auf deiner Einwilligung (Art. 6 Abs. 1 Bst. a DSGVO). Soweit die einfache Zählung personenbezogene Daten verarbeitet, dient sie dem berechtigten Interesse, die Nutzung der Website zu verstehen (Art. 6 Abs. 1 Bst. f DSGVO).
+{{/statistics}}
 {{/gdpr}}
 
 ## Änderungen

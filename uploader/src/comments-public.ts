@@ -87,9 +87,9 @@ export function toPublic(c: PublicComment, postedLocale: Locale): PublicCommentJ
  */
 function httpUrl(value: unknown, originOnly: boolean): URL | null {
   if (typeof value !== 'string' || /[\s\p{C}\\]/u.test(value)) return null;
-  const match = /^https?:\/\/([^/?#]+)(.*)$/i.exec(value);
+  const match = /^https?:\/\/([^/?#]+)([/?#].*)?$/i.exec(value);
   if (!match || !/^(?:\[[\da-f:.]+\]|[^:@%[\]]+)(?::\d+)?$/i.test(match[1]!)) return null;
-  if (originOnly && match[2] !== '' && match[2] !== '/') return null;
+  if (originOnly && match[2] !== undefined && match[2] !== '/') return null;
   try {
     const url = new URL(value);
     return url.hostname && !url.username && !url.password ? url : null;

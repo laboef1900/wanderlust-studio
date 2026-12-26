@@ -44,6 +44,7 @@ async function page(options: {
   const requests: Request[] = [];
   const confirms: unknown[] = [];
   const lifecycle: string[] = [];
+  let rebuildNeeded = 0;
   const events = new EventTarget();
   const context: Record<string, unknown> = {
     addEventListener: events.addEventListener.bind(events),
@@ -78,8 +79,12 @@ async function page(options: {
   vm.runInContext(readFileSync('public/settings-drafts.js', 'utf8'), context);
   vm.runInContext(source, context);
   // The production script's public entry point, invoked after the auth gate.
-  const controller = context.SettingsIdentity as { init(publication: { beginAction(): void; endAction(): void }): Promise<void> };
-  await controller.init({ beginAction: () => { lifecycle.push('begin'); }, endAction: () => { lifecycle.push('end'); } });
+  const controller = context.SettingsIdentity as { init(publication: { beginAction(): void; endAction(): void; markRebuildNeeded?(): void }): Promise<void> };
+  await controller.init({
+    beginAction: () => { lifecycle.push('begin'); },
+    endAction: () => { lifecycle.push('end'); },
+    markRebuildNeeded: () => { rebuildNeeded += 1; },
+  });
   const submit = async () => { el('identityForm').fire('submit'); await settle(); };
   const edit = (id: string, value: string) => { el(id).value = value; el(id).fire('input'); };
   const choose = (role: string, files = [new File(['image'], 'chosen.png', { type: 'image/png' })]) => {
@@ -96,7 +101,7 @@ async function page(options: {
   };
   /** The inline error line AdminField placed directly under a field. */
   const errorOf = (id: string) => h.document.getElementById(id + 'Error');
-  const h = { el, edit, submit, choose, click, requests, confirms, document, lifecycle, leave, errorOf };
+  const h = { el, edit, submit, choose, click, requests, confirms, document, lifecycle, leave, errorOf, rebuildNeeded: () => rebuildNeeded };
   return h;
 }
 
@@ -330,30 +335,17 @@ describe('Site identity settings form', () => {
     expect(h.el('identityAddLink').disabled).toBe(false);
   });
 
-  it('rebuilds only on explicit confirmation and preserves unsaved inputs', async () => {
-    const h = await page({ route: () => Response.json({ ok: true, release: '1793000000000-1-0001', liveRelease: null }) });
-    h.edit('identitySiteName', 'Not saved');
-    h.el('identityRebuild').click();
-    await vi.waitFor(() => {
-      expect(h.lifecycle).toEqual(['begin', 'request', 'end']);
-    });
-    expect(h.requests[1]).toEqual({ url: '/rebuild', method: 'POST', body: undefined });
-    expect(h.confirms).toHaveLength(1);
-    expect(h.el('identitySiteName').value).toBe('Not saved');
-    expect(h.el('identityStatus').textContent).toContain(ui.en['admin.build.built']);
-    expect(h.el('identityStatus').textContent).toContain(ui.en['admin.build.noLive']);
-    expect(h.requests).toHaveLength(2); // the shared Settings refresh owns status reads
-  });
-
-  it('reports a stopped rebuild without exposing diagnostics or urging an unsafe retry', async () => {
-    const h = await page({ route: () => Response.json({ ok: false, code: 'build_stopped', error: 'SECRET', liveRelease: null }) });
-    h.edit('identitySiteName', 'Unsaved local name');
-    h.el('identityRebuild').click();
-    await settle();
-    expect(h.el('identityStatus').textContent).toContain('storage ownership/shutdown recovery');
-    expect(h.el('identityStatus').textContent).not.toContain('SECRET');
-    expect(h.el('identityStatus').textContent).not.toContain('Retry with Rebuild');
-    expect(h.el('identitySiteName').value).toBe('Unsaved local name');
+  it('signals the consolidated rebuild control after saving identity text or assets and updates asset badges', async () => {
+    const h = await page();
+    expect(h.rebuildNeeded()).toBe(0);
+    expect(h.el('identity-logo-badge').textContent).toBe(copy.settingsAssetDefaultBadge);
+    h.edit('identitySiteName', 'Updated journal');
+    await h.submit();
+    expect(h.rebuildNeeded()).toBe(1);
+    h.choose('logo');
+    await h.click('identity-logo-upload');
+    expect(h.rebuildNeeded()).toBe(2);
+    expect(h.el('identity-logo-badge').textContent).toBe(copy.settingsAssetCustomBadge);
   });
 
   it('invalidates before a pending write and releases refresh after a failed outcome without erasing input', async () => {
@@ -370,11 +362,8 @@ describe('Site identity settings form', () => {
     expect(h.el('identitySiteName').value).toBe('Kept local');
   });
 
-  it('does not invalidate publication reads for cancelled rebuilds or client-side validation refusal', async () => {
+  it('does not invalidate publication reads on client-side validation refusal', async () => {
     const h = await page({ confirm: false });
-    h.el('identityRebuild').click();
-    await settle();
-    expect(h.lifecycle).toEqual([]);
     h.edit('identitySiteName', 'x'.repeat(81));
     await h.submit();
     expect(h.lifecycle).toEqual([]);
@@ -423,7 +412,7 @@ describe('Site identity settings form', () => {
     expect(h.el('identityFields').disabled).toBe(false);
   });
 
-  it('clears the domain to null and shows the neutral linked notice', async () => {
+  it('clears the domain to null and shows the neutral linked notice that focuses the domain field', async () => {
     const h = await page();
     h.edit('identityCanonicalOrigin', '  ');
     await h.submit();
@@ -431,7 +420,9 @@ describe('Site identity settings form', () => {
     expect(h.el('identityCanonicalOrigin').value).toBe('');
     expect(h.el('identityDomainNotice').hidden).toBe(false);
     expect(h.el('identityDomainNoticeText').textContent).toBe(copy.identityDomainUnset);
-    expect(h.el('identityDomainNoticeLink').getAttribute('href')).toBe('/admin/settings.html#identity');
+    expect(h.el('identityDomainNoticeLink').getAttribute('href')).toBe('#identityCanonicalOrigin');
+    h.el('identityDomainNoticeLink').click();
+    expect(h.document.activeElement).toBe(h.el('identityCanonicalOrigin'));
     expect(h.el('identityCanonicalAscii').hidden).toBe(true);
   });
 
@@ -571,7 +562,6 @@ describe('Site identity settings form', () => {
     expect(h.el('identity-logo-fields').disabled).toBe(true);
     expect(h.el('identity-favicon-fields').disabled).toBe(true);
     expect(h.el('identityReload').disabled).toBe(true);
-    expect(h.el('identityRebuild').disabled).toBe(true);
     expect(h.el('identityStatus').textContent).toBe(copy.identityAssetUploading);
     await h.submit();
     await h.click('identity-favicon-remove');

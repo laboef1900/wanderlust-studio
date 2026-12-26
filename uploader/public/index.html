@@ -455,32 +455,46 @@
       }
 
       // The last seven days, admins only. Like the queue it fails on its own
-      // and never blocks the stories above it.
-      function renderStatistics({ enabled, current }) {
+      // and never blocks the stories above it. Overall traffic (counted by the
+      // server) and the detailed history (sent by reader browsers) are two
+      // separate groups and are never added together.
+      function renderStatistics({ enabled, current, traffic }) {
         const root = $('deskStatisticsBody');
         root.textContent = '';
         const period = el('p', 'muted');
         period.textContent = copy.statisticsRange7d;
-        const list = el('ul', 'desk-meta-list');
-        const line = (label, value, note) => {
-          const item = el('li', 'desk-meta-row');
-          const name = el('span', 'desk-meta-label');
-          name.textContent = label;
-          if (note) {
-            const detail = el('span', 'muted');
-            detail.textContent = ' ' + note;
-            name.appendChild(detail);
-          }
-          const amount = el('span', 'desk-statistic');
-          amount.textContent = StatisticsView.number(value);
-          item.appendChild(name);
-          item.appendChild(amount);
-          list.appendChild(item);
-        };
-        line(copy.statisticsViews, current.views);
-        line(copy.statisticsVisitors, current.visitors, copy.statisticsVisitorsSummed);
         root.appendChild(period);
-        root.appendChild(list);
+        const group = (title, lines) => {
+          const caption = el('p', 'muted');
+          caption.textContent = title;
+          const list = el('ul', 'desk-meta-list');
+          for (const [label, value, note] of lines) {
+            const item = el('li', 'desk-meta-row');
+            const name = el('span', 'desk-meta-label');
+            name.textContent = label;
+            if (note) {
+              const detail = el('span', 'muted');
+              detail.textContent = ' ' + note;
+              name.appendChild(detail);
+            }
+            const amount = el('span', 'desk-statistic');
+            amount.textContent = StatisticsView.number(value);
+            item.appendChild(name);
+            item.appendChild(amount);
+            list.appendChild(item);
+          }
+          root.appendChild(caption);
+          root.appendChild(list);
+        };
+        group(copy.statisticsTrafficHeading, [
+          [copy.statisticsViews, traffic.current.views],
+          [copy.statisticsTrafficStoryViews, traffic.current.storyViews],
+          [copy.statisticsTrafficMissing, traffic.current.missing, copy.statisticsTrafficMissingNote],
+        ]);
+        group(copy.statisticsDetailHeading, [
+          [copy.statisticsViews, current.views],
+          [copy.statisticsVisitors, current.visitors, copy.statisticsVisitorsSummed],
+        ]);
         if (!enabled) {
           const off = el('p', 'muted');
           off.textContent = copy.statisticsDeskOff;

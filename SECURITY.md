@@ -399,8 +399,20 @@ read-only storage, return empty 204. The public HTML needs only same-origin scri
 connections; the script is deferred and returns empty when disabled. Its document's
 `strict-origin` referrer policy keeps URL queries out of browser-generated Referer headers.
 
+When enabled, the server counts completed public HTML GETs even after decline, without a
+beacon or device storage. Only daily release paths, public page metadata and counts reach
+the aggregate store. HTML not-found responses contribute a single pathless count per day.
+No IP, user-agent, campaign, referrer, request timestamp or visitor ID goes into this layer.
+The app checks the user agent for bots and respects DNT/GPC request headers. A bounded
+in-memory batch drains independently of delivery; aggregate counts are best effort.
+
+The public journal sends **detailed** statistics only after the reader allows them. The browser remembers
+either decision for six months in local storage. Withdrawal stops future beacons, not server or historical
+counts. This browser preference is not authentication or proof of consent for arbitrary API
+clients; the anonymous write limits and server exclusions still apply independently.
+
 The app ignores session-bearing requests (without looking up the session), bots, empty agents,
-speculative loads, DNT and Global Privacy Control. It uses only Fastify's trusted `req.ip`.
+speculative loads, DNT and Global Privacy Control. Only the detailed layer uses Fastify's trusted `req.ip`.
 Only a daily HMAC, not the address or raw user agent, reaches analytics storage. A new random
 key each Zurich day prevents linking by visitor ID across days. This is **not anonymity**:
 visitors sharing a browser family and network may be counted together; campaign names,

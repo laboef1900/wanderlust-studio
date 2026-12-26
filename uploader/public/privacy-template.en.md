@@ -32,13 +32,17 @@ The website and its images are hosted by {{hosting_provider}} in {{hosting_count
 No cookies are set when you read this website. If you switch the appearance to light or dark, that choice is stored only in your browser. You can delete it there at any time.
 
 {{#statistics}}
+If you allow or decline detailed statistics, your browser remembers only your decision and its expiry date in local storage for six months. You can clear the entry or change your choice under “Statistics preferences” at the bottom of the page.
+
 ## Visitor statistics
 
-This website counts visits with its own built-in statistics. It works without cookies, and no data goes to advertising or analytics services.
+The server counts daily views by page and language and the total number of missing pages without their addresses. These counts are kept indefinitely without individual visit records or visitor identifiers. They work without JavaScript and continue if you decline detailed statistics.
 
-It stores the page you opened, the website you came from, campaign details in the link, your approximate country, and your device type, browser and operating system. Your IP address is processed only briefly and is not stored in the statistics. To count the visits of one day, it is combined with a random value and turned into a hash. The random value is replaced and deleted every day, so visits cannot be linked across several days.
+Only if you choose “Allow” are the page visited, referring domain, campaign details in the link, approximate country, device type, browser and operating system also recorded. To distinguish visitors within a day, the server hashes the IP address, browser user agent, website origin and a random value that changes daily. The statistics do not store plain IP addresses or put visitor identifiers in your browser.
 
-Individual entries are deleted after {{statistics_retention_days}} days. Only daily totals remain after that. If your browser sends "Do Not Track" or "Global Privacy Control", you are not counted.
+Individual visit records are deleted after {{statistics_retention_days}} days. Aggregate figures and broken links without query parameters, including their request count and last occurrence, are retained without visitor identifiers. No data goes to external analytics services.
+
+Closing or ignoring the notice does not give consent. Withdrawal stops future detailed measurement, not basic counting. It does not affect the lawfulness of past processing. If the server receives Do Not Track or Global Privacy Control, both measurements stop.
 {{/statistics}}
 
 {{#comments}}
@@ -76,7 +80,11 @@ You can ask for access to your data, have it corrected or deleted, and object to
 You can also contact the responsible supervisory authority: {{supervisory_authority}}.
 
 {{#gdpr}}
-Where the EU General Data Protection Regulation applies, processing is based on the legitimate interest in running the website securely and reliably (Art. 6(1)(f) GDPR). You can also complain to the supervisory authority where you live.
+Where the EU General Data Protection Regulation applies, secure and reliable website operation is based on legitimate interests (Art. 6(1)(f) GDPR). You can also complain to the supervisory authority where you live.
+{{#statistics}}
+
+Detailed statistics rely on your consent (Art. 6(1)(a) GDPR). Where basic counting involves personal data, it relies on the legitimate interest in understanding website usage (Art. 6(1)(f) GDPR).
+{{/statistics}}
 {{/gdpr}}
 
 ## Changes

@@ -6,7 +6,7 @@ window.SettingsLanguage = (function () {
     let busy = false;
     const draft = SettingsDrafts.watch('language', $('languageMode'), SiteLanguage.text('Tab'));
     function syncSave() {
-      $('saveLanguage').disabled = !loaded || $('languageMode').value === loaded.primary + ':' + loaded.locales.join(',');
+      $('saveLanguage').disabled = busy || !loaded || $('languageMode').value === loaded.primary + ':' + loaded.locales.join(',');
     }
     const status = (text) => { $('languageStatus').textContent = text; };
     function candidate() {
@@ -38,6 +38,12 @@ window.SettingsLanguage = (function () {
       $('languageLock').textContent = loaded.lockedAt
         ? SiteLanguage.text('Locked', { date: AdminFormat.dateTime(loaded.lockedAt) })
         : SiteLanguage.text('Unlocked');
+      const lockedNote = $('languageLockedNote');
+      if (lockedNote) {
+        const copy = EditorCopy[document.documentElement.lang === 'de' ? 'de' : 'en'];
+        lockedNote.textContent = loaded.lockedAt ? copy.languageLockedOptionsNote : '';
+        lockedNote.hidden = !loaded.lockedAt;
+      }
       const secondary = loaded.primary === 'de' ? 'en' : 'de';
       const prepare = $('prepareLanguage');
       prepare.hidden = loaded.locales.includes(secondary);
@@ -54,10 +60,11 @@ window.SettingsLanguage = (function () {
       const restore = AdminFocus.hold($('languageReload'));
       $('languageFields').disabled = true;
       $('languageReload').disabled = true;
+      syncSave();
       status(SiteLanguage.text('Loading'));
       try { paint(await SiteLanguage.get(true)); status(''); }
       catch (error) { status(error.message); }
-      finally { busy = false; $('languageReload').disabled = false; restore(); }
+      finally { busy = false; $('languageReload').disabled = false; syncSave(); restore(); }
     }
     $('languageMode').addEventListener('change', () => {
       $('languageScope').textContent = scope();
@@ -78,8 +85,10 @@ window.SettingsLanguage = (function () {
       const restore = AdminFocus.hold($('saveLanguage'));
       $('languageFields').disabled = true;
       $('languageReload').disabled = true;
+      syncSave();
       try {
         if (!(await AdminConfirm.ask({ title: SiteLanguage.text('ChangeTitle'), body: scope(), confirmLabel: SiteLanguage.text('Save'), tone: 'publish' }))) return;
+        const startedAt = publication.rebuildGeneration ? publication.rebuildGeneration() : undefined;
         mutating = true;
         publication.beginAction();
         status(SiteLanguage.text('Saving'));
@@ -99,6 +108,8 @@ window.SettingsLanguage = (function () {
         }
         paint(body);
         BuildReporting.renderOutcome($('languageStatus'), 'language', body);
+        if (body.build && body.build.ok === false && publication.markRebuildNeeded) publication.markRebuildNeeded();
+        else if (body.build && body.build.ok === true && publication.clearRebuildNeeded) publication.clearRebuildNeeded(startedAt);
       } catch (error) {
         status(BuildReporting.text('unknown'));
       } finally {

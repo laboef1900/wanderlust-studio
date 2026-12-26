@@ -49,56 +49,112 @@
         </div>
         <p id="statsEmpty" class="stats-empty" hidden></p>
 
-        <div id="statsReport" hidden>
+        <section id="statsTraffic" class="stats-part" aria-labelledby="statsTrafficHeading" hidden>
+          <h2 id="statsTrafficHeading" class="stats-part__heading"></h2>
+          <p id="statsTrafficHelp" class="muted"></p>
+          <p id="statsTrafficSince" class="muted"></p>
           <div class="stats-summary">
-          <section class="stats-section" aria-labelledby="statsOverviewHeading">
-            <h2 id="statsOverviewHeading" class="desk-heading"></h2>
-            <div class="stats-scroll">
-              <table id="statsOverview" class="stats-table stats-overview"></table>
-            </div>
-          </section>
-
-          <section id="statsChartSection" class="stats-section" aria-labelledby="statsChartHeading">
-            <h2 id="statsChartHeading" class="desk-heading"></h2>
-            <ul id="statsLegend" class="stats-legend"></ul>
-            <div id="statsChartScroll" class="stats-scroll" role="region" aria-labelledby="statsChartHeading" tabindex="0">
-              <div id="statsChart" class="stats-chart"></div>
-            </div>
-            <details id="statsData" class="help-details stats-data">
-              <summary id="statsDataSummary"></summary>
-              <div id="statsDailyScroll" class="stats-scroll stats-scroll--tall" role="region" aria-labelledby="statsChartHeading" tabindex="0">
-                <table id="statsDaily" class="stats-table" aria-labelledby="statsChartHeading"></table>
+            <section class="stats-section" aria-labelledby="statsTrafficOverviewHeading">
+              <h3 id="statsTrafficOverviewHeading" class="desk-heading"></h3>
+              <div class="stats-scroll">
+                <table id="statsTrafficOverview" class="stats-table stats-overview"></table>
               </div>
-            </details>
-          </section>
+            </section>
+
+            <section id="statsTrafficChartSection" class="stats-section" aria-labelledby="statsTrafficChartHeading">
+              <h3 id="statsTrafficChartHeading" class="desk-heading"></h3>
+              <ul id="statsTrafficLegend" class="stats-legend"></ul>
+              <div id="statsTrafficChartScroll" class="stats-scroll stats-chart-scroll" role="region" aria-labelledby="statsTrafficChartHeading" tabindex="0">
+                <div id="statsTrafficChart" class="stats-chart"></div>
+              </div>
+              <details id="statsTrafficData" class="help-details stats-data">
+                <summary id="statsTrafficDataSummary"></summary>
+                <div id="statsTrafficDailyScroll" class="stats-scroll stats-scroll--tall" role="region" aria-labelledby="statsTrafficChartHeading" tabindex="0">
+                  <table id="statsTrafficDaily" class="stats-table" aria-labelledby="statsTrafficChartHeading"></table>
+                </div>
+              </details>
+            </section>
           </div>
 
-          <section class="stats-section" aria-labelledby="statsStoriesHeading">
-            <h2 id="statsStoriesHeading" class="desk-heading"></h2>
-            <p id="statsStoriesHelp" class="muted"></p>
-            <div id="statsStories"></div>
+          <section class="stats-section" aria-labelledby="statsTrafficStoriesHeading">
+            <h3 id="statsTrafficStoriesHeading" class="desk-heading"></h3>
+            <p id="statsTrafficStoriesHelp" class="muted"></p>
+            <div id="statsTrafficStories"></div>
           </section>
 
           <div class="stats-groups">
-            <section class="stats-section" aria-labelledby="statsSourcesHeading">
-              <h2 id="statsSourcesHeading" class="desk-heading"></h2>
-              <div id="statsSources"></div>
+            <section class="stats-section" aria-labelledby="statsTrafficLanguagesHeading">
+              <h3 id="statsTrafficLanguagesHeading" class="desk-heading"></h3>
+              <div id="statsTrafficLanguages"></div>
             </section>
-            <section class="stats-section" aria-labelledby="statsCountriesHeading">
-              <h2 id="statsCountriesHeading" class="desk-heading"></h2>
-              <div id="statsCountries"></div>
+            <section class="stats-section" aria-labelledby="statsTrafficJourneysHeading">
+              <h3 id="statsTrafficJourneysHeading" class="desk-heading"></h3>
+              <div id="statsTrafficJourneys"></div>
             </section>
-            <section class="stats-section" aria-labelledby="statsDevicesHeading">
-              <h2 id="statsDevicesHeading" class="desk-heading"></h2>
-              <div id="statsDevices"></div>
+            <section class="stats-section" aria-labelledby="statsTrafficDestinationsHeading">
+              <h3 id="statsTrafficDestinationsHeading" class="desk-heading"></h3>
+              <div id="statsTrafficDestinations"></div>
             </section>
           </div>
-        </div>
+        </section>
 
-        <section id="statsBrokenSection" class="stats-section" aria-labelledby="statsBrokenHeading" hidden>
-          <h2 id="statsBrokenHeading" class="desk-heading"></h2>
-          <p id="statsBrokenHelp" class="muted"></p>
-          <div id="statsBroken"></div>
+        <section id="statsDetail" class="stats-part" aria-labelledby="statsDetailHeading" hidden>
+          <h2 id="statsDetailHeading" class="stats-part__heading"></h2>
+          <p id="statsDetailHelp" class="muted"></p>
+          <p id="statsCoverage" class="stats-coverage" hidden></p>
+          <p id="statsDetailEmpty" class="muted" hidden></p>
+
+          <div id="statsReport" hidden>
+            <div class="stats-summary">
+              <section class="stats-section" aria-labelledby="statsOverviewHeading">
+                <h3 id="statsOverviewHeading" class="desk-heading"></h3>
+                <div class="stats-scroll">
+                  <table id="statsOverview" class="stats-table stats-overview"></table>
+                </div>
+              </section>
+
+              <section id="statsChartSection" class="stats-section" aria-labelledby="statsChartHeading">
+                <h3 id="statsChartHeading" class="desk-heading"></h3>
+                <ul id="statsLegend" class="stats-legend"></ul>
+                <div id="statsChartScroll" class="stats-scroll stats-chart-scroll" role="region" aria-labelledby="statsChartHeading" tabindex="0">
+                  <div id="statsChart" class="stats-chart"></div>
+                </div>
+                <details id="statsData" class="help-details stats-data">
+                  <summary id="statsDataSummary"></summary>
+                  <div id="statsDailyScroll" class="stats-scroll stats-scroll--tall" role="region" aria-labelledby="statsChartHeading" tabindex="0">
+                    <table id="statsDaily" class="stats-table" aria-labelledby="statsChartHeading"></table>
+                  </div>
+                </details>
+              </section>
+            </div>
+
+            <section class="stats-section" aria-labelledby="statsStoriesHeading">
+              <h3 id="statsStoriesHeading" class="desk-heading"></h3>
+              <p id="statsStoriesHelp" class="muted"></p>
+              <div id="statsStories"></div>
+            </section>
+
+            <div class="stats-groups">
+              <section class="stats-section" aria-labelledby="statsSourcesHeading">
+                <h3 id="statsSourcesHeading" class="desk-heading"></h3>
+                <div id="statsSources"></div>
+              </section>
+              <section class="stats-section" aria-labelledby="statsCountriesHeading">
+                <h3 id="statsCountriesHeading" class="desk-heading"></h3>
+                <div id="statsCountries"></div>
+              </section>
+              <section class="stats-section" aria-labelledby="statsDevicesHeading">
+                <h3 id="statsDevicesHeading" class="desk-heading"></h3>
+                <div id="statsDevices"></div>
+              </section>
+            </div>
+          </div>
+
+          <section id="statsBrokenSection" class="stats-section" aria-labelledby="statsBrokenHeading" hidden>
+            <h3 id="statsBrokenHeading" class="desk-heading"></h3>
+            <p id="statsBrokenHelp" class="muted"></p>
+            <div id="statsBroken"></div>
+          </section>
         </section>
       </div>
     </main>
@@ -121,6 +177,7 @@
       const LIST_LIMIT = 8;
       const SOURCES = { search: 'statisticsSourceSearch', social: 'statisticsSourceSocial', direct: 'statisticsSourceDirect', other: 'statisticsOther' };
       const DEVICES = { desktop: 'statisticsDeviceDesktop', mobile: 'statisticsDeviceMobile', tablet: 'statisticsDeviceTablet', other: 'statisticsOther' };
+      const LANGUAGES = { de: 'statisticsLanguageDe', en: 'statisticsLanguageEn' };
 
       function el(tag, className, content) {
         const node = document.createElement(tag);
@@ -160,7 +217,14 @@
       const LABELS = {
         statsTitle: 'statisticsTitle', statsLede: 'statisticsLede', statsRangeLabel: 'statisticsRange',
         statsCsv: 'statisticsCsv', statsTrackingHeading: 'statisticsTrackingHeading',
-        statsTrackingHelp: 'statisticsTrackingHelp', statsOverviewHeading: 'statisticsOverview', statsChartHeading: 'statisticsChartDaily',
+        statsTrackingHelp: 'statisticsTrackingHelp',
+        statsTrafficHeading: 'statisticsTrafficHeading', statsTrafficHelp: 'statisticsTrafficHelp',
+        statsTrafficOverviewHeading: 'statisticsOverview', statsTrafficChartHeading: 'statisticsChartDaily',
+        statsTrafficDataSummary: 'statisticsTable', statsTrafficStoriesHeading: 'statisticsStories',
+        statsTrafficStoriesHelp: 'statisticsStoriesHelp', statsTrafficLanguagesHeading: 'statisticsTrafficLanguages',
+        statsTrafficJourneysHeading: 'statisticsTrafficJourneys', statsTrafficDestinationsHeading: 'statisticsTrafficDestinations',
+        statsDetailHeading: 'statisticsDetailHeading', statsDetailHelp: 'statisticsDetailHelp',
+        statsOverviewHeading: 'statisticsOverview', statsChartHeading: 'statisticsChartDaily',
         statsDataSummary: 'statisticsTable', statsStoriesHeading: 'statisticsStories',
         statsStoriesHelp: 'statisticsStoriesHelp', statsSourcesHeading: 'statisticsSources',
         statsCountriesHeading: 'statisticsCountries', statsDevicesHeading: 'statisticsDevices',
@@ -231,34 +295,45 @@
       });
 
       // ---- report ---------------------------------------------------------
-      const hasViews = () => report.current.views > 0 || report.previous.views > 0 || report.daily.some((day) => day.views > 0);
+      // Two parts that are never added together: `report.traffic` is counted by
+      // the server for every eligible request; the rest is the detailed history.
+      const hasDetail = () => report.current.views > 0 || report.previous.views > 0 || report.daily.some((day) => day.views > 0);
+      const hasTraffic = () => {
+        const { current, previous, daily } = report.traffic;
+        return [current, previous].some((part) => part.views > 0 || part.missing > 0)
+          || daily.some((day) => day.views > 0 || day.missing > 0);
+      };
 
       function renderEmpty() {
-        const empty = report !== null && !hasViews();
+        const empty = report !== null && !hasDetail() && !hasTraffic();
         $('statsEmpty').hidden = !empty;
         $('statsEmpty').textContent = empty ? copy[tracking ? 'statisticsEmpty' : 'statisticsEmptyOff'] : '';
       }
 
-      function renderOverview() {
-        const { current, previous } = report;
+      /** The comparison table: this period, the previous one and the change, one column per figure. */
+      function renderComparison(node, caption, columns, current, previous) {
         const name = (prefix) => copy['statistics' + prefix + reportRange];
         const figures = (label, totals, className) => row(
-          th(label, 'row'), td(number(totals.views), className), td(number(totals.visitors), className));
-        const changes = row(th(copy.statisticsChange, 'row'),
-          td(StatisticsView.changeText(current.views, previous.views, copy.statisticsChangeNone), 'num'),
-          td(StatisticsView.changeText(current.visitors, previous.visitors, copy.statisticsChangeNone), 'num'));
-        const node = $('statsOverview');
-        node.replaceChildren(el('caption', 'visually-hidden', copy.statisticsOverviewCaption), el('thead'), el('tbody'));
+          th(label, 'row'), ...columns.map((column) => td(number(totals[column.key]), className)));
+        node.replaceChildren(el('caption', 'visually-hidden', caption), el('thead'), el('tbody'));
         node.children[1].append(row(
-          th(copy.statisticsRange, 'col', 'visually-hidden'), th(copy.statisticsViews, 'col', 'num'),
-          noted(copy.statisticsVisitors, copy.statisticsVisitorsSummed, 'num')));
-        node.children[2].append(
-          figures(name('Range'), current, 'num stats-current'), figures(name('Previous'), previous, 'num'), changes);
+          th(copy.statisticsRange, 'col', 'visually-hidden'),
+          ...columns.map((column) => (column.note ? noted(column.label, column.note, 'num') : th(column.label, 'col', 'num')))));
+        node.children[2].append(figures(name('Range'), current, 'num stats-current'));
+        if (previous) {
+          const changes = row(th(copy.statisticsChange, 'row'), ...columns.map((column) => td(
+            StatisticsView.changeText(current[column.key], previous[column.key], copy.statisticsChangeNone), 'num')));
+          node.children[2].append(figures(name('Previous'), previous, 'num'), changes);
+        }
       }
 
-      function renderChart() {
-        const data = report.daily;
-        $('statsChartSection').hidden = data.length === 0;
+      /**
+       * One bar per day. A `plotted` series is drawn, the first as the wide
+       * neutral bar and a second as the narrow accent bar inside it; every
+       * series is a column of the table that carries the same values.
+       */
+      function drawChart(ids, data, series, pointText) {
+        $(ids.section).hidden = data.length === 0;
         if (!data.length) return;
 
         const swatch = (kind, label) => {
@@ -266,7 +341,8 @@
           item.append(el('span', 'stats-swatch stats-swatch--' + kind), label);
           return item;
         };
-        $('statsLegend').replaceChildren(swatch('views', copy.statisticsViews), swatch('visitors', copy.statisticsVisitors));
+        const plotted = series.filter((item) => item.plotted);
+        $(ids.legend).replaceChildren(...plotted.map((item) => swatch(item.kind, item.label)));
 
         const top = StatisticsView.niceMax(Math.max(...data.map((day) => day.views)));
         const height = (value) => (value > 0 ? 'max(2px, ' + (value / top * 100) + '%)' : '0');
@@ -279,18 +355,16 @@
         data.forEach((day, index) => {
           if (day.views > peak.views) peak = day;
           const column = el('div', 'stats-col');
-          column.title = text('statisticsPointDay', {
-            label: StatisticsView.dayName(day.day), views: number(day.views), visitors: number(day.visitors),
-          });
-          const views = el('span', 'stats-col__views');
-          views.style.height = height(day.views);
-          const visitors = el('span', 'stats-col__visitors');
-          visitors.style.height = height(day.visitors);
-          column.append(views, visitors);
+          column.title = pointText(day);
+          column.append(...plotted.map((item) => {
+            const bar = el('span', 'stats-col__' + item.kind);
+            bar.style.height = height(day[item.key]);
+            return bar;
+          }));
           plot.append(column);
           ticks.append(el('span', 'stats-tick', index % stride === 0 ? StatisticsView.axisLabel(day.day) : ''));
         });
-        const chart = $('statsChart');
+        const chart = $(ids.chart);
         // A year of days does not fit a phone: the chart keeps a readable bar
         // width and scrolls inside its focusable region instead.
         const dense = data.length > 60;
@@ -305,12 +379,34 @@
         }));
         chart.replaceChildren(axis, plot, ticks);
 
-        const values = $('statsDaily');
+        const values = $(ids.values);
         values.replaceChildren(el('thead'), el('tbody'));
-        values.children[0].append(row(
-          th(copy.statisticsColDate, 'col'), th(copy.statisticsViews, 'col', 'num'), th(copy.statisticsVisitors, 'col', 'num')));
+        values.children[0].append(row(th(copy.statisticsColDate, 'col'), ...series.map((item) => th(item.label, 'col', 'num'))));
         values.children[1].append(...data.map((day) => row(
-          th(StatisticsView.dayName(day.day), 'row'), td(number(day.views), 'num'), td(number(day.visitors), 'num'))));
+          th(StatisticsView.dayName(day.day), 'row'), ...series.map((item) => td(number(day[item.key]), 'num')))));
+      }
+
+      const DETAIL_COLUMNS = () => [
+        { key: 'views', label: copy.statisticsViews },
+        { key: 'visitors', label: copy.statisticsVisitors, note: copy.statisticsVisitorsSummed },
+      ];
+      const TRAFFIC_COLUMNS = () => [
+        { key: 'views', label: copy.statisticsViews },
+        { key: 'storyViews', label: copy.statisticsTrafficStoryViews },
+        { key: 'missing', label: copy.statisticsTrafficMissing, note: copy.statisticsTrafficMissingNote },
+      ];
+
+      function renderOverview() {
+        renderComparison($('statsOverview'), copy.statisticsOverviewCaption, DETAIL_COLUMNS(), report.current, report.previous);
+      }
+
+      function renderChart() {
+        drawChart({ section: 'statsChartSection', legend: 'statsLegend', chart: 'statsChart', values: 'statsDaily' }, report.daily, [
+          { key: 'views', kind: 'views', label: copy.statisticsViews, plotted: true },
+          { key: 'visitors', kind: 'visitors', label: copy.statisticsVisitors, plotted: true },
+        ], (day) => text('statisticsPointDay', {
+          label: StatisticsView.dayName(day.day), views: number(day.views), visitors: number(day.visitors),
+        }));
       }
 
       /**
@@ -345,14 +441,14 @@
       const chip = (locale) => el('span', 'stats-chip', locale.toUpperCase());
       const path = (value) => el('span', 'stats-path', value);
 
-      function storyEntry(story, index) {
+      function storyEntry(story, index, prefix) {
         const main = el('tr', 'stats-story');
         const label = StatisticsView.storyLabel(story);
         if (story.languages.length < 2) {
           main.append(th([chip(story.languages[0].locale), ' ', path(label)], 'row'), td(number(story.views), 'num'));
           return { rows: [main] };
         }
-        const ids = story.languages.map((_, position) => 'statsStory' + index + '-' + position);
+        const ids = story.languages.map((_, position) => prefix + index + '-' + position);
         const toggle = el('button', 'stats-toggle');
         toggle.type = 'button';
         toggle.setAttribute('aria-expanded', 'false');
@@ -376,11 +472,11 @@
         return { rows: [main, ...details], collapse: () => open(false) };
       }
 
-      function renderStories() {
-        const root = $('statsStories');
-        if (!report.stories.length) { root.replaceChildren(el('p', 'muted', copy.statisticsStoriesEmpty)); return; }
-        const entries = report.stories.map(storyEntry);
-        fill(root, table('statsStoriesHeading', [th(copy.statisticsColPage, 'col'), th(copy.statisticsViews, 'col', 'num')],
+      function renderStories(rootId, headingId, prefix, stories) {
+        const root = $(rootId);
+        if (!stories.length) { root.replaceChildren(el('p', 'muted', copy.statisticsStoriesEmpty)); return; }
+        const entries = stories.map((story, index) => storyEntry(story, index, prefix));
+        fill(root, table(headingId, [th(copy.statisticsColPage, 'col'), th(copy.statisticsViews, 'col', 'num')],
           entries.flatMap((entry) => entry.rows)), entries, STORY_LIMIT);
       }
 
@@ -414,14 +510,48 @@
           entries.flatMap((entry) => entry.rows)), entries, LIST_LIMIT);
       }
 
-      function renderReport() {
-        renderTracking();
-        renderEmpty();
-        $('statsReport').hidden = !hasViews();
-        if (hasViews()) {
+      function renderTraffic() {
+        const traffic = report.traffic;
+        $('statsTraffic').hidden = !hasTraffic();
+        if (!hasTraffic()) return;
+        $('statsTrafficSince').hidden = traffic.since === null;
+        $('statsTrafficSince').textContent = traffic.since === null
+          ? '' : text('statisticsTrafficSince', { since: StatisticsView.dayName(traffic.since) });
+        renderComparison($('statsTrafficOverview'), copy.statisticsTrafficCaption, TRAFFIC_COLUMNS(), traffic.current,
+          traffic.comparable ? traffic.previous : null);
+        const measuredDays = traffic.daily.filter(day => day.day >= traffic.since);
+        drawChart({ section: 'statsTrafficChartSection', legend: 'statsTrafficLegend', chart: 'statsTrafficChart', values: 'statsTrafficDaily' }, measuredDays, [
+          { key: 'views', kind: 'views', label: copy.statisticsViews, plotted: true },
+          { key: 'missing', label: copy.statisticsTrafficMissing },
+        ], (day) => text('statisticsTrafficPointDay', {
+          label: StatisticsView.dayName(day.day), views: number(day.views), missing: number(day.missing),
+        }));
+        renderStories('statsTrafficStories', 'statsTrafficStoriesHeading', 'statsTrafficStory', traffic.stories);
+        renderGroup('statsTrafficLanguages', 'statsTrafficLanguagesHeading', traffic.languages, copy.statisticsColLanguage,
+          (name) => (LANGUAGES[name] ? copy[LANGUAGES[name]] : name));
+        renderGroup('statsTrafficJourneys', 'statsTrafficJourneysHeading', traffic.journeys, copy.statisticsColJourney,
+          (name) => path(StatisticsView.readablePath(name)));
+        renderGroup('statsTrafficDestinations', 'statsTrafficDestinationsHeading', traffic.destinations, copy.statisticsColDestination,
+          (name) => path(StatisticsView.readablePath(name)));
+      }
+
+      /** Detailed history may be empty while overall traffic is not, and the other way round. */
+      function renderDetail() {
+        const none = !hasDetail() && !hasTraffic();
+        $('statsDetail').hidden = false;
+        $('statsDetailEmpty').hidden = none || hasDetail();
+        $('statsDetailEmpty').textContent = copy.statisticsDetailEmpty;
+        const coverage = StatisticsView.coverage(report);
+        $('statsCoverage').hidden = none;
+        $('statsCoverage').textContent = coverage.percent === null ? copy.statisticsCoverageUnavailable : text('statisticsCoverage', {
+          detail: number(coverage.detail), overall: number(coverage.overall),
+          since: StatisticsView.dayName(coverage.since), percent: coverage.percent,
+        });
+        $('statsReport').hidden = !hasDetail();
+        if (hasDetail()) {
           renderOverview();
           renderChart();
-          renderStories();
+          renderStories('statsStories', 'statsStoriesHeading', 'statsStory', report.stories);
           renderGroup('statsSources', 'statsSourcesHeading', report.sources, copy.statisticsColSource,
             (name) => (SOURCES[name] ? copy[SOURCES[name]] : name));
           renderGroup('statsCountries', 'statsCountriesHeading', report.countries, copy.statisticsColCountry,
@@ -432,18 +562,26 @@
         renderBroken();
       }
 
+      function renderReport() {
+        renderTracking();
+        renderEmpty();
+        renderTraffic();
+        renderDetail();
+      }
+
       function clearReport() {
         report = null;
         reportRange = null;
-        $('statsReport').hidden = true;
-        $('statsEmpty').hidden = true;
-        $('statsBrokenSection').hidden = true;
+        for (const id of ['statsTraffic', 'statsDetail', 'statsReport', 'statsEmpty']) $(id).hidden = true;
       }
 
       // ---- loading --------------------------------------------------------
       function busy(on) {
+        for (const id of ['statsTraffic', 'statsDetail']) {
+          $(id).setAttribute('aria-busy', String(on));
+          $(id).classList.toggle('is-stale', on);
+        }
         $('statsReport').setAttribute('aria-busy', String(on));
-        $('statsReport').classList.toggle('is-stale', on);
         $('statsSkeleton').hidden = !on || report !== null;
       }
 

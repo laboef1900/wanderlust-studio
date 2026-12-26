@@ -20,8 +20,12 @@ export function optedOut(req: FastifyRequest): boolean {
     || [h.purpose, h['sec-purpose'], h['x-purpose'], h['x-moz']].some(value => value && /prefetch|prerender/i.test(String(value)));
 }
 
+export function eligibleAgent(ua: string): boolean {
+  return ua.length <= 1024 && !!ua.trim() && !isbot(ua);
+}
+
 export function classifyAgent(ua: string): Pick<PageView, 'device' | 'browser' | 'os'> | null {
-  if (!ua.trim() || ua.length > 1024 || isbot(ua)) return null;
+  if (!eligibleAgent(ua)) return null;
   const { browser, os, platform } = parse(ua);
   const device = platform.type;
   if (device === 'bot') return null;
@@ -63,14 +67,20 @@ function campaign(value: unknown): string | null | undefined {
 }
 
 type Beacon = Pick<PageView, 'path' | 'referrer' | 'utmSource' | 'utmMedium' | 'utmCampaign' | 'source'>;
-export function parseBeacon(raw: unknown, site: string): Beacon | null {
-  const data: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  if (!isPlainObject(data) || Object.keys(data).some(key => !Object.hasOwn(fields, key)) || typeof data.path !== 'string') return null;
-  const path = data.path.split(/[?#]/, 1)[0]!;
+export function publicAnalyticsPath(url: string): string | null {
+  const path = url.split(/[?#]/, 1)[0]!;
   if (!path.startsWith('/') || path.length > 512 || path.includes('//')) return null;
   const decoded = decodeURIComponent(path);
   if (/[/]{2}|[\\?#:@%\p{C}]|(?:^|\/)\.{1,2}(?:\/|$)/u.test(decoded) || address.test(decoded)
     || /^\/(?:admin|preview|api|posts|pages|login|setup)(?:\/|$)/i.test(decoded) || decoded === '/404.html') return null;
+  return path;
+}
+
+export function parseBeacon(raw: unknown, site: string): Beacon | null {
+  const data: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (!isPlainObject(data) || Object.keys(data).some(key => !Object.hasOwn(fields, key)) || typeof data.path !== 'string') return null;
+  const path = publicAnalyticsPath(data.path);
+  if (!path) return null;
 
   let referrer: string | null = null;
   if (data.referrer != null && data.referrer !== '') {

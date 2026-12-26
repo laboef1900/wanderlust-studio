@@ -5,6 +5,7 @@ import '@fontsource/ibm-plex-mono/600.css';
 import '../styles/global.css';
 import Nav from '../components/Nav.astro';
 import Footer from '../components/Footer.astro';
+import StatisticsConsent from '../components/StatisticsConsent.astro';
 import { useTranslations, type Locale } from '../i18n/ui';
 import { imageOrigin, largestVariant } from '../lib/images';
 import type { SeoImage } from '../lib/seo';
@@ -66,6 +67,7 @@ const shikiStyle = `<style>${SHIKI_CSS}</style>`;
   <head>
     <meta charset="utf-8" />
     <meta name="referrer" content="strict-origin" />
+    <script is:inline defer src="/statistics-consent.js"></script>
     <script is:inline defer src="/api/analytics.js" data-missing={Astro.props.notFound ? '1' : undefined}></script>
     <script is:inline src="/appearance.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -137,5 +139,6 @@ const shikiStyle = `<style>${SHIKI_CSS}</style>`;
     <Nav locale={locale} alternates={alternates} items={navigation.header} />
     <main id="main-content" class="flex-1"><slot /></main>
     <Footer locale={locale} items={navigation.footer} legal={navigation.legal} />
+    <StatisticsConsent locale={locale} />
   </body>
 </html>
