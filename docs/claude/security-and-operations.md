@@ -12,6 +12,8 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
   covered by a **recorded exception** (waived rule, reason, risk, compensating controls, approver,
   review by 2027-03-14) in `docs/superpowers/specs/2026-09-14-comments-design.md`. Raise to L2 at
   the first of: reader accounts, email/notifications, or comments on a non-trip surface.
+  Optional statistics add daily pseudonymous identifiers and traffic metadata. Treat them as
+  reader data, not public content. See the 2026-12-26 private statistics spec for retention.
 - **RASP:** deliberately **not enabled**. In-process attack detection/blocking was considered and
   declined — it adds a dependency and runtime overhead to a single-container, single-admin
   deployment whose exposure is already narrowed by session auth, rate limiting, and one published
@@ -21,7 +23,7 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
 
 - **Authentication** — All mutating app endpoints require a valid session (HttpOnly cookie;
   username/password accounts in Postgres). The only exceptions are `POST /login`, first-run
-  `POST /setup` (guarded by a zero-users check, a setup lock, and the login rate limiter), and
+  `POST /setup` (guarded by a zero-users check, a setup lock, and the login rate limiter),
   the public `GET`/`POST /comments` (#206: no session preHandler by design, Origin equality,
   signed single-use token, honeypot, dedicated limits, pre-moderation — see `SECURITY.md` *Public comments*).
   Never infer safety from the HTTP method.

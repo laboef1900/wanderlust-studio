@@ -23,6 +23,7 @@ window.WriteRecovery = (function () {
         const row = post[locale];
         return row?.locale === locale && typeof row.omitted === 'boolean'
           && ['slug', 'title', 'excerpt', 'country', 'bodyMarkdown'].every(field => typeof row[field] === 'string')
+          && (row.seoTitle === undefined || typeof row.seoTitle === 'string')
           && object(row.images) && Object.values(row.images).every(image => object(image)
             && Number.isInteger(image.width) && Number.isInteger(image.height)
             && ['alt', 'caption'].every(k => image[k] == null || typeof image[k] === 'string'))

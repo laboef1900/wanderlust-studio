@@ -3,6 +3,8 @@ import { resolveTrustPolicy, type TrustPolicy } from './trusted-proxy.js';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { buildServer } from './server.js';
+import { pgAnalyticsStore } from './analytics-store.js';
+import { scheduleAnalytics } from './analytics-maintenance.js';
 import { createSettingsStore, defaultSettings } from './settings.js';
 import { createPool } from './db.js';
 import { pgUserStore } from './users.js';
@@ -246,6 +248,7 @@ if (bundledDir || bundledHost) {
   console.info(`bundled routing: regions follow the stories (${bundledDir}, host ${bundledHost})`);
 }
 
+const analytics = pgAnalyticsStore(pool);
 const app = buildServer({
   trustProxy: proxyPolicy.trust,
   storageDir,
@@ -256,6 +259,7 @@ const app = buildServer({
   users,
   sessions,
   settings,
+  analytics,
   identityStore,
   onboarding: pgOnboardingStore(pool, owner.isWritable),
   language: posts.language,
@@ -286,6 +290,7 @@ const app = buildServer({
   routingInternalOrigins,
   ...(bundledRouting ? { bundledRouting } : {}),
 });
+const stopAnalytics = scheduleAnalytics(analytics, owner.isWritable);
 
 let quiescing: Promise<void> | undefined;
 let poolEnding: Promise<void> | undefined;

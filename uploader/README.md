@@ -537,6 +537,26 @@ Three consequences worth knowing:
 Irreversible operations (`DELETE /media/items/*`, `PATCH`/`DELETE /media/folders`,
 `POST /media/rescan`) are admin-only.
 
+## Statistics
+
+Tracking starts **off**. After upgrading, publish or rebuild once to add the deferred script
+to the current journal and its 404 page. Review your privacy notice and Traefik logging, then
+open **Statistics** as an admin to turn collection on. Further changes take effect without
+rebuilding. Serve the journal and `/api/analytics*` on the same origin; keep the configured
+immediate proxy policy and forward the original Host and protocol.
+
+For country counts, provide your own readable **GeoLite2-Country.mmdb** beside the images
+directory (`/data/GeoLite2-Country.mmdb` by default). Restart the app after adding or replacing
+it. The app never downloads this file. Without it, countries appear as unknown.
+
+The Desk shows seven days. Statistics compares 7 days, 30 days or 12 months including today
+with the preceding period. Days follow Europe/Zurich. A returning reader counts again the
+next day. Expand a story to compare languages. CSV contains daily counts, not visitor IDs.
+Broken links are separate from views and limited to 200 distinct paths a day. Collection
+skips signed-in browsers, bots, DNT and Global Privacy Control. Turning tracking off keeps
+history and daily cleanup running. Raw views expire after 90 calendar days; daily totals stay
+in Postgres and are not included in Studio's content backups.
+
 ## Comment moderation
 
 Rebuild the static blog once on upgrade so the reader form sends its single-use
@@ -912,8 +932,11 @@ gate, and supplies the Review Story drawer's immediate quick checks.
 Await `lintStory({ title, excerpt, markdown, heroSrc, heroAlt })`, or the body-dependent
 `lintHeadings`, `lintAltText`, and `lintInternalLinks` checks. `lintTitle` and
 `lintExcerpt` remain synchronous.
-Title (20–70) and excerpt (100–160) limits use the exact field's JavaScript string length,
-including spaces. The result contains each check, `pass`, and `warningCount` (individual
+The title check counts Unicode code points in the search preview (aim for 30–60),
+including the site-name suffix when the Google title is empty. Review Story also checks
+for matching titles on other stories in the same language, using saved drafts and
+published versions. The excerpt target (100–160) uses the field's JavaScript string length,
+including spaces. The linter result contains each check, `pass`, and `warningCount` (individual
 findings, not categories). Findings have stable `code` values and readable `message`s;
 alt findings identify `target: 'hero' | 'inline' | 'gallery'`. Markdown `line` values are
 **1-indexed**; subtract one for CodeMirror. Hero and document-wide link findings have no line.

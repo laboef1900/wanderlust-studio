@@ -734,6 +734,22 @@ inventory is available. `/wp-content/uploads/*` image URLs are intentionally **n
 (accepted loss — the old URLs carry no post slug, so they cannot be mapped onto the
 `trips/<slug>/…` key scheme, and no mapping table was persisted at import time).
 
+## Reader statistics
+
+The static journal loads a deferred same-origin beacon from the app. Changing the admin-only
+Statistics switch takes effect without a build. Fastify validates the blog origin and checks
+the active release's HTML paths, using that release's language metadata and private publication
+manifest for story attribution. A missing manifest loses attribution, not a page or a build.
+No analytics database query runs on the page-serving path. The optional country lookup reads
+a local MMDB; there are no outgoing requests.
+
+Postgres holds raw views for 90 Zurich calendar days. On startup and at local midnight the app
+expires old visitor salts, rolls up completed days and prunes expired rows. Daily visitor
+counts are distinct within one day only. Permanent daily aggregates cover the chart and
+breakdowns; missing hits are counted separately by day and path. This operational history
+stays with the database, outside portable content dumps and restores. See
+[the collection boundary](SECURITY.md#optional-reader-statistics).
+
 ## Waypoint location lookup
 
 The editor's **Find coordinates** action calls authenticated `POST /geocode`.
@@ -808,7 +824,7 @@ with a line along roads. Data and flow:
   (`site/src/lib/public-stop-route.ts`, strict Zod); `tripGeometry` drops via stops and prefers a
   track; the mini-map draws road runs like a GPX track and straight runs dashed, with OSM
   attribution on the route source. No routing request happens at build or in the browser.
-- **Backups** v15, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
+- **Backups** v16, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
 
 Spec: `docs/superpowers/specs/2026-11-03-issue-513-stop-routing-design.md`.
 
@@ -977,6 +993,9 @@ Created idempotently by `uploader/src/db.ts` (`ensureSchema`):
   (#705): the expedition details the server filled in and the author has not affirmed. It is
   recomputed on every save and never published; a requested row that carries it cannot be
   published. Dumps carry it; the site build and MDX export do not.
+  Optional **`seo_title`** (nullable text) overrides only the story's HTML document title.
+  It is independent per locale and per working/published version. Missing legacy snapshot
+  values compare equal to NULL; existing stories retain their article title and site-name suffix.
   Optional **`title_image`** (nullable jsonb) holds an independent per-locale story banner.
   It uses the hero's image shape, including format and focal point. The story header and
   draft preview prefer it; overview, homepage and social images retain `hero_image`.
@@ -1226,7 +1245,7 @@ disposable `/data` host path and the credential-free database target printed by 
   the directory, so the finished temp file is published with `link(2)` (fails with `EEXIST`
   where `rename` would clobber) and a taken name advances to the next free second while
   `createdAt` keeps the real time (#114).
-  `version` lets restore reject incompatible dumps; the guard is an **allow-list** (1 to 15), so
+  `version` lets restore reject incompatible dumps; the guard is an **allow-list** (1 to 16), so
   every bump must widen it or newly written dumps become unrestorable. v1 predates `pages`, v2
   predates the media tables, v3 predates `posts.categories`/`tags`/`scheduled_at`, v4 predates
   `posts.featured` (the homepage-cover flag); all still restore and leave what they never

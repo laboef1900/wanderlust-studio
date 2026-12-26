@@ -9,7 +9,7 @@ import { ensureSchema, type DbPool } from '../src/db.js';
 import { pgPostStore, type PostLocale, type PostStore } from '../src/posts.js';
 import { pgGpxStore } from '../src/gpx-store.js';
 import { createPublicTrackWorker, type PublicTrackWorker } from '../src/gpx-public-worker.js';
-import { dumpDatabase, readDump, restoreDatabase } from '../src/backup.js';
+import { DUMP_VERSION, dumpDatabase, readDump, restoreDatabase } from '../src/backup.js';
 import { seedSiteIdentity } from '../src/site-identity.js';
 import type { RouteStop, StoredStopRoute } from '../public/stop-route.js';
 import { publishTokens } from './publish-tokens.js';

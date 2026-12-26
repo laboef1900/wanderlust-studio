@@ -310,8 +310,9 @@ describe('host routing', () => {
   });
 
   it('404s a genuinely missing path on the img host', async () => {
-    await release('r1', { 'index.html': 'home', '404.html': 'nf' });
+    await release('r1', { 'index.html': '<h1>blog</h1>', '404.html': 'custom not found' });
     const res = await build({ imgHost: LOCAL }).inject({ method: 'GET', url: '/nope/', headers: { host: LOCAL } });
+    expect(res.body).toBe('custom not found');
     expect(res.statusCode).toBe(404);
   });
 

@@ -300,6 +300,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
     if (b.importRetries !== undefined) partial.importRetries = Number(b.importRetries);
     if (b.convertJpeg !== undefined) partial.convertJpeg = b.convertJpeg;
     if (b.commentsEnabled !== undefined) partial.commentsEnabled = b.commentsEnabled;
+    if (b.analyticsEnabled !== undefined) partial.analyticsEnabled = b.analyticsEnabled;
     if (b.webpQuality !== undefined) partial.webpQuality = Number(b.webpQuality);
     if (b.avifQuality !== undefined) partial.avifQuality = Number(b.avifQuality);
     for (const field of [

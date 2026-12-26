@@ -33,6 +33,7 @@ import { isSafePageKey } from './pages.js';
 import { imagesMapError } from './body-content.js';
 import { isSafeSlug } from './posts.js';
 import { namespaceOf, reservation } from '../../site/src/lib/reserved-routes.js';
+import { isSeoTitle } from '../../site/src/lib/seo-title.js';
 import { isCanonicalJourneyHero, parseJourneySnapshot, type JourneySnapshot } from '../../site/src/lib/journey-snapshot.js';
 import { configuredOriginRoles, validateCanonicalRoles, type OriginRoles } from './canonical-origin.js';
 
@@ -163,6 +164,27 @@ export function validateStopRoutes(posts: readonly Record<string, unknown>[], ve
     }
   } catch {
     throw new BackupError('Invalid stop routes in backup.');
+  }
+}
+
+/**
+ * Story search titles (spec 2026-12-26-post-seo-title), checked before any write.
+ * The working value and the frozen snapshot value are independent per locale row, so
+ * no pair equality is required. Stored values must already be canonical (`isSeoTitle`).
+ * An absent or null key means "no override" (historical snapshots never carried one).
+ * Version decides semantics: a pre-v16 set restores NULL and may carry no override.
+ */
+export function validateSeoTitles(posts: readonly Record<string, unknown>[], version: number): void {
+  const allowed = (value: unknown): boolean => value === undefined || value === null || (version >= SEO_TITLE_DUMP_VERSION && isSeoTitle(value));
+  try {
+    for (const post of posts) {
+      if (!allowed(post.seo_title)) throw new Error();
+      const snapshot = post.published_snapshot;
+      if (snapshot !== null && snapshot !== undefined && typeof snapshot === 'object' && !Array.isArray(snapshot)
+        && !allowed((snapshot as Record<string, unknown>).seo_title)) throw new Error();
+    }
+  } catch {
+    throw new BackupError('Invalid story search titles in backup.');
   }
 }
 
@@ -318,11 +340,16 @@ async function captureDatabase(db: Connectable, dir: string, now: Date, options:
       "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='posts'::regclass AND attname='stop_route' AND NOT attisdropped) AS present",
     )).rows[0]?.present === true;
     if (!stopRouteColumnExists) version = Math.min(version, STOP_ROUTE_DUMP_VERSION - 1);
+    // The column is created before the first snapshot that can carry it; a pre-migration set may predate it.
+    const seoTitleColumnExists = !options.preLanguageMigration || (await client.query(
+      "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='posts'::regclass AND attname='seo_title' AND NOT attisdropped) AS present",
+    )).rows[0]?.present === true;
+    if (!seoTitleColumnExists) version = Math.min(version, SEO_TITLE_DUMP_VERSION - 1);
     posts = (await client.query(
       `SELECT id, translation_key, locale, slug, title, to_char(date, 'YYYY-MM-DD') AS date, country,
          country_code, region, excerpt, hero_image, coordinates, stops, route, key_facts, body_markdown,
          images, status, created_at, updated_at, published_snapshot, published_at,
-         categories, tags, scheduled_at, featured, comments_enabled, title_image${hasLanguage ? ', omitted' : ''}${stopRouteColumnExists ? ', stop_route' : ''}
+         categories, tags, scheduled_at, featured, comments_enabled, title_image${hasLanguage ? ', omitted' : ''}${stopRouteColumnExists ? ', stop_route' : ''}${seoTitleColumnExists ? ', seo_title' : ''}
        FROM posts ORDER BY created_at`,
     )).rows;
     validatePublishedTracks(posts, dumpLanguage({ version, createdAt: now.toISOString(),
@@ -431,6 +458,19 @@ async function captureDatabase(db: Connectable, dir: string, now: Date, options:
         delete post.stop_route;
       }
     }
+    if (version < SEO_TITLE_DUMP_VERSION) {
+      // A downgraded (legacy-labelled) recovery set cannot carry an override; a null key is the same as none.
+      for (const post of posts) {
+        const snapshot = post.published_snapshot;
+        const frozen = snapshot !== null && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot as Record<string, unknown> : undefined;
+        if ((post.seo_title ?? null) !== null || (frozen && (frozen.seo_title ?? null) !== null)) {
+          throw new BackupError('Cannot capture story search titles as a legacy recovery set.');
+        }
+        delete post.seo_title;
+        if (frozen) delete frozen.seo_title;
+      }
+    }
+    validateSeoTitles(posts, version);
     validateStopRoutes(posts, version);
     writable();
     await client.query('COMMIT');
@@ -1361,6 +1401,7 @@ function validateDump(dump: Dump): Dump {
   const language = dumpLanguage(dump);
   validatePublishedTracks(dump.tables.posts, language, dump.version < LANGUAGE_DUMP_VERSION);
   validateStopRoutes(dump.tables.posts, dump.version);
+  validateSeoTitles(dump.tables.posts, dump.version);
   if (dump.version < LANGUAGE_DUMP_VERSION) {
     // Explicitly discard any undeclared language/omission metadata. History is
     // finalized after route-free legacy backfill inside the restore transaction.
@@ -1576,9 +1617,9 @@ async function restoreDatabaseContents(pool: DbPool, filePath: string, options: 
       await client.query(
         `INSERT INTO posts (id, translation_key, locale, slug, title, date, country, country_code, region,
            excerpt, hero_image, coordinates, stops, route, key_facts, body_markdown, images, status, created_at, updated_at,
-           published_snapshot, published_at, categories, tags, scheduled_at, featured, comments_enabled, title_image, omitted, stop_route)
+           published_snapshot, published_at, categories, tags, scheduled_at, featured, comments_enabled, title_image, omitted, stop_route, seo_title)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15::jsonb,$16,$17::jsonb,$18,$19,$20,$21::jsonb,$22,
-           $23::text[],$24::text[],$25,$26,$27,$28::jsonb,$29,$30::jsonb)`,
+           $23::text[],$24::text[],$25,$26,$27,$28::jsonb,$29,$30::jsonb,$31)`,
         [p.id, p.translation_key, p.locale, p.slug, p.title, p.date, p.country, p.country_code, p.region,
          p.excerpt, asJsonb(p.hero_image), asJsonb(p.coordinates), asJsonb(p.stops), p.route,
          asJsonb(p.key_facts), p.body_markdown, asJsonb(p.images), p.status, p.created_at, p.updated_at,
@@ -1587,7 +1628,9 @@ async function restoreDatabaseContents(pool: DbPool, filePath: string, options: 
          // absent from v<=7 dumps → true (the column default); only an explicit false disables
          p.comments_enabled !== false, asJsonb(p.title_image), p.omitted,
          // #513: validated by validateStopRoutes; absent before v15 → NULL.
-         dump.version >= STOP_ROUTE_DUMP_VERSION ? asJsonb(p.stop_route) : null],
+         dump.version >= STOP_ROUTE_DUMP_VERSION ? asJsonb(p.stop_route) : null,
+         // Story search title: validated by validateSeoTitles; absent before v16 → NULL.
+         dump.version >= SEO_TITLE_DUMP_VERSION ? p.seo_title ?? null : null],
       );
     }
     for (const row of dump.tables.journeys ?? []) {

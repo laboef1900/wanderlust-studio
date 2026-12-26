@@ -4883,6 +4883,22 @@ describe('posts editor', () => {
     await rename(join(root, 'next'), join(root, 'current'));
   }
 
+  it('limits duplicate-title candidates to the requested language and authenticated authors', async () => {
+    const b = build();
+    const { cookie } = await authed(b);
+    const input = sample();
+    const created = await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie,
+      payload: { ...input, de: { ...input.de, seoTitle: '  Stadtführer  ' } } });
+    const url = '/posts?titleLocale=de';
+    expect((await b.app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect((await b.app.inject({ method: 'GET', url: '/posts?titleLocale=fr', cookies: cookie })).statusCode).toBe(400);
+    const read = await b.app.inject({ method: 'GET', url, cookies: cookie });
+    expect(read.headers['cache-control']).toBe('no-store');
+    expect(read.json()).toEqual([{ translationKey: created.json().translationKey, title: input.de.title, seoTitle: 'Stadtführer' }]);
+    expect((await b.app.inject({ method: 'GET', url: '/posts?titleLocale=en', cookies: cookie })).json())
+      .toEqual([{ translationKey: created.json().translationKey, title: input.en.title, seoTitle: null }]);
+  });
+
   it('observes failed publish, matching rebuild, failed republish, failed unpublish and deletion against the actual current manifest', async () => {
     const failed = stubBuilder({ ok: false, attemptId: 'failed', code: 'internal', error: buildFailureMessage('internal') });
     const b = build({ builder: failed.builder });

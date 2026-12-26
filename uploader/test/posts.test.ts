@@ -22,6 +22,30 @@ function pair(overrides: Partial<PostPair> = {}): PostPair {
   };
 }
 
+describe('Google titles', () => {
+  it.each(['de', 'en'] as const)('trims, exports and clears only %s, counting Unicode code points', async (locale) => {
+    const store = memoryPostStore();
+    const other = locale === 'de' ? 'en' : 'de';
+    const input = pair();
+    const title = '𐐀'.repeat(120);
+    input[locale].seoTitle = `  ${title}  `;
+    const saved = await store.upsertDraft(input);
+    expect(saved[locale].seoTitle).toBe(title);
+    expect(saved[other].seoTitle).toBeUndefined();
+    expect(await renderPostToMdx(saved, locale)).toContain(`seoTitle: '${title}'`);
+    expect(await renderPostToMdx(saved, other)).not.toContain('seoTitle:');
+    expect(await store.titleCandidates(locale)).toContainEqual({ translationKey: saved.translationKey, title: input[locale].title, seoTitle: title });
+    saved[locale].seoTitle = '  ';
+    const cleared = await store.upsertDraft(saved);
+    expect(cleared[locale].seoTitle).toBeUndefined();
+    expect(await renderPostToMdx(cleared, locale)).not.toContain('seoTitle:');
+  });
+
+  it.each([null, 3, {}, 'x'.repeat(121), 'a\nb', 'a\rb', 'a\u2028b', 'a\u0000b'])('rejects invalid title %j', (seoTitle) => {
+    expect(() => validateDraft({ ...pair(), en: { ...pair().en, seoTitle } })).toThrow(/en.seoTitle/);
+  });
+});
+
 describe('routingCountries', () => {
   it('lists each country with a story of two or more stops once, uppercased, never the placeholder', async () => {
     const store = memoryPostStore();
@@ -113,6 +137,7 @@ describe('memoryPostStore', () => {
     const edits: PostPair[] = [
       { ...original, de: { ...original.de, bodyMarkdown: 'Changed body' } },
       { ...original, en: { ...original.en, title: 'Changed title' } },
+      { ...original, de: { ...original.de, seoTitle: 'Only the search title changed' } },
       { ...original, shared: { ...original.shared, featured: true } },
       { ...original, shared: { ...original.shared, tags: ['changed'] } },
       { ...original, shared: { ...original.shared, categories: ['changed'] } },
@@ -138,9 +163,9 @@ describe('memoryPostStore', () => {
   it('uses JSON content identity and legacy absence defaults in the memory comparison', () => {
     const legacy = { title: 'Story', images: { photo: { width: 800, height: 600 } }, track: { version: 1 } };
     const current = { images: { photo: { height: 600, width: 800 } }, title: 'Story',
-      title_image: null, featured: false, categories: [], tags: [], scheduled_at: null };
+      title_image: null, seo_title: null, featured: false, categories: [], tags: [], scheduled_at: null };
     expect(snapshotDraftDiffers(legacy, current)).toBe(false);
-    for (const delta of [{ featured: true }, { title_image: { src: 'photo' } }, { categories: ['a'] }, { tags: ['b'] }, { scheduled_at: '2027-01-01' }]) {
+    for (const delta of [{ seo_title: 'New title' }, { featured: true }, { title_image: { src: 'photo' } }, { categories: ['a'] }, { tags: ['b'] }, { scheduled_at: '2027-01-01' }]) {
       expect(snapshotDraftDiffers(legacy, { ...current, ...delta })).toBe(true);
     }
     expect(snapshotDraftDiffers({ ...current, featured: true }, current)).toBe(true);

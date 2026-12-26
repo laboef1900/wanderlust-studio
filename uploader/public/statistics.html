@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title></title>
+    <script src="/admin/vendor/appearance.js"></script>
+    <link rel="stylesheet" href="/admin/admin.css" />
+    <link rel="stylesheet" href="/admin/statistics.css" />
+  </head>
+  <body class="statistics-page">
+    <header class="cms-page-meta">
+      <h1 id="statsTitle"></h1>
+      <p id="statsLede" class="lede"></p>
+    </header>
+
+    <main>
+      <div class="stats-page">
+        <div class="stats-toolbar">
+          <div class="stats-range">
+            <label id="statsRangeLabel" for="statsRange"></label>
+            <select id="statsRange">
+              <option value="7d"></option>
+              <option value="30d"></option>
+              <option value="12m"></option>
+            </select>
+          </div>
+          <a id="statsCsv" class="cms-btn-ghost" href="/api/statistics.csv?range=7d" download></a>
+        </div>
+        <p id="statsStatus" class="visually-hidden" role="status"></p>
+        <div id="statsError" class="stats-error" role="alert" hidden>
+          <p id="statsErrorText" class="err"></p>
+          <button id="statsRetry" type="button" class="btn-secondary"></button>
+        </div>
+
+        <section id="statsTracking" class="stats-tracking" aria-labelledby="statsTrackingHeading" hidden>
+          <h2 id="statsTrackingHeading" class="visually-hidden"></h2>
+          <p id="statsTrackingState" class="stats-tracking__state"></p>
+          <p id="statsTrackingHelp" class="muted"></p>
+          <div class="form-actions">
+            <button id="statsTrackingToggle" type="button"></button>
+          </div>
+          <p id="statsTrackingOut" class="page-status" role="status"></p>
+        </section>
+
+        <div id="statsSkeleton" class="stats-skeleton" aria-hidden="true" hidden>
+          <span></span><span></span><span></span>
+        </div>
+        <p id="statsEmpty" class="stats-empty" hidden></p>
+
+        <div id="statsReport" hidden>
+          <div class="stats-summary">
+          <section class="stats-section" aria-labelledby="statsOverviewHeading">
+            <h2 id="statsOverviewHeading" class="desk-heading"></h2>
+            <div class="stats-scroll">
+              <table id="statsOverview" class="stats-table stats-overview"></table>
+            </div>
+          </section>
+
+          <section id="statsChartSection" class="stats-section" aria-labelledby="statsChartHeading">
+            <h2 id="statsChartHeading" class="desk-heading"></h2>
+            <ul id="statsLegend" class="stats-legend"></ul>
+            <div id="statsChartScroll" class="stats-scroll" role="region" aria-labelledby="statsChartHeading" tabindex="0">
+              <div id="statsChart" class="stats-chart"></div>
+            </div>
+            <details id="statsData" class="help-details stats-data">
+              <summary id="statsDataSummary"></summary>
+              <div id="statsDailyScroll" class="stats-scroll stats-scroll--tall" role="region" aria-labelledby="statsChartHeading" tabindex="0">
+                <table id="statsDaily" class="stats-table" aria-labelledby="statsChartHeading"></table>
+              </div>
+            </details>
+          </section>
+          </div>
+
+          <section class="stats-section" aria-labelledby="statsStoriesHeading">
+            <h2 id="statsStoriesHeading" class="desk-heading"></h2>
+            <p id="statsStoriesHelp" class="muted"></p>
+            <div id="statsStories"></div>
+          </section>
+
+          <div class="stats-groups">
+            <section class="stats-section" aria-labelledby="statsSourcesHeading">
+              <h2 id="statsSourcesHeading" class="desk-heading"></h2>
+              <div id="statsSources"></div>
+            </section>
+            <section class="stats-section" aria-labelledby="statsCountriesHeading">
+              <h2 id="statsCountriesHeading" class="desk-heading"></h2>
+              <div id="statsCountries"></div>
+            </section>
+            <section class="stats-section" aria-labelledby="statsDevicesHeading">
+              <h2 id="statsDevicesHeading" class="desk-heading"></h2>
+              <div id="statsDevices"></div>
+            </section>
+          </div>
+        </div>
+
+        <section id="statsBrokenSection" class="stats-section" aria-labelledby="statsBrokenHeading" hidden>
+          <h2 id="statsBrokenHeading" class="desk-heading"></h2>
+          <p id="statsBrokenHelp" class="muted"></p>
+          <div id="statsBroken"></div>
+        </section>
+      </div>
+    </main>
+
+    <script src="/admin/editor-image-copy.js"></script>
+    <script src="/admin/auth.js"></script>
+    <script src="/admin/admin-ui.js"></script>
+    <script src="/admin/statistics.js"></script>
+    <script>
+      // @ai-warning Paths, referrer groups and country codes come from reader
+      // requests. Everything below paints them with createElement + textContent,
+      // never innerHTML: an XSS here runs with an admin session.
+      const $ = (id) => document.getElementById(id);
+      const lang = document.documentElement.lang === 'de' ? 'de' : 'en';
+      const copy = EditorCopy[lang];
+      const text = (key, values = {}) => copy[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
+      const { number } = StatisticsView;
+      const STORY_LIMIT = 10;
+      const LIST_LIMIT = 8;
+      const SOURCES = { search: 'statisticsSourceSearch', social: 'statisticsSourceSocial', direct: 'statisticsSourceDirect', other: 'statisticsOther' };
+      const DEVICES = { desktop: 'statisticsDeviceDesktop', mobile: 'statisticsDeviceMobile', tablet: 'statisticsDeviceTablet', other: 'statisticsOther' };
+
+      function el(tag, className, content) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (content !== undefined) node.textContent = content;
+        return node;
+      }
+      function row(...cells) {
+        const node = el('tr');
+        node.append(...cells);
+        return node;
+      }
+      /** A header cell; `content` is a string or the pieces of a mixed cell. */
+      function th(content, scope, className) {
+        const cell = el('th', className);
+        cell.setAttribute('scope', scope);
+        cell.append(...[].concat(content));
+        return cell;
+      }
+      function td(content, className) { return el('td', className, content); }
+      /** A header cell with a quiet second line under its name. */
+      function noted(name, note, className) {
+        return th([name, ' ', el('span', 'stats-note', note)], 'col', className);
+      }
+      function table(labelId, head, body) {
+        const node = el('table', 'stats-table');
+        node.setAttribute('aria-labelledby', labelId);
+        node.append(el('thead'), el('tbody'));
+        node.children[0].append(row(...head));
+        node.children[1].append(...body);
+        return node;
+      }
+      const scroll = (node) => { const wrap = el('div', 'stats-scroll'); wrap.append(node); return wrap; };
+
+      // ---- copy -----------------------------------------------------------
+      Auth.setPageTitle(copy.statisticsTitle);
+      const LABELS = {
+        statsTitle: 'statisticsTitle', statsLede: 'statisticsLede', statsRangeLabel: 'statisticsRange',
+        statsCsv: 'statisticsCsv', statsTrackingHeading: 'statisticsTrackingHeading',
+        statsTrackingHelp: 'statisticsTrackingHelp', statsOverviewHeading: 'statisticsOverview', statsChartHeading: 'statisticsChartDaily',
+        statsDataSummary: 'statisticsTable', statsStoriesHeading: 'statisticsStories',
+        statsStoriesHelp: 'statisticsStoriesHelp', statsSourcesHeading: 'statisticsSources',
+        statsCountriesHeading: 'statisticsCountries', statsDevicesHeading: 'statisticsDevices',
+        statsBrokenHeading: 'statisticsBroken', statsBrokenHelp: 'statisticsBrokenHelp',
+      };
+      for (const [id, key] of Object.entries(LABELS)) $(id).textContent = copy[key];
+      $('statsRetry').textContent = copy.statisticsRetry;
+      for (const option of $('statsRange').children) option.textContent = copy['statisticsRange' + option.value];
+
+      // ---- state ----------------------------------------------------------
+      const knownRange = value => StatisticsView.RANGES.find(period => period === value);
+      let range = knownRange(new URLSearchParams(location.search).get('range')) ?? '7d';
+      let report = null;        // the last report that loaded, for `reportRange`
+      let reportRange = null;
+      let tracking = null;      // the collection setting; survives a failed reload
+      let trackingRevision = 0; // bumped by every saved change of that setting
+      let requestId = 0;
+      let inflight = null;
+      let ready = false;
+      $('statsRange').value = range;
+      $('statsCsv').href = '/api/statistics.csv?range=' + range;
+
+      const say = (message) => { $('statsStatus').textContent = message; };
+      function redirectToLogin() {
+        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+      }
+
+      // ---- tracking -------------------------------------------------------
+      function renderTracking() {
+        const on = tracking === true;
+        $('statsTracking').hidden = tracking === null;
+        $('statsTracking').className = on ? 'stats-tracking' : 'stats-tracking notice-info';
+        $('statsTrackingState').textContent = copy[on ? 'statisticsTrackingOn' : 'statisticsTrackingOff'];
+        const button = $('statsTrackingToggle');
+        button.textContent = copy[on ? 'statisticsTrackingTurnOff' : 'statisticsTrackingTurnOn'];
+        button.className = on ? 'btn-secondary' : '';
+      }
+
+      $('statsTrackingToggle').addEventListener('click', async () => {
+        const button = $('statsTrackingToggle');
+        if (button.disabled || tracking === null) return;
+        const restore = AdminFocus.hold(button);
+        button.disabled = true;
+        $('statsTrackingOut').textContent = copy.statisticsTrackingSaving;
+        try {
+          const response = await fetch('/settings', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ analyticsEnabled: tracking !== true }),
+          });
+          if (response.status === 401) { redirectToLogin(); return; }
+          const saved = await response.json().catch(() => ({}));
+          if (!response.ok || typeof saved.analyticsEnabled !== 'boolean') {
+            $('statsTrackingOut').textContent = copy.statisticsTrackingFailed;
+            return;
+          }
+          trackingRevision++;
+          tracking = saved.analyticsEnabled;
+          renderTracking();
+          renderEmpty();
+          $('statsTrackingOut').textContent = copy[tracking ? 'statisticsTrackingSavedOn' : 'statisticsTrackingSavedOff'];
+        } catch {
+          $('statsTrackingOut').textContent = copy.statisticsTrackingFailed;
+        } finally {
+          button.disabled = false;
+          restore();
+        }
+      });
+
+      // ---- report ---------------------------------------------------------
+      const hasViews = () => report.current.views > 0 || report.previous.views > 0 || report.daily.some((day) => day.views > 0);
+
+      function renderEmpty() {
+        const empty = report !== null && !hasViews();
+        $('statsEmpty').hidden = !empty;
+        $('statsEmpty').textContent = empty ? copy[tracking ? 'statisticsEmpty' : 'statisticsEmptyOff'] : '';
+      }
+
+      function renderOverview() {
+        const { current, previous } = report;
+        const name = (prefix) => copy['statistics' + prefix + reportRange];
+        const figures = (label, totals, className) => row(
+          th(label, 'row'), td(number(totals.views), className), td(number(totals.visitors), className));
+        const changes = row(th(copy.statisticsChange, 'row'),
+          td(StatisticsView.changeText(current.views, previous.views, copy.statisticsChangeNone), 'num'),
+          td(StatisticsView.changeText(current.visitors, previous.visitors, copy.statisticsChangeNone), 'num'));
+        const node = $('statsOverview');
+        node.replaceChildren(el('caption', 'visually-hidden', copy.statisticsOverviewCaption), el('thead'), el('tbody'));
+        node.children[1].append(row(
+          th(copy.statisticsRange, 'col', 'visually-hidden'), th(copy.statisticsViews, 'col', 'num'),
+          noted(copy.statisticsVisitors, copy.statisticsVisitorsSummed, 'num')));
+        node.children[2].append(
+          figures(name('Range'), current, 'num stats-current'), figures(name('Previous'), previous, 'num'), changes);
+      }
+
+      function renderChart() {
+        const data = report.daily;
+        $('statsChartSection').hidden = data.length === 0;
+        if (!data.length) return;
+
+        const swatch = (kind, label) => {
+          const item = el('li');
+          item.append(el('span', 'stats-swatch stats-swatch--' + kind), label);
+          return item;
+        };
+        $('statsLegend').replaceChildren(swatch('views', copy.statisticsViews), swatch('visitors', copy.statisticsVisitors));
+
+        const top = StatisticsView.niceMax(Math.max(...data.map((day) => day.views)));
+        const height = (value) => (value > 0 ? 'max(2px, ' + (value / top * 100) + '%)' : '0');
+        const stride = StatisticsView.labelStride(data.length);
+        const axis = el('div', 'stats-y');
+        for (const value of [top, top / 2, 0]) axis.append(el('span', undefined, number(value)));
+        const plot = el('div', 'stats-plot');
+        const ticks = el('div', 'stats-x');
+        let peak = data[0];
+        data.forEach((day, index) => {
+          if (day.views > peak.views) peak = day;
+          const column = el('div', 'stats-col');
+          column.title = text('statisticsPointDay', {
+            label: StatisticsView.dayName(day.day), views: number(day.views), visitors: number(day.visitors),
+          });
+          const views = el('span', 'stats-col__views');
+          views.style.height = height(day.views);
+          const visitors = el('span', 'stats-col__visitors');
+          visitors.style.height = height(day.visitors);
+          column.append(views, visitors);
+          plot.append(column);
+          ticks.append(el('span', 'stats-tick', index % stride === 0 ? StatisticsView.axisLabel(day.day) : ''));
+        });
+        const chart = $('statsChart');
+        // A year of days does not fit a phone: the chart keeps a readable bar
+        // width and scrolls inside its focusable region instead.
+        const dense = data.length > 60;
+        chart.classList.toggle('is-dense', dense);
+        chart.style.minWidth = dense ? data.length * 4 + 'px' : '';
+        // The picture is one labelled image; its values are in the table below.
+        chart.setAttribute('role', 'img');
+        chart.setAttribute('aria-label', text('statisticsChartSummary', {
+          from: StatisticsView.dayName(data[0].day), to: StatisticsView.dayName(data[data.length - 1].day),
+          total: number(data.reduce((sum, day) => sum + day.views, 0)),
+          peak: number(peak.views), when: StatisticsView.dayName(peak.day),
+        }));
+        chart.replaceChildren(axis, plot, ticks);
+
+        const values = $('statsDaily');
+        values.replaceChildren(el('thead'), el('tbody'));
+        values.children[0].append(row(
+          th(copy.statisticsColDate, 'col'), th(copy.statisticsViews, 'col', 'num'), th(copy.statisticsVisitors, 'col', 'num')));
+        values.children[1].append(...data.map((day) => row(
+          th(StatisticsView.dayName(day.day), 'row'), td(number(day.views), 'num'), td(number(day.visitors), 'num'))));
+      }
+
+      /**
+       * Rows past `limit` stay hidden behind one toggle. An entry is the rows
+       * it owns; its first row is the one the limit hides, and `collapse`
+       * closes whatever the entry opened below it.
+       */
+      function limited(entries, limit) {
+        if (entries.length <= limit) return null;
+        const button = el('button', 'btn-secondary btn-sm stats-more');
+        button.type = 'button';
+        let all = false;
+        const apply = () => {
+          entries.forEach((entry, index) => {
+            const hidden = !all && index >= limit;
+            entry.rows[0].hidden = hidden;
+            if (hidden && entry.collapse) entry.collapse();
+          });
+          button.textContent = all ? copy.statisticsShowFewer : text('statisticsShowAll', { count: number(entries.length) });
+          button.setAttribute('aria-expanded', String(all));
+        };
+        button.addEventListener('click', () => { all = !all; apply(); });
+        apply();
+        return button;
+      }
+
+      function fill(root, tableNode, entries, limit) {
+        const more = limited(entries, limit);
+        root.replaceChildren(scroll(tableNode), ...(more ? [more] : []));
+      }
+
+      const chip = (locale) => el('span', 'stats-chip', locale.toUpperCase());
+      const path = (value) => el('span', 'stats-path', value);
+
+      function storyEntry(story, index) {
+        const main = el('tr', 'stats-story');
+        const label = StatisticsView.storyLabel(story);
+        if (story.languages.length < 2) {
+          main.append(th([chip(story.languages[0].locale), ' ', path(label)], 'row'), td(number(story.views), 'num'));
+          return { rows: [main] };
+        }
+        const ids = story.languages.map((_, position) => 'statsStory' + index + '-' + position);
+        const toggle = el('button', 'stats-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.setAttribute('aria-controls', ids.join(' '));
+        toggle.append(path(label), ' ', el('span', 'stats-langs', story.languages.map((item) => item.locale.toUpperCase()).join(' · ')));
+        main.append(th([toggle], 'row'), td(number(story.views), 'num'));
+        const details = story.languages.map((language, position) => {
+          const detail = el('tr', 'stats-lang');
+          detail.id = ids[position];
+          detail.hidden = true;
+          detail.append(
+            th([chip(language.locale), ' ', path(StatisticsView.readablePath(language.path))], 'row'),
+            td(number(language.views), 'num'));
+          return detail;
+        });
+        const open = (on) => {
+          toggle.setAttribute('aria-expanded', String(on));
+          for (const detail of details) detail.hidden = !on;
+        };
+        toggle.addEventListener('click', () => open(toggle.getAttribute('aria-expanded') !== 'true'));
+        return { rows: [main, ...details], collapse: () => open(false) };
+      }
+
+      function renderStories() {
+        const root = $('statsStories');
+        if (!report.stories.length) { root.replaceChildren(el('p', 'muted', copy.statisticsStoriesEmpty)); return; }
+        const entries = report.stories.map(storyEntry);
+        fill(root, table('statsStoriesHeading', [th(copy.statisticsColPage, 'col'), th(copy.statisticsViews, 'col', 'num')],
+          entries.flatMap((entry) => entry.rows)), entries, STORY_LIMIT);
+      }
+
+      function renderGroup(id, headingId, items, firstColumn, labelFor) {
+        const root = $(id);
+        if (!items.length) { root.replaceChildren(el('p', 'muted', copy.statisticsNone)); return; }
+        const total = items.reduce((sum, item) => sum + item.views, 0);
+        const entries = items.map((item) => {
+          const part = StatisticsView.share(item.views, total);
+          const bar = el('span', 'stats-share__bar');
+          bar.style.width = part.percent + '%';
+          const track = el('span', 'stats-share');
+          track.setAttribute('aria-hidden', 'true');
+          track.append(bar);
+          const cell = el('td', 'stats-share-cell');
+          cell.append(track, el('span', 'stats-share__text', part.text));
+          return { rows: [row(th(labelFor(item.name), 'row'), td(number(item.views), 'num'), cell)] };
+        });
+        fill(root, table(headingId, [th(firstColumn, 'col'), th(copy.statisticsViews, 'col', 'num'), th(copy.statisticsColShare, 'col')],
+          entries.flatMap((entry) => entry.rows)), entries, LIST_LIMIT);
+      }
+
+      function renderBroken() {
+        const root = $('statsBroken');
+        $('statsBrokenSection').hidden = false;
+        if (!report.broken.length) { root.replaceChildren(el('p', 'muted', copy.statisticsBrokenEmpty)); return; }
+        const entries = report.broken.map((item) => ({
+          rows: [row(th([path(StatisticsView.readablePath(item.path))], 'row'), td(number(item.count), 'num'), td(StatisticsView.seen(item.lastSeen), 'stats-seen'))],
+        }));
+        fill(root, table('statsBrokenHeading', [th(copy.statisticsColPath, 'col'), th(copy.statisticsColCount, 'col', 'num'), th(copy.statisticsColLastSeen, 'col')],
+          entries.flatMap((entry) => entry.rows)), entries, LIST_LIMIT);
+      }
+
+      function renderReport() {
+        renderTracking();
+        renderEmpty();
+        $('statsReport').hidden = !hasViews();
+        if (hasViews()) {
+          renderOverview();
+          renderChart();
+          renderStories();
+          renderGroup('statsSources', 'statsSourcesHeading', report.sources, copy.statisticsColSource,
+            (name) => (SOURCES[name] ? copy[SOURCES[name]] : name));
+          renderGroup('statsCountries', 'statsCountriesHeading', report.countries, copy.statisticsColCountry,
+            (name) => StatisticsView.countryName(name, lang, copy.statisticsCountryUnknown));
+          renderGroup('statsDevices', 'statsDevicesHeading', report.devices, copy.statisticsColDevice,
+            (name) => (DEVICES[name] ? copy[DEVICES[name]] : name));
+        }
+        renderBroken();
+      }
+
+      function clearReport() {
+        report = null;
+        reportRange = null;
+        $('statsReport').hidden = true;
+        $('statsEmpty').hidden = true;
+        $('statsBrokenSection').hidden = true;
+      }
+
+      // ---- loading --------------------------------------------------------
+      function busy(on) {
+        $('statsReport').setAttribute('aria-busy', String(on));
+        $('statsReport').classList.toggle('is-stale', on);
+        $('statsSkeleton').hidden = !on || report !== null;
+      }
+
+      function fail(message, retryLabel) {
+        $('statsError').hidden = false;
+        $('statsErrorText').textContent = message;
+        $('statsRetry').textContent = retryLabel;
+        say('');
+      }
+
+      async function load() {
+        const id = ++requestId;
+        if (inflight) inflight.abort();
+        inflight = new AbortController();
+        const wanted = range;
+        const revision = trackingRevision;
+        // Figures of another period under the new selection would mislead.
+        if (report && reportRange !== wanted) clearReport();
+        $('statsError').hidden = true;
+        busy(true);
+        say(copy.statisticsLoading);
+        try {
+          const response = await fetch('/api/statistics?range=' + wanted, { cache: 'no-store', signal: inflight.signal });
+          if (response.status === 401) { redirectToLogin(); return; }
+          if (!response.ok) throw new Error('unavailable');
+          const parsed = StatisticsView.parse(await response.json());
+          if (id !== requestId) return;
+          report = parsed;
+          reportRange = wanted;
+          // A setting saved while this request ran is newer than its answer.
+          if (revision === trackingRevision) tracking = parsed.enabled;
+          renderReport();
+          say(text('statisticsLoaded', { range: copy['statisticsRange' + wanted] }));
+        } catch {
+          if (id !== requestId) return;
+          fail(copy[report ? 'statisticsStale' : 'statisticsError'], copy.statisticsRetry);
+        } finally {
+          if (id === requestId) busy(false);
+        }
+      }
+
+      $('statsRange').addEventListener('change', () => {
+        const selected = knownRange($('statsRange').value);
+        if (!ready || !selected) return;
+        range = selected;
+        $('statsCsv').href = '/api/statistics.csv?range=' + range;
+        history.replaceState(null, '', location.pathname + '?range=' + range);
+        return load();
+      });
+
+      async function boot() {
+        let session;
+        try {
+          session = await Auth.ensureAuthed({ admin: true });
+        } catch {
+          fail(copy.authContextUnavailable, copy.authContextRetry);
+          return;
+        }
+        if (!session) return;
+        $('statsError').hidden = true;
+        ready = true;
+        Auth.renderHeader(session);
+        return load();
+      }
+
+      $('statsRetry').addEventListener('click', async () => {
+        const restore = AdminFocus.hold($('statsRetry'));
+        try { await (ready ? load() : boot()); } finally { restore($('statsRange')); }
+      });
+      boot();
+    </script>
+  </body>
+</html>

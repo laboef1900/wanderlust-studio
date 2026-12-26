@@ -84,8 +84,7 @@ export function legacyRedirect(rawUrl: string, language: LanguageConfig = DEFAUL
  * A historical root without either metadata attribute is pre-#285 DE-bilingual.
  * Missing, malformed or partially written metadata never inherits that default.
  */
-export async function legacyRedirectForRelease(rawUrl: string, currentDir: string): Promise<string | undefined> {
-  if (!legacyRedirect(rawUrl)) return undefined;
+export async function readReleaseLanguage(currentDir: string): Promise<LanguageConfig | undefined> {
   let file;
   try {
     file = await open(join(currentDir, 'index.html'), 'r');
@@ -95,7 +94,7 @@ export async function legacyRedirectForRelease(rawUrl: string, currentDir: strin
     if (!opening) return undefined;
     const attributes = opening[1]!;
     const markers = attributes.match(/\bdata-site-(?:primary|locales)\b/g) ?? [];
-    if (markers.length === 0) return legacyRedirect(rawUrl, DEFAULT_LANGUAGE);
+    if (markers.length === 0) return DEFAULT_LANGUAGE;
     if (markers.length !== 2) return undefined;
     const values: Record<string, string> = {};
     const matches = attributes.matchAll(/\s(data-site-(?:primary|locales))\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g);
@@ -105,15 +104,20 @@ export async function legacyRedirectForRelease(rawUrl: string, currentDir: strin
       values[name] = match[2] ?? match[3] ?? match[4]!;
     }
     if (Object.keys(values).length !== 2) return undefined;
-    const language = validateLanguage({
+    return validateLanguage({
       primary: values['data-site-primary'],
       locales: values['data-site-locales']!.split(','),
     });
-    return legacyRedirect(rawUrl, language);
   } catch {
     // No read-error or integrity-error fallback, and no dependency on Postgres.
     return undefined;
   } finally {
     await file?.close();
   }
+}
+
+export async function legacyRedirectForRelease(rawUrl: string, currentDir: string): Promise<string | undefined> {
+  if (!legacyRedirect(rawUrl)) return undefined;
+  const language = await readReleaseLanguage(currentDir);
+  return language && legacyRedirect(rawUrl, language);
 }

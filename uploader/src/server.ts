@@ -1,12 +1,13 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
-import Fastify, { type FastifyError, type FastifyReply } from 'fastify';
+import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import cookie from '@fastify/cookie';
 import { IdentityError } from '../../site/src/lib/site-identity.js';
 import { ui } from '../../site/src/i18n/ui.js';
+import { isBeaconRoute, registerAnalytics } from './analytics-routes.js';
 import { createAuthn } from './authn.js';
 import { registerAuthRoutes, registerLimitedAuthRoutes } from './auth-routes.js';
 import { registerBackupAndImportRoutes, registerBackupDownloadRoute } from './backup-import-routes.js';
@@ -68,6 +69,8 @@ export function buildServer(cfg: ServerConfig): AppServer {
   const isMutation = (method: string) => method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
   const readOnly = (reply: FastifyReply) => reply.code(503).header('cache-control', 'no-store')
     .send({ error: 'storage_read_only', message: ui.en['gpx.storageReadOnly'] });
+  const refuseWrite = (url: string | undefined, reply: FastifyReply) =>
+    isBeaconRoute(url) ? reply.code(204).send() : readOnly(reply);
   const quiesceMutations = async () => {
     mutationsClosed = true;
     await Promise.allSettled(activeMutations);
@@ -79,7 +82,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
     const handler = route.handler;
     route.handler = async function (request, reply) {
       if (!isMutation(request.method) || isReadOnlyPost(request.method, route.url)) return handler.call(this, request, reply);
-      if (!isWritable()) return readOnly(reply);
+      if (!isWritable()) return refuseWrite(route.url, reply);
       const completion = Promise.withResolvers<void>();
       activeMutations.add(completion.promise);
       try { return await handler.call(this, request, reply); }
@@ -105,7 +108,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
       return reply.code(503).header('cache-control', 'no-store')
         .send({ ok: false, db: false, release: cfg.builder.hasRelease(), storageWritable: false });
     }
-    if (isMutation(request.method) && !isReadOnlyPost(request.method, request.routeOptions.url)) return readOnly(reply);
+    if (isMutation(request.method) && !isReadOnlyPost(request.method, request.routeOptions.url)) return refuseWrite(request.routeOptions.url, reply);
   });
 
   const cleanupDeletedRoutes = async (): Promise<boolean> => {
@@ -296,32 +299,33 @@ export function buildServer(cfg: ServerConfig): AppServer {
       const origin = commentAuthorityOrigin(protocol, cfg.imgHost);
       return origin === null ? null : new URL(origin).host;
     });
+    const blogOrigin = (req: FastifyRequest) => {
+      const canonical = cfg.identityStore?.get().identity.canonicalOrigin;
+      if (canonical !== undefined && canonical !== null) {
+        try { return validateCanonicalRoles(canonical, cfg); }
+        catch (error) {
+          if (error instanceof IdentityError) return null;
+          throw error;
+        }
+      }
+      const origin = commentAuthorityOrigin(req.protocol, req.headers.host);
+      if (origin === null) return null;
+      if (servingImageAuthorities.some((authority) => authority === null)) return null;
+      const servesImages = servingImageAuthorities.some((authority) =>
+        commentAuthorityOrigin(req.protocol, authority) === origin);
+      if (commentAuthorityOrigin(req.protocol, imageAuthority) === origin || servesImages) {
+        return imgHostServesBlog && servesImages && origin === imageOrigin ? origin : null;
+      }
+      return origin;
+    };
+    registerAnalytics(ctx, blogOrigin, releaseManifests.read);
     registerPublicComments(app, {
       comments: cfg.comments,
       tokens: cfg.commentTokens ?? memoryCommentTokens(),
       settings: cfg.settings,
       wakeChecks: () => cfg.commentChecks?.wake(),
       posts: cfg.posts,
-      allowedOrigin: (req) => {
-        if (cfg.commentsOrigin !== undefined) return commentOrigin(cfg.commentsOrigin);
-        const canonical = cfg.identityStore?.get().identity.canonicalOrigin;
-        if (canonical !== undefined && canonical !== null) {
-          try { return validateCanonicalRoles(canonical, cfg); }
-          catch (error) {
-            if (error instanceof IdentityError) return null;
-            throw error;
-          }
-        }
-        const origin = commentAuthorityOrigin(req.protocol, req.headers.host);
-        if (origin === null) return null;
-        if (servingImageAuthorities.some((authority) => authority === null)) return null;
-        const servesImages = servingImageAuthorities.some((authority) =>
-          commentAuthorityOrigin(req.protocol, authority) === origin);
-        if (commentAuthorityOrigin(req.protocol, imageAuthority) === origin || servesImages) {
-          return imgHostServesBlog && servesImages && origin === imageOrigin ? origin : null;
-        }
-        return origin;
-      },
+      allowedOrigin: (req) => cfg.commentsOrigin !== undefined ? commentOrigin(cfg.commentsOrigin) : blogOrigin(req),
       commentsEnabled: cfg.commentsEnabled ?? (() => cfg.settings.get().commentsEnabled === true),
       ipLimiter: cfg.commentIpLimiter ?? fresh.ip,
       globalLimiter: cfg.commentGlobalLimiter ?? fresh.global,
@@ -354,7 +358,8 @@ export function buildServer(cfg: ServerConfig): AppServer {
         const query = qIndex === -1 ? '' : rawUrl.slice(qIndex);
         return reply.code(301).header('location', `${urlPath}/${query}`).send();
       }
-      return reply.code(404).send('Not found');
+      // A shared loopback host also serves the blog's 404 document, including its beacon.
+      if (!cfg.builder.hasRelease()) return reply.code(404).send('Not found');
     }
     const target = await legacyRedirectForRelease(req.raw.url ?? '', currentDir);
     if (target) return reply.code(301).header('location', target).send();
