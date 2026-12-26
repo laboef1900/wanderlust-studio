@@ -169,8 +169,8 @@
       for (const option of $('statsRange').children) option.textContent = copy['statisticsRange' + option.value];
 
       // ---- state ----------------------------------------------------------
-      const requestedRange = new URLSearchParams(location.search).get('range');
-      let range = StatisticsView.RANGES.includes(requestedRange) ? requestedRange : '7d';
+      const knownRange = value => StatisticsView.RANGES.find(period => period === value);
+      let range = knownRange(new URLSearchParams(location.search).get('range')) ?? '7d';
       let report = null;        // the last report that loaded, for `reportRange`
       let reportRange = null;
       let tracking = null;      // the collection setting; survives a failed reload
@@ -483,8 +483,9 @@
       }
 
       $('statsRange').addEventListener('change', () => {
-        if (!ready || !StatisticsView.RANGES.includes($('statsRange').value)) return;
-        range = $('statsRange').value;
+        const selected = knownRange($('statsRange').value);
+        if (!ready || !selected) return;
+        range = selected;
         $('statsCsv').href = '/api/statistics.csv?range=' + range;
         history.replaceState(null, '', location.pathname + '?range=' + range);
         return load();

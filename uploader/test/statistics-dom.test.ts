@@ -187,6 +187,15 @@ describe('Statistics page', () => {
     expect(h.get('statsDailyScroll').getAttribute('tabindex')).toBe('0');
   });
 
+  it('keeps the CSV and report on a known period when given an invalid range', async () => {
+    const h = await statisticsPage({ search: '?range=12m%26extra%3D1' });
+    expect(h.get('statsCsv').getAttribute('href')).toBe('/api/statistics.csv?range=7d');
+    await h.choose('30d');
+    await h.choose('invalid');
+    expect(h.get('statsCsv').getAttribute('href')).toBe('/api/statistics.csv?range=30d');
+    expect(h.requests.at(-1)?.url).toBe('/api/statistics?range=30d');
+  });
+
   it('keeps a year of days daily: one bar each, dense, in a keyboard-scrollable region', async () => {
     const start = Date.UTC(2026, 0, 1);
     const daily = Array.from({ length: 365 }, (_, index) => day(new Date(start + index * 86_400_000).toISOString().slice(0, 10), index % 7, index % 3));
