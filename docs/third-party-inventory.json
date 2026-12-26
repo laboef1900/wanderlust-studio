@@ -14,13 +14,13 @@
   "lockfiles": {
     "site": {
       "path": "site/package-lock.json",
-      "sha256": "a787d0864a2b76288e3be3db039ecf71dbdffa828949a2f85ae11b733853b9f3",
+      "sha256": "858e65215e856fe43b3f270d63a9e1674f4147e571e4d1539fde5edf1d74bb91",
       "lockfileVersion": 3,
       "entries": 511
     },
     "uploader": {
       "path": "uploader/package-lock.json",
-      "sha256": "82607d432bde66d713f7dd3c2be62bda61ce77ea17ddf0e43141459164eb705b",
+      "sha256": "85c1089aa55de416739755db61f79e73fee5cc49a2134c5f5bcbf83e52369514",
       "lockfileVersion": 3,
       "entries": 386
     }
@@ -30,7 +30,7 @@
       "tree": "site",
       "path": "",
       "name": "site",
-      "version": "0.33.0",
+      "version": "0.34.0",
       "license": "AGPL-3.0-only",
       "resolved": null,
       "integrity": null,
@@ -7701,7 +7701,7 @@
       "tree": "uploader",
       "path": "",
       "name": "simonswanderlust-images",
-      "version": "0.33.0",
+      "version": "0.34.0",
       "license": "AGPL-3.0-only",
       "resolved": null,
       "integrity": null,
