@@ -21,6 +21,7 @@
     <main>
       <p id="deskStatus" class="muted" role="status"></p>
       <div id="deskError" class="err" role="alert" hidden></div>
+      <div id="privacyReview" class="notice-warn privacy-review" role="status" hidden></div>
       <p id="deskBackupWarning" class="notice-warn desk-backup-warning" role="status" hidden>
         <span id="deskBackupCopy"></span>
         <a id="deskBackupSettings" href="/admin/settings.html#site"></a>
@@ -76,6 +77,14 @@
         </section>
       </section>
 
+      <section id="deskStatistics" class="desk-statistics" aria-labelledby="deskStatisticsHeading" hidden>
+        <div class="desk-section-header">
+          <h2 id="deskStatisticsHeading" class="desk-heading"></h2>
+          <a id="deskStatisticsLink" class="action-link" href="/admin/statistics.html"></a>
+        </div>
+        <div id="deskStatisticsBody" aria-live="polite"></div>
+      </section>
+
       <section class="desk-meta" aria-labelledby="deskMetaHeading">
         <h2 id="deskMetaHeading" class="desk-heading"></h2>
         <ul class="desk-meta-list">
@@ -93,8 +102,10 @@
     <script src="/admin/auth.js"></script>
     <script src="/admin/language.js"></script>
     <script src="/admin/admin-ui.js"></script>
+    <script src="/admin/privacy-review.js"></script>
     <script src="/admin/posts-filter.js"></script>
     <script src="/admin/desk.js"></script>
+    <script src="/admin/statistics.js"></script>
     <script src="/admin/admin-confirm.js"></script>
     <script src="/admin/onboarding.js"></script>
     <script>
@@ -115,6 +126,8 @@
       $('deskMetaHeading').textContent = copy.deskSite;
       $('deskBackupCopy').textContent = copy.deskBackupOff;
       $('deskBackupSettings').textContent = copy.deskBackupSettings;
+      $('deskStatisticsHeading').textContent = copy.statisticsTitle;
+      $('deskStatisticsLink').textContent = copy.statisticsDeskOpen;
 
       function say(msg) { $('deskStatus').textContent = msg; }
 
@@ -437,14 +450,63 @@
             $('deskBackupRow').hidden = false;
           }
           $('deskBackupWarning').hidden = schedule !== 'off';
+          if (settings?.privacyReview) PrivacyReview.show(settings.privacyReview, copy);
         } catch { /* the rest of the Desk does not depend on it */ }
       }
+
+      // The last seven days, admins only. Like the queue it fails on its own
+      // and never blocks the stories above it.
+      function renderStatistics({ enabled, current }) {
+        const root = $('deskStatisticsBody');
+        root.textContent = '';
+        const period = el('p', 'muted');
+        period.textContent = copy.statisticsRange7d;
+        const list = el('ul', 'desk-meta-list');
+        const line = (label, value, note) => {
+          const item = el('li', 'desk-meta-row');
+          const name = el('span', 'desk-meta-label');
+          name.textContent = label;
+          if (note) {
+            const detail = el('span', 'muted');
+            detail.textContent = ' ' + note;
+            name.appendChild(detail);
+          }
+          const amount = el('span', 'desk-statistic');
+          amount.textContent = StatisticsView.number(value);
+          item.appendChild(name);
+          item.appendChild(amount);
+          list.appendChild(item);
+        };
+        line(copy.statisticsViews, current.views);
+        line(copy.statisticsVisitors, current.visitors, copy.statisticsVisitorsSummed);
+        root.appendChild(period);
+        root.appendChild(list);
+        if (!enabled) {
+          const off = el('p', 'muted');
+          off.textContent = copy.statisticsDeskOff;
+          root.appendChild(off);
+        }
+      }
+
+      const loadStatistics = Desk.resilientLoader(
+        async () => StatisticsView.parse(await responseJson(await fetch('/api/statistics?range=7d', { cache: 'no-store' }), true)),
+        {
+          loading() { setMessage($('deskStatisticsBody'), copy.statisticsLoading); },
+          ready(report) { if (!redirecting) renderStatistics(report); },
+          unavailable() {
+            if (!redirecting) {
+              showUnavailable($('deskStatisticsBody'), copy.statisticsDeskUnavailable, copy.statisticsDeskRetry, loadStatistics);
+            }
+          },
+        },
+      );
 
       async function loadDesk() {
         $('deskError').hidden = true;
         $('deskError').textContent = '';
         say('Loading desk…');
         publicationRefresh.start();
+        if (isAdmin) void loadStatistics();
         await Promise.all([loadPosts(), loadQueue()]);
         if (!redirecting) say('');
       }
@@ -474,6 +536,7 @@
           $('deskOverview').hidden = !isAdmin;
           $('deskPublicationSummary').hidden = !isAdmin;
           $('deskRebuild').hidden = !isAdmin;
+          $('deskStatistics').hidden = !isAdmin;
           if (isAdmin) void loadBackupWarning();
           Onboarding.init({
             root: $('onboardingChecklist'),

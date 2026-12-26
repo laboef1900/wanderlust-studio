@@ -6,6 +6,8 @@ import { ensureSchema } from '../src/db.js';
 import { pgPostStore, type PostLocale, type StoredPostPair } from '../src/posts.js';
 import { pgLanguageStore } from '../src/language.js';
 import { pgCommentStore } from '../src/comments.js';
+import { memoryCommentTokens } from '../src/comment-token.js';
+import { defaultSettings } from '../src/settings.js';
 import { pgCommentAdminStore, withPublicLocaleMetadata } from '../src/comments-admin.js';
 import { registerPublicComments } from '../src/comments-public.js';
 import { fixedWindowLimiter } from '../src/rate-limit.js';
@@ -29,8 +31,11 @@ maybe('committed comment locale projection (PostgreSQL)', () => {
       const posts = pgPostStore(pool);
       const comments = pgCommentStore(pool);
       const moderation = pgCommentAdminStore(pool);
+      let now = Date.now();
+      const tokens = memoryCommentTokens({ now: () => now });
       registerPublicComments(app, {
-        posts, comments, allowedOrigin: () => 'https://example.test', commentsEnabled: () => true,
+        posts, comments, tokens, settings: { get: defaultSettings }, wakeChecks: () => {},
+        allowedOrigin: () => 'https://example.test', commentsEnabled: () => true,
         ipLimiter: fixedWindowLimiter({ max: 1000, windowMs: 60_000 }),
         globalLimiter: fixedWindowLimiter({ max: 1000, windowMs: 60_000 }),
       });
@@ -51,8 +56,12 @@ maybe('committed comment locale projection (PostgreSQL)', () => {
       expect(reply).not.toBeNull();
       if (!reply) throw new Error('expected moderation author reply');
       expect(reply.locale).toBe(primary);
-      const submit = () => app.inject({ method: 'POST', url: '/comments', headers: { origin: 'https://example.test' },
-        payload: { translationKey: tk, postedLocale: secondary, authorName: 'Reader', body: 'Secondary reply' } });
+      const submit = () => {
+        const token = tokens.issue(tk);
+        now += 5000; // a form open past the four-second floor
+        return app.inject({ method: 'POST', url: '/comments', headers: { origin: 'https://example.test' },
+          payload: { translationKey: tk, postedLocale: secondary, authorName: 'Reader', body: 'Secondary reply', token } });
+      };
       const assertHidden = async () => {
         expect(await posts.getPublishedLocales(tk)).toEqual([primary]);
         expect((await submit()).statusCode).toBe(400);

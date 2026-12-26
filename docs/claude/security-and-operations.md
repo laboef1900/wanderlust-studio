@@ -12,6 +12,8 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
   covered by a **recorded exception** (waived rule, reason, risk, compensating controls, approver,
   review by 2027-03-14) in `docs/superpowers/specs/2026-09-14-comments-design.md`. Raise to L2 at
   the first of: reader accounts, email/notifications, or comments on a non-trip surface.
+  Optional statistics add daily pseudonymous identifiers and traffic metadata. Treat them as
+  reader data, not public content. See the 2026-12-26 private statistics spec for retention.
 - **RASP:** deliberately **not enabled**. In-process attack detection/blocking was considered and
   declined — it adds a dependency and runtime overhead to a single-container, single-admin
   deployment whose exposure is already narrowed by session auth, rate limiting, and one published
@@ -21,9 +23,11 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
 
 - **Authentication** — All mutating app endpoints require a valid session (HttpOnly cookie;
   username/password accounts in Postgres). The only exceptions are `POST /login`, first-run
-  `POST /setup` (guarded by a zero-users check, a setup lock, and the login rate limiter), and
+  `POST /setup` (guarded by a zero-users check, a setup lock, and the login rate limiter),
   the public `GET`/`POST /comments` (#206: no session preHandler by design, Origin equality,
-  honeypot 204, its own rate limiter, hold-for-moderation — see `SECURITY.md` *Public comments*).
+  signed single-use token, honeypot, dedicated limits, pre-moderation — see `SECURITY.md` *Public comments*),
+  and the owner-approved, default-off `POST /api/analytics` and `/api/analytics/404` (2026-12-26;
+  see `SECURITY.md` *Optional reader statistics*). The reports and toggle require admin access.
   Never infer safety from the HTTP method.
 - **Authorization** — Authorize the exact action and resource in every handler, reads included.
   Publish, rebuild, page edits, settings, backups, user management, and the irreversible media
@@ -85,8 +89,10 @@ Full security model: `SECURITY.md`. These patterns MUST be preserved when changi
 ### 4. AI/LLM Security
 
 - AI captions, editorial review, excerpts, article translation and story drafting are browser-direct.
-  The server never contacts a model: do not proxy providers through the server or
-  `safeFetch`, which would add an SSRF surface.
+  Do not proxy author workflows through the server. The sole exception is **Comment check**
+  (including its admin sample test), under `docs/superpowers/specs/2026-12-26-comment-spam.md`.
+  Require an explicit remote provider, public HTTPS, validated connection addresses,
+  no redirects, a bounded budget and a deadline. Never send reader metadata.
 - Model output is untrusted; it MUST NOT reach commands, queries, or authorization decisions.
 - AI destinations live in the **provider registry** (`settings.json` `aiProviders`, one
   assignment per use case: Story review & excerpts, Photo descriptions, Article translation,

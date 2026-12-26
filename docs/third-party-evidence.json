@@ -276,6 +276,13 @@
       "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
       "reviewedAt": "2026-10-27"
     },
+    "Unlicense": {
+      "summary": "Public domain dedication without notice conditions. Retain provenance and the warranty disclaimer with the distributed notices.",
+      "url": "https://spdx.org/licenses/Unlicense.json",
+      "sha256": "cfaa34adc72071fb8b8a250449313197d81a2f4d28d8e3c98253fc9912974e1d",
+      "upstream": ["https://unlicense.org/"],
+      "reviewedAt": "2026-12-26"
+    },
     "0BSD": {
       "summary": "No notice-retention condition in the license text; retain provenance and warranty disclaimer in the distribution inventory.",
       "url": "https://spdx.org/licenses/0BSD.json",

@@ -23,9 +23,11 @@ import { contentHashKey } from '../src/storage.js';
 import { prepareImport, rehostKey, ImportTooLargeError, ImportInsufficientSpaceError, type ImportDeps, type ImportProgress, type ImportSummary, type PreparedImport } from '../src/wp-import.js';
 import { createImportRunner, memoryImportJobStore, type ImportRunner } from '../src/import-jobs.js';
 import { defaultSettings, validate } from '../src/settings.js';
+import { RAW_RETENTION_DAYS, SPAM_RETENTION_HOURS } from '../src/retention-periods.js';
 import type { Settings, SettingsStore } from '../src/settings.js';
 import { DEFAULT_TRANSLATION_PROMPT, TRANSLATION_PROMPT_MAX_LENGTH } from '../src/translation-prompt.js';
 import { DEFAULT_DRAFTING_PROMPT, DRAFTING_PROMPT_MAX_LENGTH } from '../src/drafting-prompt.js';
+import { DEFAULT_COMMENT_CHECK_PROMPT, DEFAULT_COMMENT_SPAM_WORDS } from '../src/comment-check-settings.js';
 import { DEFAULT_REVIEW_UPDATE_PROMPT } from '../src/editorial-review.js';
 import { memoryUserStore, hashPassword, type User, type UserStore } from '../src/users.js';
 import { randomUUID } from 'node:crypto';
@@ -77,6 +79,9 @@ beforeEach(async () => {
 // pacing itself is covered in wp-import.test.ts with an injected clock; the
 // tests below that DO exercise it set the values explicitly.
 const SETTINGS: Settings = { ...defaultSettings(), importDelayMs: 0, importRetries: 0 };
+const SETTINGS_RESPONSE_KEYS = [...Object.keys(SETTINGS), 'translationPromptDefault', 'draftingPromptDefault',
+  'reviewUpdatePromptDefault', 'commentCheckPromptDefault', 'commentSpamWordsDefault',
+  'privacyReview', 'statisticsRetentionDays', 'spamRetentionDays'].sort();
 function fakeStore(init: Settings = SETTINGS): SettingsStore {
   let cur = { ...init };
   return { get: () => ({ ...cur }), update: (p) => { cur = validate({ ...cur, ...p }); return { ...cur }; } };
@@ -2229,6 +2234,8 @@ describe('settings endpoints', () => {
       ...SETTINGS, aiProviders: SETTINGS.aiProviders.map((p) => ({ ...p, hasApiKey: false })),
       translationPromptDefault: DEFAULT_TRANSLATION_PROMPT, draftingPromptDefault: DEFAULT_DRAFTING_PROMPT,
       reviewUpdatePromptDefault: DEFAULT_REVIEW_UPDATE_PROMPT,
+      commentCheckPromptDefault: DEFAULT_COMMENT_CHECK_PROMPT, commentSpamWordsDefault: DEFAULT_COMMENT_SPAM_WORDS,
+      privacyReview: null, statisticsRetentionDays: RAW_RETENTION_DAYS, spamRetentionDays: SPAM_RETENTION_HOURS / 24,
       appInfo: { version: 'v1.2.3', build: '0123456789' },
     });
     const saved = await b.app.inject({ method: 'POST', url: '/settings', cookies: admin.cookie,
@@ -2416,7 +2423,7 @@ describe('AI provider routes', () => {
     });
     expect(created.statusCode).toBe(201);
     expect(created.body).not.toContain('fixture-first');
-    expect(Object.keys(created.json()).sort()).toEqual([...Object.keys(SETTINGS), 'translationPromptDefault', 'draftingPromptDefault', 'reviewUpdatePromptDefault'].sort());
+    expect(Object.keys(created.json()).sort()).toEqual(SETTINGS_RESPONSE_KEYS);
     const view = created.json().aiProviders[1];
     expect(view).toEqual({
       id: expect.stringMatching(/^p-[0-9a-f]{8}$/), name: 'OpenRouter', kind: 'openrouter',
@@ -2629,7 +2636,7 @@ describe('AI credential boundaries', () => {
     expect(saved.statusCode).toBe(200);
     expect(saved.headers['cache-control']).toBe('no-store');
     expect(saved.json()).toMatchObject({ aiDefaultProviderId: 'remote', reviewProviderId: null, captionProviderId: 'lm-studio' });
-    expect(Object.keys(saved.json()).sort()).toEqual([...Object.keys(SETTINGS), 'translationPromptDefault', 'draftingPromptDefault', 'reviewUpdatePromptDefault'].sort());
+    expect(Object.keys(saved.json()).sort()).toEqual(SETTINGS_RESPONSE_KEYS);
     expect(settings.get()).not.toHaveProperty('lmBaseUrl');
     expect(settings.get()).not.toHaveProperty('aiProvider');
     expect((await b.app.inject({ method: 'POST', url: '/settings', cookies: (await authed(b, { isAdmin: false, username: 'author' })).cookie, payload: { captionProviderId: 'remote' } })).statusCode).toBe(403);
@@ -4879,6 +4886,22 @@ describe('posts editor', () => {
     await rename(join(root, 'next'), join(root, 'current'));
   }
 
+  it('limits duplicate-title candidates to the requested language and authenticated authors', async () => {
+    const b = build();
+    const { cookie } = await authed(b);
+    const input = sample();
+    const created = await injectAuthoring(b.app, { method: 'POST', url: '/posts', cookies: cookie,
+      payload: { ...input, de: { ...input.de, seoTitle: '  Stadtführer  ' } } });
+    const url = '/posts?titleLocale=de';
+    expect((await b.app.inject({ method: 'GET', url })).statusCode).toBe(401);
+    expect((await b.app.inject({ method: 'GET', url: '/posts?titleLocale=fr', cookies: cookie })).statusCode).toBe(400);
+    const read = await b.app.inject({ method: 'GET', url, cookies: cookie });
+    expect(read.headers['cache-control']).toBe('no-store');
+    expect(read.json()).toEqual([{ translationKey: created.json().translationKey, title: input.de.title, seoTitle: 'Stadtführer' }]);
+    expect((await b.app.inject({ method: 'GET', url: '/posts?titleLocale=en', cookies: cookie })).json())
+      .toEqual([{ translationKey: created.json().translationKey, title: input.en.title, seoTitle: null }]);
+  });
+
   it('observes failed publish, matching rebuild, failed republish, failed unpublish and deletion against the actual current manifest', async () => {
     const failed = stubBuilder({ ok: false, attemptId: 'failed', code: 'internal', error: buildFailureMessage('internal') });
     const b = build({ builder: failed.builder });
@@ -6387,6 +6410,39 @@ describe('pages routes', () => {
     expect((await b.pages.get('about')).de.bodyMarkdown).toBe('Hallo v1');
     const afterRestore = await b.app.inject({ method: 'GET', url: '/pages/about/revisions', cookies: author.cookie });
     expect(afterRestore.json().map((r: { title: string }) => r.title)).toEqual(['v3', 'v2', 'v1']);
+  });
+
+  it('refuses unresolved Privacy markers on publish and live saves over HTTP, with only a location', async () => {
+    const s = stubBuilder();
+    const b = build({ builder: s.builder });
+    try {
+      const { cookie } = await authed(b);
+      const body = (de: string, title = 'Datenschutz') => ({
+        de: { locale: 'de', title, bodyMarkdown: de, images: {}, slug: 'datenschutz' },
+        en: { locale: 'en', title: 'Privacy', bodyMarkdown: 'Plain text.', images: {}, slug: 'privacy' },
+      });
+      const put = (payload: object) => injectAuthoring(b.app, { method: 'PUT', url: '/pages/privacy', cookies: cookie, payload });
+      const draft = await put(body('Intro\n{{controller_name}}'));
+      expect(draft.statusCode, draft.body).toBe(200);
+      expect(draft.json().saved.status).toBe('draft');
+      expect(s.calls).toHaveLength(0);
+      const refused = await b.app.inject({ method: 'POST', url: '/pages/privacy/publish', cookies: cookie, payload: { updatedAt: draft.json().saved.updatedAt } });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toEqual({ code: 'privacy_unresolved', locale: 'de', error: 'DE: Replace the placeholder in the body, line 2, before publishing.' });
+      const clean = await put({ ...body('Resolved.'), updatedAt: draft.json().saved.updatedAt });
+      const published = await b.app.inject({ method: 'POST', url: '/pages/privacy/publish', cookies: cookie, payload: { updatedAt: clean.json().saved.updatedAt } });
+      expect(published.statusCode, published.body).toBe(200);
+      const live = await b.pages.get('privacy');
+      const builds = s.calls.length;
+      const heading = await put({ ...body('Resolved.', 'Datenschutz [SITE_NAME]'), updatedAt: live.updatedAt!.toISOString() });
+      expect(heading.statusCode).toBe(409);
+      expect(heading.json()).toMatchObject({ code: 'privacy_unresolved', locale: 'de', error: 'DE: Replace the placeholder in the heading, line 1, before publishing.' });
+      const escaped = await put({ ...body('A \\[CITY\\] copy'), updatedAt: live.updatedAt!.toISOString() });
+      expect(escaped.statusCode).toBe(409);
+      expect(escaped.body).not.toContain('CITY');
+      expect(await b.pages.get('privacy')).toEqual(live);
+      expect(s.calls).toHaveLength(builds);
+    } finally { await b.app.close(); }
   });
 });
 

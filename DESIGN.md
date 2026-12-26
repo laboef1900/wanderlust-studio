@@ -1156,7 +1156,7 @@ languages; Posts keeps its existing New post action. Media distinguishes an empt
 library from a narrowed view, offers the existing photo picker to authors and admins,
 and lets a narrowed view return to all photos without creating content. Its explanatory
 status and actions sit outside the photo listbox; a populated grid is unchanged.
-Comments retains its announced Pending/Approved empty result and moderation explanation:
+Comments retains its announced Pending/Approved/Spam empty result and moderation explanation:
 having no comments needs no setup action. Users cannot legitimately have an empty
 authenticated list (first-admin setup precedes access), while Import's idle state is
 the existing export-file chooser, not a second onboarding workflow.
@@ -1697,11 +1697,13 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   the base URL in mono, and right-aligned text actions Edit · Set default · Test ·
   Delete (Delete red, disabled actions dimmed with a stated reason) under an **Add
   provider** primary (including OpenAI and Anthropic presets alongside Custom / OpenRouter /
-  local providers); add/edit is an inline tinted form, never a card. Four flat task sections —
+  local providers); add/edit is an inline tinted form, never a card. Four browser tasks —
   **Story review & excerpts**, **Photo descriptions**, **Article translation** (with
   configurable prompt, #567; also reused by Journey **Translate**, #763) and **Story
   drafting** (#579; also reused by Journey **Generate title & intro**, #763) — each own
-  their provider/model pair, resolved destination and privacy note. Prompts, timeouts and photo
+  their provider/model pair, resolved destination and privacy note. **Comment check**
+  runs on the server and needs an explicit provider, a daily limit and a sample test.
+  Prompts, timeouts and photo
   limits sit behind each task's **Advanced settings** disclosure. **Test story review** names
   its sample-data/possible-charge scope. One pinned **Save AI settings** saves all assignments
   without contacting a provider. A shared model-list failure notice avoids duplicated diagnosis.

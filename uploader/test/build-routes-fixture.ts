@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type pg from 'pg';
+import type { AnalyticsStore } from '../src/analytics.js';
 import { createSiteBuilder, type SiteBuilder, type SiteBuilderOptions } from '../src/build.js';
 import { memoryPostStore, type PostLocale, type PostStore } from '../src/posts.js';
 import { memoryPageStore, type PageStore } from '../src/pages.js';
@@ -27,6 +28,7 @@ interface FixtureOptions {
   pool?: pg.Pool;
   isWritable?: () => boolean;
   runBuild?: SiteBuilderOptions['runBuild'];
+  analytics?: AnalyticsStore;
 }
 
 export async function buildRoutesFixture(cleanup: Array<() => Promise<void>>, options: FixtureOptions = {}) {
@@ -56,6 +58,7 @@ export async function buildRoutesFixture(cleanup: Array<() => Promise<void>>, op
     storageDir: join(root, 'images'), siteDir: join(root, 'site'), backupDir: join(root, 'mdx'),
     baseUrl: origin, imgHost: 'images.test', posts, pages, media, users, sessions,
     isWritable: options.isWritable,
+    analytics: options.analytics,
     secrets: memorySecretsStore(), encodeQueue: queue, builder,
     settings: createSettingsStore({ path: join(root, 'settings.json'), defaults: defaultSettings() }),
     dbCheck: async () => {},

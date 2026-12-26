@@ -335,6 +335,15 @@
               <label for="deExcerpt">Excerpt (DE)</label>
               <textarea id="deExcerpt" class="editor-autofit" rows="3" placeholder="Eine kurze Zusammenfassung des Reiseberichts…"></textarea>
               <div id="deExcerptAssist"></div>
+              <label for="deSeoTitle" id="deSeoTitleLabel"></label>
+              <textarea id="deSeoTitle" class="editor-autofit" rows="1" aria-describedby="deSeoHelp deSeoCount"></textarea>
+              <p class="muted editor-field-help" id="deSeoHelp"></p>
+              <p class="editor-field-help seo-count" id="deSeoCount" role="status"></p>
+              <div class="search-preview" id="deSeoPreview" role="group" lang="de">
+                <div id="deSeoUrl"></div>
+                <div class="search-preview__title" id="deSeoHeading"></div>
+                <div class="search-preview__excerpt" id="deSeoExcerpt"></div>
+              </div>
               <label for="deCountry">Country (DE)</label>
               <input id="deCountry" type="text" placeholder="z. B. Griechenland" aria-describedby="deCountryHelp" />
               <p class="muted editor-field-help" id="deCountryHelp"></p>
@@ -402,6 +411,15 @@
               <label for="enExcerpt">Excerpt (EN)</label>
               <textarea id="enExcerpt" class="editor-autofit" rows="3" placeholder="A short summary of the story…"></textarea>
               <div id="enExcerptAssist"></div>
+              <label for="enSeoTitle" id="enSeoTitleLabel"></label>
+              <textarea id="enSeoTitle" class="editor-autofit" rows="1" aria-describedby="enSeoHelp enSeoCount"></textarea>
+              <p class="muted editor-field-help" id="enSeoHelp"></p>
+              <p class="editor-field-help seo-count" id="enSeoCount" role="status"></p>
+              <div class="search-preview" id="enSeoPreview" role="group" lang="en">
+                <div id="enSeoUrl"></div>
+                <div class="search-preview__title" id="enSeoHeading"></div>
+                <div class="search-preview__excerpt" id="enSeoExcerpt"></div>
+              </div>
               <label for="enCountry">Country (EN)</label>
               <input id="enCountry" type="text" placeholder="e.g. Greece" aria-describedby="enCountryHelp" />
               <p class="muted editor-field-help" id="enCountryHelp"></p>
@@ -1099,6 +1117,7 @@
           const text = version?.[locale] || {};
           rows.push({ label: 'Title (' + code + ')', value: text.title || '' });
           rows.push({ label: 'Excerpt (' + code + ')', value: text.excerpt || '' });
+          rows.push({ label: editorCopy.seoTitle.replace('{locale}', code), value: text.seoTitle || '' });
           rows.push({ label: 'Country (' + code + ')', value: text.country || '' });
           rows.push({ label: 'Permalink (' + code + ')', value: text.slug || '' });
           rows.push({ label: 'Body (' + code + ')', value: text.bodyMarkdown || '' });
@@ -1296,12 +1315,13 @@
         field.style.height = (field.scrollHeight + field.offsetHeight - field.clientHeight) + 'px';
       }
       const titleFields = [$('deTitle'), $('enTitle')];
+      const seoFields = [$('deSeoTitle'), $('enSeoTitle')];
       const excerptFields = [$('deExcerpt'), $('enExcerpt')];
-      const fittedFields = [...titleFields, ...excerptFields];
+      const fittedFields = [...titleFields, ...seoFields, ...excerptFields];
       const fitTextareas = () => fittedFields.forEach(fitTextarea);
       excerptFields.forEach((excerpt) => excerpt.addEventListener('input', () => fitTextarea(excerpt)));
-      titleFields.forEach((title) => {
-        title.placeholder = editorCopy.titlePlaceholder;
+      titleFields.forEach((title) => { title.placeholder = editorCopy.titlePlaceholder; });
+      [...titleFields, ...seoFields].forEach((title) => {
         const update = (event) => {
           if (!event.isComposing) {
             const value = singleLineTitle(title.value);
@@ -1481,6 +1501,7 @@
         syncInspectorLocale(tab);
         (tab === 'en' ? enMDE : deMDE).codemirror.refresh();
         fitTextarea($(tab + 'Title'));
+        fitTextarea($(tab + 'SeoTitle'));
       }
       const tabsApi = Tabs.wire(document.querySelector('[role="tablist"]'), {
         onChange: activateLocale,
@@ -1508,6 +1529,22 @@
       // a save that changes one of these asks for confirmation (see doSaveDraft).
       const loadedSlugs = { de: '', en: '' };
       const slugFieldFor = (locale) => $(locale === 'de' ? 'slugFieldDe' : 'slugFieldEn');
+      function refreshSearchPreview(locale) {
+        if (!language?.locales.includes(locale)) return;
+        const seoTitle = $(locale + 'SeoTitle').value.trim();
+        const title = EditorLinter.documentTitle(locale, $(locale + 'Title').value, seoTitle);
+        const check = EditorLinter.lintTitle(title);
+        const count = $(locale + 'SeoCount');
+        const guidance = seoTitle ? editorCopy.seoTitleCount : editorCopy.seoTitleFallbackCount;
+        count.textContent = guidance.replace('{count}', String(check.count));
+        count.classList.toggle('is-warning', !!title && check.status === 'warn');
+        if (seoTitle && check.count > 120) count.textContent += ' ' + editorCopy.seoTitleLimit.replace('{locale}', locale.toUpperCase());
+        const path = SiteLanguage.publicPath(language, locale, 'story', slugFieldFor(locale).value.trim());
+        $(locale + 'SeoUrl').textContent = path ? (window.SiteIdentity?.canonicalOrigin || '') + path : '';
+        $(locale + 'SeoHeading').textContent = title;
+        $(locale + 'SeoExcerpt').textContent = $(locale + 'Excerpt').value.trim();
+        $(locale + 'SeoPreview').hidden = !title;
+      }
       for (const locale of ['de', 'en']) {
         $(locale + 'Title').addEventListener('input', () => {
           // Typing answers the "give the story a title" refusal (AdminField).
@@ -1518,12 +1555,19 @@
         slugFieldFor(locale).addEventListener('input', () => {
           slugAuto[locale] = slugFieldFor(locale).value.trim() === '';
         });
+        $(locale + 'SeoTitleLabel').textContent = editorCopy.seoTitle.replace('{locale}', locale.toUpperCase());
+        $(locale + 'SeoHelp').textContent = editorCopy.seoTitleHelp;
+        $(locale + 'SeoPreview').setAttribute('aria-label', editorCopy.seoTitlePreview);
+        for (const field of [$(locale + 'Title'), $(locale + 'SeoTitle'), $(locale + 'Excerpt'), slugFieldFor(locale)]) {
+          field.addEventListener('input', () => refreshSearchPreview(locale));
+        }
       }
 
       // Capture the live CodeMirror value, not its hidden textarea or a save payload.
       storyReview = EditorReview.create({
         capture: () => ({
           identity: currentTk,
+          documentTitle: EditorLinter.documentTitle(activeTab, $(activeTab + 'Title').value, $(activeTab + 'SeoTitle').value),
           story: {
             locale: activeTab,
             title: $(activeTab + 'Title').value,
@@ -2473,11 +2517,16 @@
           const focus = HeroFocus.read(loc);
           const framed = focus.x !== 50 || focus.y !== 50;
           const mde = loc === 'de' ? deMDE : enMDE;
+          const seoTitle = singleLineTitle($(loc + 'SeoTitle').value).trim();
+          if (validation && language.locales.includes(loc) && Array.from(seoTitle).length > 120) {
+            validation.error ||= editorCopy.seoTitleLimit.replace('{locale}', loc.toUpperCase());
+          }
           return {
             locale: loc,
             omitted: omitted[loc],
             slug: $(slugFieldId).value.trim(),
             title: singleLineTitle($(loc + 'Title').value).trim(),
+            ...(seoTitle ? { seoTitle } : {}),
             excerpt: $(loc + 'Excerpt').value.trim(),
             country: $(loc + 'Country').value.trim(),
             heroImage: heroSrc
@@ -2874,6 +2923,7 @@
           fitTextarea($(locale + 'Title'));
           $(locale + 'HeroStatus').textContent = '';
           fitTextarea($(locale + 'Excerpt'));
+          refreshSearchPreview(locale);
           updateLocaleChip();
           return backedUp;
         },
@@ -3000,6 +3050,7 @@
           const backedUp = guard.stashNow();
           fitTextarea($(locale + 'Title'));
           fitTextarea($(locale + 'Excerpt'));
+          refreshSearchPreview(locale);
           updateLocaleChip();
           return backedUp;
         },
@@ -3571,6 +3622,8 @@
         data = data || {};
         $(loc + 'Title').value = singleLineTitle(data.title || '');
         fitTextarea($(loc + 'Title'));
+        $(loc + 'SeoTitle').value = data.seoTitle || '';
+        fitTextarea($(loc + 'SeoTitle'));
         $(loc + 'Country').value = data.country || '';
         $(loc + 'Excerpt').value = data.excerpt || '';
         fitTextarea($(loc + 'Excerpt'));
@@ -3659,6 +3712,7 @@
           const slug = post[locale]?.slug || '';
           slugFieldFor(locale).value = slug;
           slugAuto[locale] = !slug;
+          refreshSearchPreview(locale);
           omitted[locale] = !language.locales.includes(locale)
             || (post[locale]?.omitted === true && locale !== language.primary && !publishedLocales[locale]);
         }
@@ -3863,6 +3917,7 @@
         populateForm(rev.snapshot);
         if (keptSlugDe !== null) $('slugFieldDe').value = keptSlugDe;
         if (keptSlugEn !== null) $('slugFieldEn').value = keptSlugEn;
+        for (const locale of language.locales) refreshSearchPreview(locale);
         guard.markDirty();
         setStatus('The revision from ' + AdminFormat.dateTime(rev.savedAt) + ' is in the editor'
           + (isPublished ? ', with the live permalinks kept because a published story’s URL is locked' : '')
@@ -3955,6 +4010,7 @@
             $(locale === 'de' ? 'slugBaseDe' : 'slugBaseEn').textContent =
               (window.SiteIdentity?.canonicalOrigin ? new URL(window.SiteIdentity.canonicalOrigin).host : '')
               + SiteLanguage.publicPath(language, locale, 'home');
+            refreshSearchPreview(locale);
           }
         } catch (error) {
           loadBlocked = true;
@@ -4018,6 +4074,7 @@
                 && ['de', 'en'].some((l) => loadedSlugs[l] && slugFieldFor(l).value !== loadedSlugs[l]);
               if (isPublished) {
                 for (const l of ['de', 'en']) if (loadedSlugs[l]) slugFieldFor(l).value = loadedSlugs[l];
+                for (const locale of language.locales) refreshSearchPreview(locale);
               }
               // #306: continue the stash's own generation so a late acknowledgement
               // of an earlier attempt cannot mark this restored copy clean.

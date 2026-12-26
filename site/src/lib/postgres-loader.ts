@@ -25,6 +25,11 @@ export interface PostRow {
    * snapshot written before the column existed simply has no key.
    */
   featured?: boolean;
+  /**
+   * Published search-title override (`posts.seo_title` text NULL). Absent in
+   * snapshots written before the column existed; null/absent both mean "unset".
+   */
+  seo_title?: string | null;
 }
 
 interface MediaDescriptionRow {
@@ -116,6 +121,9 @@ export function rowToEntryInput(row: PostRow, imageHost: string) {
       // what keeps every pre-existing entry valid. Not unique either: several
       // entries may carry it and the homepage takes the newest.
       ...(row.featured ? { featured: true as const } : {}),
+      // Present, non-null values always reach the strict schema (a blank or
+      // malformed one fails the build); null and a missing key are both unset.
+      ...(row.seo_title != null ? { seoTitle: row.seo_title } : {}),
     },
   };
 }

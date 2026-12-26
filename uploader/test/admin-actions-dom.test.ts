@@ -1341,13 +1341,38 @@ describe('comments.html moderation view', () => {
       const meta = node.children[0]!.children.map((part) => part.textContent).join('');
       return { node, form, ta, send, meta, action: (label: string) => actions.children.find((child) => child.textContent === label)! };
     };
+    /** Any rendered comment: Spam rows carry no reply form, so `row` cannot describe them. */
+    const card = (id: string) => {
+      const node = page.el('list').children.find((child) => child.children[0]?.children[0]?.textContent === id);
+      if (!node) throw new Error('Missing comment ' + id);
+      const part = (className: string) => node.children.find((child) => child.className === className);
+      const review = part('comment__review');
+      const everything = (n: Element): Element[] => n.children.flatMap((child) => [child, ...everything(child)]);
+      return {
+        node,
+        nodes: everything(node),
+        /** Each line of the review block, its pieces joined by a space. */
+        lines: (review?.children ?? []).map((line) =>
+          line.children.length ? line.children.map((piece) => piece.textContent).join(' ') : line.textContent),
+        select: part('comment__select')?.children[0],
+        form: part('comment-reply'),
+        actions: (part('comment-actions')?.children ?? []).map((button) => button.textContent),
+        action: (label: string) => part('comment-actions')?.children.find((button) => button.textContent === label),
+      };
+    };
+    const tick = async (id: string, on = true) => {
+      const box = card(id).select;
+      if (!box) throw new Error('No selection box on ' + id);
+      box.checked = on;
+      await box.fire('change');
+    };
     const type = async (id: string, text: string) => {
       const { ta } = row(id);
       ta.value = text;
       await ta.fire('input');
       return ta;
     };
-    return { ...page, doc, load, row, type };
+    return { ...page, doc, load, row, card, tick, type };
   }
 
   it('keeps A’s latest draft and selection while approving B, then clears actions during refresh', async () => {
@@ -1517,15 +1542,18 @@ describe('comments.html moderation view', () => {
     expect(page.el('out').textContent).not.toBe('Reply published.');
   });
 
-  it.each(['Delete', 'Spam'])('clears only the successfully %s-deleted draft', async (action) => {
+  it('clears only the successfully deleted draft; marking spam leaves it for a restored comment', async () => {
     const page = commentsPage(async () => response({ comments: [comment('A'), comment('B')] }));
     await page.load();
     await page.type('A', 'Keep A');
     await page.type('B', 'Remove B');
-    await page.row('B').action(action).click();
+    await page.row('B').action('Delete').click();
     // Return B again to prove its draft was removed, not merely hidden.
     expect(page.row('A').ta.value).toBe('Keep A');
     expect(page.row('B').ta.value).toBe('');
+    await page.type('A', 'Keep A for later');
+    await page.row('A').action('Mark as spam').click();
+    expect(page.row('A').ta.value).toBe('Keep A for later');
   });
 
   it.each(['cancelled', 'failed'])('keeps the draft after a %s deletion', async (outcome) => {
@@ -1833,7 +1861,7 @@ describe('comments.html moderation view', () => {
     expect(page.el('previousPage').disabled).toBe(true);
   });
 
-  it.each(['Approve', 'Unapprove', 'Delete', 'Spam', 'Reply'])('resets to page one after %s without skipping a shifted boundary row', async (action) => {
+  it.each(['Approve', 'Unapprove', 'Delete', 'Mark as spam', 'Reply'])('resets to page one after %s without skipping a shifted boundary row', async (action) => {
     const status = action === 'Unapprove' ? 'approved' : 'pending';
     let stored = Array.from({ length: 101 }, (_, i) => ({ ...comment(String(i)), status }));
     const requests: number[] = [];
@@ -1862,7 +1890,7 @@ describe('comments.html moderation view', () => {
     if (action === 'Reply') expect(page.row('50').ta.value).toBe('');
   });
 
-  it.each(['Delete', 'Spam'])('a cancelled %s leaves the current page and drafts untouched without a request', async (action) => {
+  it('a cancelled Delete leaves the current page and drafts untouched without a request', async () => {
     const fetch = vi.fn(async (url: string) => {
       const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
       return response({ comments: [comment(offset ? 'B' : 'A')], hasMore: !offset });
@@ -1872,7 +1900,7 @@ describe('comments.html moderation view', () => {
     await page.load();
     await page.el('nextPage').click();
     await page.type('B', 'Keep this');
-    await page.row('B').action(action).click();
+    await page.row('B').action('Delete').click();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(page.row('B').ta.value).toBe('Keep this');
     expect(page.el('pageIndicator').textContent).toBe('Page 2');
@@ -2023,7 +2051,7 @@ describe('comments.html moderation view', () => {
   it.each([
     ['Approve', 'pending', 'Comment approved.'],
     ['Unapprove', 'approved', 'Comment moved back to pending.'],
-    ['Spam', 'pending', 'Comment deleted as spam.'],
+    ['Mark as spam', 'pending', 'Comment marked as spam.'],
     ['Delete', 'pending', 'Comment deleted.'],
   ] as const)('says what %s did and hands focus to the next comment’s first action', async (label, status, outcome) => {
     let stored = ['A', 'B', 'C'].map((id) => ({ ...comment(id), status }));
@@ -2100,6 +2128,361 @@ describe('comments.html moderation view', () => {
     await page.el('nextPage').click();
     expect(page.el('pagination').hidden).toBe(false);
     expect(page.el('pageIndicator').textContent).toBe('Page 2');
+  });
+
+  // ---- reader spam: states, decisions and bulk deletion ------------------------
+  const spamRow = (id: string, over: Record<string, unknown> = {}) => ({
+    ...comment(id), status: 'spam', spamAt: '2026-12-01T00:00:00Z', spamExpiresAt: '2026-12-31T00:00:00Z', ...over,
+  });
+  const unsure = { decisionSource: 'ai', aiVerdict: 'unsure', aiConfidence: 0.624, decisionReason: 'Short and generic, but not clearly promotional' };
+  const dateTime = (page: { ctx: Record<string, unknown> }, value: string) => {
+    // Page globals live in the vm context and are untyped.
+    const format = vm.runInContext('AdminFormat', page.ctx) as { dateTime(value: string): string };
+    return format.dateTime(value);
+  };
+
+  it('offers Spam as a view; only there it discloses retention and backups, and nothing can be answered', async () => {
+    const window = new Window();
+    const parsed = new window.DOMParser().parseFromString(readFileSync('public/comments.html', 'utf8'), 'text/html');
+    expect([...parsed.querySelectorAll('#statusFilter option')].map((option) => option.getAttribute('value'))).toEqual(['pending', 'approved', 'spam']);
+    void window.happyDOM.close();
+    const page = commentsPage(async (url) => response({
+      comments: new URL(url, 'http://localhost').searchParams.get('status') === 'spam' ? [spamRow('S')] : [comment('A')],
+    }));
+    await page.load();
+    expect(page.el('spamNote').hidden).toBe(true);
+    page.el('statusFilter').value = 'spam';
+    await page.load();
+    expect(page.el('spamNote').hidden).toBe(false);
+    expect(page.el('spamNote').textContent).toBe(EDITOR_COPY.commentsSpamNote);
+    expect(EDITOR_COPY.commentsSpamNote).toContain('30 days');
+    expect(EDITOR_COPY.commentsSpamNote).toContain('cancels its deletion');
+    expect(EDITOR_COPY.commentsSpamNote).toContain('existing backups');
+    expect(page.card('S').actions).toEqual(['Not spam', 'Delete']);
+    expect(page.card('S').form).toBeUndefined();
+    page.el('statusFilter').value = 'pending';
+    await page.load();
+    expect(page.el('spamNote').hidden).toBe(true);
+  });
+
+  it.each([
+    ['a rule', { decisionSource: 'rule', decisionReason: 'Filled the hidden field' }, 'Spam · caught by a rule', ['Reason: Filled the hidden field']],
+    ['the AI check', { decisionSource: 'ai', aiVerdict: 'spam', aiConfidence: 0.97, decisionReason: 'Bulk link advert' }, 'Spam · AI check: spam · 97% confident', ['Reason: Bulk link advert']],
+    ['a moderator', { decisionSource: 'manual' }, 'Spam · marked by hand', []],
+    ['an unknown source', {}, 'Marked as spam', []],
+  ] as const)('says what put a comment in Spam and when it is deleted: %s', async (_source, facts, label, rest) => {
+    const page = commentsPage(async () => response({ comments: [spamRow('S', facts)] }));
+    page.el('statusFilter').value = 'spam';
+    await page.load();
+    expect(page.card('S').lines).toEqual([
+      `${label} In Spam since ${dateTime(page, '2026-12-01T00:00:00Z')}. Deleted automatically after ${dateTime(page, '2026-12-31T00:00:00Z')}.`,
+      ...rest,
+    ]);
+  });
+
+  it('does not invent a deletion date for old spam of unknown entry time', async () => {
+    const page = commentsPage(async () => response({ comments: [spamRow('S', { spamAt: null, spamExpiresAt: null })] }));
+    page.el('statusFilter').value = 'spam';
+    await page.load();
+    expect(page.card('S').lines).toEqual(['Marked as spam Deleted automatically 30 days after it entered Spam.']);
+  });
+
+  it.each([
+    ['never judged', {}, ['Not checked']],
+    ['waiting for a check', { checkQueued: true }, ['Not checked · check queued']],
+    ['unsure', unsure, ['AI check: unsure · 62% confident', 'Reason: ' + unsure.decisionReason]],
+    ['judged fine', { decisionSource: 'ai', aiVerdict: 'ok', aiConfidence: 0.91, decisionReason: 'A personal, specific memory' },
+      ['AI check: not spam · 91% confident', 'Reason: A personal, specific memory']],
+    ['spam below the threshold', { decisionSource: 'ai', aiVerdict: 'spam', aiConfidence: 0.62, decisionReason: 'Promotional wording' },
+      ['AI check: spam · 62% confident', 'Reason: Promotional wording', 'Not sure enough to move it to Spam, so it stays here for review.']],
+    ['returned by a moderator', { decisionSource: 'manual' }, ['Manual review', 'Moved back to Pending by hand, so it is not checked automatically.']],
+    ['flagged by a rule', { decisionSource: 'rule', decisionReason: 'Two weak signals together' }, ['Flagged by a rule', 'Reason: Two weak signals together']],
+  ] as const)('says where a pending comment stands: %s', async (_state, facts, lines) => {
+    const page = commentsPage(async () => response({ comments: [{ ...comment('A'), ...facts }] }));
+    await page.load();
+    expect(page.card('A').lines).toEqual(lines);
+  });
+
+  it('uses only page copy that exists in both languages', () => {
+    const html = readFileSync('public/comments.html', 'utf8');
+    const keys = new Set([...html.matchAll(/(?:'|copy\.)(comments[A-Z][A-Za-z]*)/g)].map((match) => match[1]!));
+    expect(keys.size).toBeGreaterThan(40);
+    for (const key of keys) {
+      expect(Object.hasOwn(ui.en, 'editor.chrome.' + key), `en ${key}`).toBe(true);
+      expect(Object.hasOwn(ui.de, 'editor.chrome.' + key), `de ${key}`).toBe(true);
+    }
+  });
+
+  it('shows no verdict on approved comments and keeps author replies out of spam and selection', async () => {
+    const page = commentsPage(async () => response({ comments: [
+      { ...comment('R'), status: 'approved' },
+      { ...comment('Simon'), status: 'approved', isAuthor: true },
+    ] }));
+    page.el('statusFilter').value = 'approved';
+    await page.load();
+    expect(page.card('R').lines).toEqual([]);
+    expect(page.card('R').actions).toEqual(['Unapprove', 'Mark as spam', 'Delete']);
+    expect(page.card('Simon').actions).toEqual(['Unapprove', 'Delete']);
+    expect(page.card('R').select).toBeDefined();
+    expect(page.card('Simon').select).toBeUndefined();
+    await page.tick('R');
+    expect(page.el('selectionCount').textContent).toBe('1 comment selected');
+    expect(page.el('selectAll').checked).toBe(true);
+  });
+
+  it('paints a provider’s reason and reader text as plain text: no markup, no links', async () => {
+    const reason = '<img src=x onerror=alert(1)> https://spam.example/buy [click](https://x.example)';
+    const page = commentsPage(async () => response({ comments: [{
+      ...comment('A'), ...unsure, decisionReason: reason, body: '<b>bold</b> https://spam.example',
+    }] }));
+    await page.load();
+    const shown = page.card('A');
+    expect(shown.lines[1]).toBe('Reason: ' + reason);
+    expect(shown.nodes.some((node) => node.textContent === '<b>bold</b> https://spam.example')).toBe(true);
+    expect(shown.nodes.filter((node) => node.tagName === 'A' || node.href !== '')).toEqual([]);
+    expect(shown.nodes.every((node) => node.innerHTML === '')).toBe(true);
+  });
+
+  it('Mark as spam is a reversible status write with no confirmation, and Not spam sends the comment back to Pending', async () => {
+    const ask = vi.fn(async () => true);
+    const fetch = vi.fn(async (url: string, options: { method: string }) => options.method === 'GET'
+      ? response({ comments: [new URL(url, 'http://localhost').searchParams.get('status') === 'spam' ? spamRow('A') : comment('A')] })
+      : response());
+    const page = commentsPage(fetch);
+    page.ctx.AdminConfirm = { ask };
+    await page.load();
+    await page.row('A').action('Mark as spam').click();
+    expect(ask).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledWith('/moderation/comments/A/status', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ status: 'spam' }),
+    }));
+    expect(page.el('out').textContent).toBe('Comment marked as spam.');
+    page.el('statusFilter').value = 'spam';
+    await page.load();
+    await page.card('A').action('Not spam')!.click();
+    expect(fetch).toHaveBeenCalledWith('/moderation/comments/A/status', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ status: 'pending' }),
+    }));
+    expect(page.el('out').textContent).toBe('Comment moved back to pending. It will not be checked again.');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('offers Check again only where the server allows it, queues it, and keeps focus on the row', async () => {
+    const fetch = vi.fn(async (_url: string, options: { method: string }) => options.method === 'POST'
+      ? response({ id: 'A', queued: true })
+      : response({ comments: [{ ...comment('A'), canRecheck: true }, comment('B')] }));
+    const page = commentsPage(fetch);
+    await page.load();
+    expect(page.card('A').actions).toEqual(['Approve', 'Mark as spam', 'Check again', 'Delete']);
+    expect(page.card('B').actions).toEqual(['Approve', 'Mark as spam', 'Delete']);
+    const again = page.row('A').action('Check again');
+    again.focus();
+    await again.click();
+    expect(fetch).toHaveBeenCalledWith('/moderation/comments/A/recheck', expect.objectContaining({ method: 'POST' }));
+    expect(page.el('out').textContent).toBe('Check queued.');
+    expect(page.doc.activeElement).toBe(page.row('A').action('Approve'));
+  });
+
+  it('names why Check again was refused and stays usable', async () => {
+    const page = commentsPage(async (_url, options) => options.method === 'POST'
+      ? { status: 409, ok: false, json: async () => ({ error: 'this comment cannot be checked now' }) }
+      : response({ comments: [{ ...comment('A'), canRecheck: true }] }));
+    await page.load();
+    const again = page.row('A').action('Check again');
+    await again.click();
+    expect(page.el('out').textContent).toBe('Could not queue the check: This comment cannot be checked now.');
+    expect(again.disabled).toBe(false);
+    expect(page.row('A')).toBeDefined();
+  });
+
+  describe('bulk deletion', () => {
+    /** A Spam view of `ids`; `bulk` answers the delete request (a thrown Error is a dropped connection). */
+    async function spamPage(options: {
+      ask?: () => Promise<boolean>; bulk?: (body: { ids: string[]; status: string }) => unknown; ids?: string[];
+    } = {}) {
+      let stored = (options.ids ?? ['A', 'B', 'C']).map((id) => spamRow(id));
+      const ask = vi.fn(options.ask ?? (async () => true));
+      const fetch = vi.fn(async (_url: string, init: { method: string; body?: string }) => {
+        if (init.method === 'GET') return response({ comments: [...stored] });
+        const body: { ids: string[]; status: string } = JSON.parse(init.body!);
+        const result = await (options.bulk ? options.bulk(body) : { deleted: body.ids.length, skipped: 0 });
+        if (result instanceof Error) throw result;
+        // The test's own fake server answers in the route's shape; only rows it reports deleted are gone.
+        const outcome = result as { deleted: number; skipped: number };
+        const gone = body.ids.slice(0, outcome.deleted);
+        stored = stored.filter((c) => !gone.includes(c.id));
+        return response(outcome);
+      });
+      const page = commentsPage(fetch);
+      page.ctx.AdminConfirm = { ask };
+      page.el('statusFilter').value = 'spam';
+      await page.load();
+      return { page, ask, fetch };
+    }
+    const bulkCalls = (fetch: { mock: { calls: unknown[][] } }) => fetch.mock.calls.filter(([url]) => url === '/moderation/comments/bulk-delete');
+
+    it('selects on the loaded page, confirms by count, and sends only those ids with the status they were seen in', async () => {
+      const { page, ask, fetch } = await spamPage();
+      expect(page.el('bulkBar').hidden).toBe(false);
+      expect(page.el('bulkDelete').disabled).toBe(true);
+      expect(page.el('selectionCount').textContent).toBe('');
+      await page.tick('A');
+      await page.tick('C');
+      expect(page.el('selectionCount').textContent).toBe('2 comments selected');
+      expect(page.el('selectAll').indeterminate).toBe(true);
+      expect(page.el('selectAll').checked).toBe(false);
+      expect(page.el('bulkDelete').disabled).toBe(false);
+      await page.el('bulkDelete').click();
+      expect(ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'Delete 2 comments?', confirmLabel: 'Delete 2 comments', danger: true,
+        body: expect.stringContaining('existing backups'),
+      }));
+      expect(bulkCalls(fetch)).toEqual([['/moderation/comments/bulk-delete', expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ ids: ['A', 'C'], status: 'spam' }),
+      })]]);
+      expect(page.el('out').textContent).toBe('2 comments deleted.');
+      expect(page.el('list').children.map((row) => row.children[0]?.children[0]?.textContent)).toEqual(['B']);
+      expect(page.el('selectionCount').textContent).toBe('');
+      expect(page.el('bulkDelete').disabled).toBe(true);
+      expect(page.doc.activeElement).toBe(page.el('selectAll'));
+    });
+
+    it('warns that approved comments leave the public stories at once', async () => {
+      const ask = vi.fn(async () => false);
+      const page = commentsPage(async () => response({ comments: [{ ...comment('A'), status: 'approved' }] }));
+      page.ctx.AdminConfirm = { ask };
+      page.el('statusFilter').value = 'approved';
+      await page.load();
+      await page.tick('A');
+      await page.el('bulkDelete').click();
+      expect(ask).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Delete 1 comment?', body: expect.stringContaining('disappear immediately on the next public comments request'),
+      }));
+    });
+
+    it('select all ticks every row on the page, and a cancelled confirmation sends nothing and keeps the selection', async () => {
+      const { page, fetch } = await spamPage({ ask: async () => false });
+      page.el('selectAll').checked = true;
+      await page.el('selectAll').fire('change');
+      expect(['A', 'B', 'C'].every((id) => page.card(id).select!.checked)).toBe(true);
+      expect(page.el('selectionCount').textContent).toBe('3 comments selected');
+      expect(page.el('selectAll').indeterminate).toBe(false);
+      await page.el('bulkDelete').click();
+      expect(bulkCalls(fetch)).toEqual([]);
+      expect(page.el('selectionCount').textContent).toBe('3 comments selected');
+      page.el('selectAll').checked = false;
+      await page.el('selectAll').fire('change');
+      expect(page.el('selectionCount').textContent).toBe('');
+      expect(page.el('bulkDelete').disabled).toBe(true);
+    });
+
+    it('never carries a selection to another page or view', async () => {
+      const fetch = vi.fn(async (url: string) => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        const offset = Number(params.get('offset'));
+        return response({ comments: offset ? [spamRow('C')] : [spamRow('A'), spamRow('B')], hasMore: !offset });
+      });
+      const page = commentsPage(fetch);
+      page.el('statusFilter').value = 'spam';
+      await page.load();
+      await page.tick('A');
+      await page.el('nextPage').click();
+      expect(page.el('selectionCount').textContent).toBe('');
+      expect(page.el('bulkDelete').disabled).toBe(true);
+      await page.tick('C');
+      await page.el('previousPage').click();
+      expect(page.card('A').select!.checked).toBe(false);
+      expect(page.el('selectionCount').textContent).toBe('');
+      await page.tick('B');
+      page.el('statusFilter').value = 'pending';
+      await page.el('statusFilter').fire('change');
+      page.el('statusFilter').value = 'spam';
+      await page.el('statusFilter').fire('change');
+      expect(page.card('B').select!.checked).toBe(false);
+      await page.el('bulkDelete').click();
+      expect(fetch.mock.calls.filter(([url]) => url === '/moderation/comments/bulk-delete')).toEqual([]);
+    });
+
+    it.each([
+      [{ deleted: 1, skipped: 1 }, '1 comment deleted. 1 comment changed since you selected it and was left alone.'],
+      [{ deleted: 1, skipped: 2 }, '1 comment deleted. 2 comments changed since you selected them and were left alone.'],
+      [{ deleted: 0, skipped: 2 }, 'Nothing was deleted: the selected comments had changed since you selected them.'],
+    ] as const)('reports rows another moderator changed first (%j)', async (result, message) => {
+      const { page } = await spamPage({ bulk: () => result, ids: ['A', 'B'] });
+      page.el('selectAll').checked = true;
+      await page.el('selectAll').fire('change');
+      await page.el('bulkDelete').click();
+      expect(page.el('out').textContent).toBe(message);
+    });
+
+    it('does not delete when the list changes under an open confirmation', async () => {
+      const answer = Promise.withResolvers<boolean>();
+      const { page, fetch } = await spamPage({ ask: () => answer.promise });
+      await page.tick('A');
+      const deleting = page.el('bulkDelete').click();
+      await page.load();
+      answer.resolve(true);
+      await deleting;
+      expect(bulkCalls(fetch)).toEqual([]);
+      expect(page.el('out').textContent).toBe('The list changed while you were confirming. Nothing was deleted; select the comments again.');
+      expect(page.el('bulkDelete').disabled).toBe(false);
+    });
+
+    it('names a failure and keeps the selection for a retry', async () => {
+      let attempts = 0;
+      const { page, fetch } = await spamPage({
+        bulk: () => (++attempts === 1 ? NETWORK_DOWN : { deleted: 1, skipped: 0 }),
+      });
+      await page.tick('B');
+      await page.el('bulkDelete').click();
+      expect(page.el('out').textContent).toBe('Could not delete the selected comments: Failed to fetch.');
+      expect(page.el('selectionCount').textContent).toBe('1 comment selected');
+      expect(page.el('bulkDelete').disabled).toBe(false);
+      await page.el('bulkDelete').click();
+      expect(bulkCalls(fetch)).toHaveLength(2);
+      expect(page.el('out').textContent).toBe('1 comment deleted.');
+    });
+
+    it('sends one request at a time', async () => {
+      const gate = Promise.withResolvers<{ deleted: number; skipped: number }>();
+      const { page, ask, fetch } = await spamPage({ bulk: () => gate.promise });
+      await page.tick('A');
+      const first = page.el('bulkDelete').click();
+      await nextTurn();
+      expect(page.el('bulkDelete').disabled).toBe(true);
+      await page.el('bulkDelete').click();
+      expect(ask).toHaveBeenCalledTimes(1);
+      gate.resolve({ deleted: 1, skipped: 0 });
+      await first;
+      expect(bulkCalls(fetch)).toHaveLength(1);
+    });
+
+    it('hides the bulk bar when nothing on the page can be selected', async () => {
+      const page = commentsPage(async () => response({ comments: [] }));
+      await page.load();
+      expect(page.el('bulkBar').hidden).toBe(true);
+      const author = commentsPage(async () => response({ comments: [{ ...comment('Simon'), status: 'approved', isAuthor: true }] }));
+      author.el('statusFilter').value = 'approved';
+      await author.load();
+      expect(author.el('bulkBar').hidden).toBe(true);
+    });
+
+    it('lists spam with the same paging as the other views', async () => {
+      const stored = Array.from({ length: 120 }, (_, i) => spamRow(String(i)));
+      const fetch = vi.fn(async (url: string) => {
+        const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+        return response({ comments: stored.slice(offset, offset + 50), hasMore: offset + 50 < stored.length });
+      });
+      const page = commentsPage(fetch);
+      page.el('statusFilter').value = 'spam';
+      await page.load();
+      await page.el('nextPage').click();
+      await page.el('nextPage').click();
+      expect(fetch).toHaveBeenLastCalledWith('/moderation/comments?status=spam&offset=100', expect.objectContaining({ method: 'GET' }));
+      expect(page.el('pageIndicator').textContent).toBe('Page 3');
+      expect(page.el('nextPage').disabled).toBe(true);
+      expect(page.el('list').children).toHaveLength(20);
+    });
   });
 });
 
@@ -2560,6 +2943,15 @@ interface SettingsResponse {
   importDelayMs: number;
   importRetries: number;
   commentsEnabled: boolean;
+  commentCheckEnabled: boolean;
+  commentCheckProviderId: string | null;
+  commentCheckModel: string;
+  commentCheckTimeoutMs: number;
+  commentCheckPrompt: string;
+  commentCheckPromptDefault: string;
+  commentCheckDailyLimit: number;
+  commentSpamWords: string[];
+  commentSpamWordsDefault: string[];
   geocodingSearchUrl: string;
 }
 interface Question { title: string; body: string; confirmLabel?: string; danger?: boolean }
@@ -2582,6 +2974,9 @@ function settingsResponse(overrides: Partial<SettingsResponse> = {}): SettingsRe
     lmModel: 'vision-model', captionPrompt: 'Caption prompt', captionTimeoutMs: 60000, captionMaxTokens: 8000, captionMaxEdge: 768,
     backupSchedule: 'off', backupRetention: 14, convertJpeg: true, webpQuality: 75, avifQuality: 55,
     importDelayMs: 1200, importRetries: 3, commentsEnabled: false,
+    commentCheckEnabled: false, commentCheckProviderId: null, commentCheckModel: '', commentCheckTimeoutMs: 30000,
+    commentCheckPrompt: 'Check prompt', commentCheckPromptDefault: 'Default check prompt', commentCheckDailyLimit: 100,
+    commentSpamWords: ['casino', 'free spins'], commentSpamWordsDefault: ['casino', 'bitcoin'],
     geocodingSearchUrl: 'https://nominatim.openstreetmap.org/search',
     ...overrides,
   };
@@ -2613,7 +3008,7 @@ function loadSettingsPage(extra: Record<string, unknown> = {}) {
     LLM: { mixedContentWarning: () => '', listModels: async () => [], ...PROMPT_RULES },
     AbortController, AbortSignal, Event, setTimeout, clearTimeout,
     ...extra,
-  }, ['public/tabs.js', 'public/settings-drafts.js']);
+  }, ['public/tabs.js', 'public/settings-drafts.js', 'public/settings-comment-check.js']);
 }
 
 /** Settings opens on Site identity; model lookups run only while AI models is shown. */
@@ -2792,7 +3187,10 @@ describe('Settings safety and recovery state', () => {
   });
 
   it('returns focus to the pressed Save after the comments and site settings have saved', async () => {
-    for (const [button, status, outcome] of [['saveComments', 'commentsOut', 'Comments are off.'], ['save', 'siteOut', EDITOR_COPY.settingsSaved]] as const) {
+    for (const [button, status, outcome] of [
+      ['saveComments', 'commentsOut', 'Comments are off. ' + EDITOR_COPY.settingsSpamWordsSaved],
+      ['save', 'siteOut', EDITOR_COPY.settingsSaved],
+    ] as const) {
       const page = await apiPage(settingsResponse(), { hash: '#comments' });
       const { el } = page;
       const doc = documentOf(page);
@@ -4406,6 +4804,422 @@ describe('settings.html story drafting (#579)', () => {
     expect(page.questions).toHaveLength(1);
     expect(page.questions[0]!.body).toContain(EDITOR_COPY.settingsDrafting + ' follows the default provider');
     expect(page.el('draftingProviderId').children[0]!.textContent).toBe('Default — OpenRouter');
+  });
+});
+
+describe('settings.html Comment check', () => {
+  const HOSTED: ProviderView = { id: 'hosted', name: 'Hosted', kind: 'custom', baseUrl: 'https://llm.example.com/v1', hasApiKey: true };
+  const OTHER_HOSTED: ProviderView = { id: 'second', name: 'Second', kind: 'custom', baseUrl: 'https://second.example.com/v1', hasApiKey: true };
+  const SAVED_ON: Partial<SettingsResponse> = {
+    aiProviders: [LOCAL, ROUTER, HOSTED], commentCheckEnabled: true, commentCheckProviderId: 'hosted', commentCheckModel: 'check-model',
+    commentCheckTimeoutMs: 20500, commentCheckDailyLimit: 40, commentCheckPrompt: 'Only clear promotion is spam.',
+  };
+  const TEST_URL = '/settings/comment-check/test';
+  const fill = (template: string, values: Record<string, string>) =>
+    template.replace(/\{(\w+)\}/g, (_, name: string) => values[name] ?? '');
+  const copyOf = (key: string): string => EDITOR_COPY[key] ?? (() => { throw new Error('no copy ' + key); })();
+  const credentials = (request: ApiRequest) => (request.url.endsWith('/credential') ? Response.json({ apiKey: 'fixture-key' }) : undefined);
+  const posts = (page: { requests: ApiRequest[] }) => page.requests.filter((r) => r.method === 'POST');
+  const type = (field: Element, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  it('fills the card from the saved settings: explicit provider, model, limits, instructions, nothing unsaved', async () => {
+    const { el } = await apiPage(settingsResponse(SAVED_ON));
+    expect(el('commentCheckEnabled').checked).toBe(true);
+    expect(el('commentCheckProviderId').value).toBe('hosted');
+    expect(el('commentCheckResolved').textContent).toBe('→ Hosted / check-model');
+    expect(el('commentCheckDestination').textContent).toBe(HOSTED.baseUrl);
+    expect(Number(el('commentCheckTimeoutSeconds').value)).toBe(20.5);
+    expect(Number(el('commentCheckDailyLimit').value)).toBe(40);
+    expect(el('commentCheckPrompt').value).toBe('Only clear promotion is spam.');
+    expect(el('commentCheckPromptCount').textContent).toBe(fill(copyOf('settingsCommentCheckPromptCount'), { count: '29', max: '4000' }));
+    expect(el('commentCheckPromptReset').disabled).toBe(false);
+    expect(el('commentCheckState').textContent).toBe(fill(copyOf('settingsCommentCheckStateOn'), { provider: 'Hosted', model: 'check-model', limit: '40' }));
+    expect(el('settingsDraftBar').hidden).toBe(true);
+    expect(el('commentCheckProviderWarn').hidden).toBe(true);
+  });
+
+  it('offers only hosted HTTPS providers, with no "Default" entry, and says why the others are unavailable', async () => {
+    const { el } = await apiPage(settingsResponse({ aiProviders: [LOCAL, ROUTER, HOSTED] }));
+    const options = el('commentCheckProviderId').children;
+    expect(options.map((o) => o.textContent)).toEqual([
+      copyOf('settingsCommentCheckProviderNone'),
+      fill(copyOf('settingsCommentCheckProviderUnusable'), { name: 'Local LM Studio' }),
+      'OpenRouter', 'Hosted',
+    ]);
+    expect(options.map((o) => o.disabled)).toEqual([false, true, false, false]);
+    expect(el('commentCheckProviderId').value).toBe('');
+    expect(el('commentCheckResolved').textContent).toBe('');
+    expect(el('commentCheckState').textContent).toBe(copyOf('settingsCommentCheckStateOff'));
+    expect(el('commentCheckProviderWarn').hidden).toBe(true);
+    const none = await apiPage(settingsResponse({ aiProviders: [LOCAL] }));
+    expect(none.el('commentCheckProviderWarn').hidden).toBe(false);
+    expect(none.el('commentCheckProviderWarn').textContent).toContain(copyOf('settingsCommentCheckNoProvider'));
+  });
+
+  it('never follows the default provider, and a new default does not move it', async () => {
+    const page = await apiPage(settingsResponse({ aiProviders: [LOCAL, HOSTED], aiDefaultProviderId: 'hosted' }));
+    expect(page.el('commentCheckProviderId').value).toBe('');
+    expect(page.el('commentCheckResolved').textContent).toBe('');
+    expect(page.el('reviewResolved').textContent).toBe('→ Hosted / review-model');
+    const moving = await apiPage(settingsResponse({ aiProviders: [LOCAL, ROUTER, HOSTED] }));
+    await rowButton(providerRow(moving.el, ROUTER.name), 'Set default').click();
+    expect(moving.questions).toHaveLength(1);
+    expect(moving.questions[0]!.body).not.toContain(copyOf('settingsCommentCheck'));
+  });
+
+  it('warns when the chosen provider has no stored key, whatever its kind', async () => {
+    const keyless = { ...HOSTED, hasApiKey: false };
+    const page = await apiPage(settingsResponse({ aiProviders: [LOCAL, keyless] }));
+    page.el('commentCheckProviderId').value = 'hosted';
+    await page.el('commentCheckProviderId').fire('change');
+    expect(page.el('commentCheckProviderWarn').hidden).toBe(false);
+    expect(page.el('commentCheckProviderWarn').textContent).toContain('“Hosted” has no stored API key');
+  });
+
+  it('turning it on asks where reader text will go first, then saves the card alone with its own Save', async () => {
+    const page = await apiPage(settingsResponse({ aiProviders: [LOCAL, HOSTED] }), { route: credentials });
+    const { el } = page;
+    el('commentCheckEnabled').checked = true;
+    el('commentCheckProviderId').value = 'hosted';
+    await el('commentCheckProviderId').fire('change');
+    await chooseModel(el, 'commentCheckModel', 'Other model ID…');
+    type(el('commentCheckModelOtherInput'), ' check-model ');
+    expect(el('commentCheckResolved').textContent).toBe('→ Hosted / check-model');
+    await el('commentCheckSection').fire('input');
+    expect(el('settingsDraftStatus').textContent).toContain(copyOf('settingsCommentCheck'));
+    await el('saveCommentCheck').click();
+    expect(page.questions).toHaveLength(1);
+    const [question] = page.questions;
+    expect(question!.title).toBe(copyOf('settingsCommentCheckConfirmTitle'));
+    expect(question!.confirmLabel).toBe(copyOf('settingsCommentCheckConfirmAction'));
+    expect(question!.body).toBe(fill(copyOf('settingsCommentCheckConfirmBody'), { provider: 'Hosted', url: HOSTED.baseUrl, limit: '100' }));
+    expect(posts(page).map((r) => r.body)).toEqual([{
+      commentCheckEnabled: true, commentCheckProviderId: 'hosted', commentCheckModel: 'check-model',
+      commentCheckTimeoutMs: 30000, commentCheckPrompt: 'Check prompt', commentCheckDailyLimit: 100,
+    }]);
+    expect(el('commentCheckOut').textContent).toBe(copyOf('settingsCommentCheckSaved'));
+    expect(el('commentCheckState').textContent).toBe(fill(copyOf('settingsCommentCheckStateOn'), { provider: 'Hosted', model: 'check-model', limit: '100' }));
+    expect(el('settingsDraftBar').hidden).toBe(true);
+    expect(page.storageWrite).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the confirmation is declined, and keeps the edits', async () => {
+    const page = await apiPage(settingsResponse({ aiProviders: [LOCAL, HOSTED], commentCheckProviderId: 'hosted', commentCheckModel: 'm' }), { confirm: () => false });
+    const { el } = page;
+    el('commentCheckEnabled').checked = true;
+    await el('commentCheckSection').fire('change');
+    await el('saveCommentCheck').click();
+    expect(page.questions).toHaveLength(1);
+    expect(posts(page)).toEqual([]);
+    expect(el('commentCheckEnabled').checked).toBe(true);
+    expect(el('commentCheckOut').textContent).not.toBe(copyOf('settingsCommentCheckSaved'));
+    expect(el('settingsDraftBar').hidden).toBe(false);
+  });
+
+  it('asks again only when the destination changes, not for other edits while it is on', async () => {
+    const page = await apiPage(settingsResponse({ ...SAVED_ON, aiProviders: [LOCAL, HOSTED, OTHER_HOSTED] }), { route: credentials });
+    const { el } = page;
+    el('commentCheckDailyLimit').value = '55';
+    type(el('commentCheckPrompt'), 'Be careful with criticism.');
+    await el('saveCommentCheck').click();
+    expect(page.questions).toEqual([]);
+    expect(posts(page)[0]!.body).toMatchObject({ commentCheckDailyLimit: 55, commentCheckPrompt: 'Be careful with criticism.', commentCheckProviderId: 'hosted' });
+    el('commentCheckProviderId').value = 'second';
+    await el('commentCheckProviderId').fire('change');
+    await el('saveCommentCheck').click();
+    expect(page.questions).toHaveLength(1);
+    expect(page.questions[0]!.title).toBe(copyOf('settingsCommentCheckConfirmChangeTitle'));
+    expect(page.questions[0]!.body).toContain(OTHER_HOSTED.baseUrl);
+  });
+
+  it('turning it off needs no confirmation', async () => {
+    const page = await apiPage(settingsResponse(SAVED_ON));
+    page.el('commentCheckEnabled').checked = false;
+    await page.el('saveCommentCheck').click();
+    expect(page.questions).toEqual([]);
+    expect(posts(page)[0]!.body).toMatchObject({ commentCheckEnabled: false, commentCheckProviderId: 'hosted' });
+    expect(page.el('commentCheckState').textContent).toBe(copyOf('settingsCommentCheckStateOff'));
+  });
+
+  type RefusalCase = [
+    name: string, overrides: Partial<SettingsResponse>, edit: (e: (id: string) => Element) => void,
+    field: string, copyKey: string, opensAdvanced: boolean,
+  ];
+  it.each<RefusalCase>([
+    ['an enabled check without a provider', { commentCheckEnabled: true }, (e: (id: string) => Element) => { e('commentCheckEnabled').checked = true; },
+      'commentCheckProviderId', 'settingsCommentCheckProviderRequired', false],
+    ['an enabled check without a model', { aiProviders: [LOCAL, HOSTED], commentCheckProviderId: 'hosted' },
+      (e: (id: string) => Element) => { e('commentCheckEnabled').checked = true; },
+      'commentCheckModel', 'settingsCommentCheckModelRequired', false],
+    ['a timeout outside 1–120 seconds', {}, (e: (id: string) => Element) => { e('commentCheckTimeoutSeconds').value = '121'; },
+      'commentCheckTimeoutSeconds', 'settingsCommentCheckTimeoutRange', true],
+    ['an empty daily limit', {}, (e: (id: string) => Element) => { e('commentCheckDailyLimit').value = ''; },
+      'commentCheckDailyLimit', 'settingsCommentCheckLimitRange', true],
+    ['a fractional daily limit', {}, (e: (id: string) => Element) => { e('commentCheckDailyLimit').value = '2.5'; },
+      'commentCheckDailyLimit', 'settingsCommentCheckLimitRange', true],
+    ['blank instructions', {}, (e: (id: string) => Element) => { e('commentCheckPrompt').value = ' \n '; },
+      'commentCheckPrompt', 'settingsCommentCheckPromptRequired', true],
+    ['hidden control characters', {}, (e: (id: string) => Element) => { e('commentCheckPrompt').value = 'Line one\u000bLine two'; },
+      'commentCheckPrompt', 'settingsCommentCheckPromptHidden', true],
+  ])('refuses %s under its field without a request, and typing clears the error', async (_name, overrides, edit, field, key, advanced) => {
+    const page = await apiPage(settingsResponse(overrides));
+    const { el } = page;
+    edit(el);
+    const target = el(field);
+    el('commentCheckFields').appendChild(target);
+    await el('saveCommentCheck').click();
+    expect(page.requests).toEqual([]);
+    expect(page.questions).toEqual([]);
+    expect(target.getAttribute('aria-invalid')).toBe('true');
+    expect(el('commentCheckFields').children[el('commentCheckFields').children.indexOf(target) + 1]!.textContent).toBe(copyOf(key));
+    expect(el('commentCheckAdvanced').open).toBe(advanced);
+    expect(documentOf(page).activeElement).toBe(target);
+    if (field === 'commentCheckPrompt') {
+      type(target, 'Write warmly.');
+      expect(target.getAttribute('aria-invalid')).toBeNull();
+    }
+  });
+
+  it('keeps the pending edits and shows the server’s own sentence after a refusal', async () => {
+    const refusal = 'Add an API key to the provider before turning on Comment check.';
+    const page = await apiPage(settingsResponse({ aiProviders: [LOCAL, { ...HOSTED, hasApiKey: false }], commentCheckProviderId: 'hosted', commentCheckModel: 'm' }), {
+      route: (request) => (request.method === 'POST' ? Response.json({ error: refusal }, { status: 400 }) : undefined),
+    });
+    page.el('commentCheckEnabled').checked = true;
+    await page.el('commentCheckSection').fire('change');
+    await page.el('saveCommentCheck').click();
+    expect(page.el('commentCheckOut').textContent).toBe(refusal);
+    expect(page.el('commentCheckEnabled').checked).toBe(true);
+    expect(page.el('settingsDraftBar').hidden).toBe(false);
+    expect(page.el('saveCommentCheck').disabled).toBe(false);
+  });
+
+  it('Reset restores the served default instructions in the field only', async () => {
+    const page = await apiPage(settingsResponse({ commentCheckPrompt: 'Custom check style' }));
+    const { el } = page;
+    await el('commentCheckPromptReset').click();
+    expect(el('commentCheckPrompt').value).toBe('Default check prompt');
+    expect(el('commentCheckOut').textContent).toBe(copyOf('settingsCommentCheckPromptRestored'));
+    expect(el('settingsDraftStatus').textContent).toContain(copyOf('settingsCommentCheck'));
+    expect(documentOf(page).activeElement).toBe(el('commentCheckPrompt'));
+    expect(page.requests).toEqual([]);
+    const none = await apiPage(settingsResponse({ commentCheckPromptDefault: '\u200b' }));
+    expect(none.el('commentCheckPromptReset').disabled).toBe(true);
+  });
+
+  it('keeps the AI settings and the Comment check scopes apart: saving one never discards or sends the other', async () => {
+    const page = await apiPage(settingsResponse({ ...SAVED_ON }));
+    const { el } = page;
+    el('commentCheckDailyLimit').value = '55';
+    await el('commentCheckSection').fire('input');
+    el('translationTimeoutSeconds').value = '90';
+    await el('useCaseSection').fire('input');
+    await el('saveAi').click();
+    expect(Object.keys(posts(page)[0]!.body!).some((key) => key.startsWith('commentCheck') || key.startsWith('commentSpam'))).toBe(false);
+    expect(el('commentCheckDailyLimit').value).toBe('55');
+    expect(el('settingsDraftStatus').textContent).toContain(copyOf('settingsCommentCheck'));
+    expect(el('settingsDraftStatus').textContent).not.toContain(copyOf('settingsAiSection'));
+    await el('saveCommentCheck').click();
+    expect(Object.keys(posts(page)[1]!.body!).sort()).toEqual([
+      'commentCheckDailyLimit', 'commentCheckEnabled', 'commentCheckModel', 'commentCheckPrompt', 'commentCheckProviderId', 'commentCheckTimeoutMs',
+    ]);
+    expect(Number(el('translationTimeoutSeconds').value)).toBe(90);
+  });
+
+  describe('Test', () => {
+    const answer = { verdict: 'spam', confidence: 0.97, reason: 'Casino link <img src=x onerror=alert(1)>.' };
+    const savedConfig: Partial<SettingsResponse> = { aiProviders: [LOCAL, HOSTED], commentCheckProviderId: 'hosted', commentCheckModel: 'check-model' };
+    const onTest = (reply: () => Response | Promise<Response>) => (request: ApiRequest) => (request.url === TEST_URL ? reply() : undefined);
+
+    it('is unavailable until a provider and a model are saved, and says why', async () => {
+      const { el, requests } = await apiPage(settingsResponse());
+      expect(el('testCommentCheck').disabled).toBe(true);
+      expect(el('commentCheckTestNote').hidden).toBe(false);
+      expect(el('commentCheckTestNote').textContent).toBe(copyOf('settingsCommentCheckTestNeedsSave'));
+      await el('testCommentCheck').click();
+      expect(requests).toEqual([]);
+    });
+
+    it('runs on the server with no input, even while the check is off, and shows the answer as text', async () => {
+      const page = await apiPage(settingsResponse(savedConfig), { route: onTest(() => Response.json(answer)) });
+      const { el } = page;
+      expect(el('testCommentCheck').disabled).toBe(false);
+      expect(el('commentCheckTestNote').hidden).toBe(true);
+      await el('testCommentCheck').click();
+      expect(page.requests).toEqual([{ url: TEST_URL, method: 'POST' }]);
+      expect(el('commentCheckTestOut').textContent).toBe(fill(copyOf('settingsCommentCheckTestResult'), {
+        verdict: copyOf('settingsCommentCheckVerdictSpam'), confidence: '0.97', reason: answer.reason,
+      }));
+      expect(el('commentCheckTestOut').innerHTML).toBe('');
+      expect(el('testCommentCheck').disabled).toBe(false);
+      expect(page.requests.some((r) => r.url.includes('/credential'))).toBe(false);
+    });
+
+    it('states that unsaved edits are not used, and clears the answer when the settings are saved', async () => {
+      const page = await apiPage(settingsResponse(savedConfig), { route: onTest(() => Response.json(answer)) });
+      const { el } = page;
+      await el('testCommentCheck').click();
+      el('commentCheckDailyLimit').value = '12';
+      await el('commentCheckSection').fire('input');
+      expect(el('commentCheckTestNote').hidden).toBe(false);
+      expect(el('commentCheckTestNote').textContent).toBe(copyOf('settingsCommentCheckTestUnsaved'));
+      await el('saveCommentCheck').click();
+      expect(el('commentCheckTestNote').hidden).toBe(true);
+      expect(el('commentCheckTestOut').textContent).toBe('');
+    });
+
+    it('runs one test at a time', async () => {
+      const gate = Promise.withResolvers<Response>();
+      const page = await apiPage(settingsResponse(savedConfig), { route: onTest(() => gate.promise) });
+      const { el } = page;
+      const first = el('testCommentCheck').click();
+      expect(el('testCommentCheck').disabled).toBe(true);
+      expect(el('commentCheckTestOut').textContent).toBe(copyOf('settingsCommentCheckTestRunning'));
+      await el('testCommentCheck').click();
+      expect(page.requests.filter((r) => r.url === TEST_URL)).toHaveLength(1);
+      gate.resolve(Response.json({ verdict: 'ok', confidence: 0.5, reason: 'A genuine remark.' }));
+      await first;
+      expect(el('testCommentCheck').disabled).toBe(false);
+      expect(el('commentCheckTestOut').textContent).toContain(copyOf('settingsCommentCheckVerdictOk'));
+    });
+
+    it.each([
+      ['an exhausted daily budget', () => Response.json({ code: 'comment_check_limit', error: 'x' }, { status: 429 }), 'settingsCommentCheckTestLimit'],
+      ['a failed provider call', () => Response.json({ code: 'comment_check_failed', error: 'x' }, { status: 502 }), 'settingsCommentCheckTestFailed'],
+      ['a busy server', () => Response.json({ code: 'comment_check_busy', error: 'x' }, { status: 429 }), 'settingsCommentCheckTestBusy'],
+      ['a missing saved configuration', () => Response.json({ code: 'comment_check_not_configured', error: 'x' }, { status: 409 }), 'settingsCommentCheckTestNeedsSave'],
+      ['an unavailable service', () => Response.json({ code: 'comment_check_unavailable', error: 'x' }, { status: 503 }), 'settingsCommentCheckTestUnavailable'],
+      ['an answer that is not a verdict', () => Response.json({ verdict: 'maybe', confidence: 2, reason: '' }), 'settingsCommentCheckTestFailed'],
+      ['an unreadable body', () => new Response('<html>', { status: 500 }), 'settingsCommentCheckTestFailed'],
+      ['a dropped connection', () => Promise.reject(NETWORK_DOWN), 'settingsCommentCheckTestNetwork'],
+    ] as const)('turns %s into one fixed sentence that never echoes the server text', async (_name, reply, key) => {
+      const page = await apiPage(settingsResponse(savedConfig), { route: onTest(reply) });
+      await page.el('testCommentCheck').click();
+      expect(page.el('commentCheckTestOut').textContent).toBe(copyOf(key));
+      expect(page.el('testCommentCheck').disabled).toBe(false);
+    });
+  });
+
+  describe('assigned provider', () => {
+    it('cannot be moved or stripped of its key from the provider form, and says so before sending anything', async () => {
+      const page = await apiPage(settingsResponse(SAVED_ON));
+      const { el } = page;
+      await rowButton(providerRow(el, 'Hosted'), 'Edit').click();
+      el('providerBaseUrl').value = 'https://elsewhere.example.com/v1';
+      page.questions.length = 0;
+      await el('providerForm').fire('submit');
+      expect(el('providerFormOut').textContent).toBe(copyOf('settingsCommentCheckProviderLocked'));
+      expect(page.questions).toEqual([]);
+      expect(page.requests.filter((r) => r.method === 'PUT')).toEqual([]);
+      el('providerBaseUrl').value = HOSTED.baseUrl;
+      el('providerFormOut').textContent = '';
+      await el('removeProviderKey').click();
+      expect(el('providerFormOut').textContent).toBe(copyOf('settingsCommentCheckProviderLocked'));
+      expect(page.questions).toEqual([]);
+      expect(page.requests.filter((r) => r.method === 'PUT')).toEqual([]);
+    });
+
+    it('cannot be deleted: the page names Comment check from the saved assignment', async () => {
+      const page = await apiPage(settingsResponse(SAVED_ON));
+      await rowButton(providerRow(page.el, 'Hosted'), 'Delete').click();
+      expect(page.requests.filter((r) => r.method === 'DELETE')).toEqual([]);
+      expect(page.el('providersOut').textContent).toBe(
+        '“Hosted” is assigned to ' + copyOf('settingsCommentCheck') + '. Assign another provider there first, then delete it.');
+    });
+
+    it('names Comment check when the server refuses a delete the page did not know was blocked', async () => {
+      const page = await apiPage(settingsResponse({ aiProviders: [LOCAL, HOSTED] }), {
+        route: (request) => (request.method === 'DELETE'
+          ? Response.json({ code: 'provider_in_use', error: 'In use.', useCases: ['commentCheck'] }, { status: 409 }) : undefined),
+      });
+      await rowButton(providerRow(page.el, 'Hosted'), 'Delete').click();
+      expect(page.el('providersOut').textContent).toBe(
+        '“Hosted” is assigned to ' + copyOf('settingsCommentCheck') + '. Assign another provider there first, then delete it.');
+    });
+  });
+
+  describe('spam words (Comments tab)', () => {
+    const commentsPage = (overrides: Partial<SettingsResponse> = {}) => apiPage(settingsResponse(overrides), { hash: '#comments' });
+    const counted = (count: number) => fill(copyOf('settingsSpamWordsCount'), { count: String(count), max: '500' });
+
+    it('shows the saved list one entry per line with its count and a Reset that is only offered with a served default', async () => {
+      const { el } = await commentsPage({ commentSpamWords: ['casino', 'free spins', 'glücksspiel'] });
+      expect(el('commentSpamWords').value).toBe('casino\nfree spins\nglücksspiel');
+      expect(el('commentSpamWordsCount').textContent).toBe(counted(3));
+      expect(el('commentSpamWordsReset').disabled).toBe(false);
+      expect((await commentsPage({ commentSpamWordsDefault: undefined as unknown as string[] })).el('commentSpamWordsReset').disabled).toBe(true);
+    });
+
+    it('saves a trimmed, de-duplicated list with the comments switch, and shows what the server kept', async () => {
+      const page = await commentsPage({ commentsEnabled: true });
+      const { el } = page;
+      type(el('commentSpamWords'), 'Casino\n  free   spins \n\ncasino\r\n Glücksspiel\n');
+      expect(el('commentSpamWordsCount').textContent).toBe(counted(3));
+      expect(el('settingsDraftStatus').textContent).toContain(copyOf('settingsComments'));
+      await el('saveComments').click();
+      expect(posts(page).map((r) => r.body)).toEqual([{ commentsEnabled: true, commentSpamWords: ['Casino', 'free spins', 'Glücksspiel'] }]);
+      expect(el('commentSpamWords').value).toBe('Casino\nfree spins\nGlücksspiel');
+      expect(el('commentsOut').textContent).toBe('Comments are on. ' + copyOf('settingsSpamWordsSaved'));
+      expect(el('settingsDraftBar').hidden).toBe(true);
+    });
+
+    it('can save an empty list', async () => {
+      const page = await commentsPage();
+      type(page.el('commentSpamWords'), '\n  \n');
+      await page.el('saveComments').click();
+      expect(posts(page)[0]!.body).toEqual({ commentsEnabled: false, commentSpamWords: [] });
+      expect(page.el('commentSpamWordsCount').textContent).toBe(counted(0));
+    });
+
+    it('Reset puts the served default list in the field only', async () => {
+      const page = await commentsPage({ commentSpamWords: ['only mine'] });
+      await page.el('commentSpamWordsReset').click();
+      expect(page.el('commentSpamWords').value).toBe('casino\nbitcoin');
+      expect(page.el('commentsOut').textContent).toBe(copyOf('settingsSpamWordsRestored'));
+      expect(page.el('settingsDraftStatus').textContent).toContain(copyOf('settingsComments'));
+      expect(documentOf(page).activeElement).toBe(page.el('commentSpamWords'));
+      expect(page.requests).toEqual([]);
+    });
+
+    it.each([
+      ['an entry over 80 characters', 'ok\n' + 'x'.repeat(81), fill(copyOf('settingsSpamWordsTooLong'), { line: '2', max: '80' })],
+      ['a hidden character', 'ok\nzero\u200bwidth', fill(copyOf('settingsSpamWordsHidden'), { line: '2' })],
+      ['more than 500 entries', Array.from({ length: 501 }, (_, i) => 'w' + i).join('\n'),
+        fill(copyOf('settingsSpamWordsTooMany'), { count: '501', max: '500' })],
+    ])('refuses %s under the field without a request, keeping the text', async (_name, value, message) => {
+      const page = await commentsPage();
+      const { el } = page;
+      const field = el('commentSpamWords');
+      el('commentSettings').appendChild(field);
+      type(field, value);
+      await el('saveComments').click();
+      expect(page.requests).toEqual([]);
+      expect(field.value).toBe(value);
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(el('commentSettings').children[el('commentSettings').children.indexOf(field) + 1]!.textContent).toBe(message);
+      type(field, 'fixed');
+      expect(field.getAttribute('aria-invalid')).toBeNull();
+    });
+
+    it('counts entries over the limit as such', async () => {
+      const page = await commentsPage();
+      type(page.el('commentSpamWords'), Array.from({ length: 503 }, (_, i) => 'w' + i).join('\n'));
+      expect(page.el('commentSpamWordsCount').textContent).toBe(fill(copyOf('settingsSpamWordsOver'), { count: '503', max: '500', over: '3' }));
+    });
+
+    it('keeps a refused save’s text and says why in one sentence', async () => {
+      const page = await apiPage(settingsResponse(), {
+        hash: '#comments', route: (request) => (request.method === 'POST' ? Response.json({ error: 'Spam words must be unique, ignoring case.' }, { status: 400 }) : undefined),
+      });
+      type(page.el('commentSpamWords'), 'a\nb');
+      await page.el('saveComments').click();
+      expect(page.el('commentsOut').textContent).toBe('Spam words must be unique, ignoring case.');
+      expect(page.el('commentSpamWords').value).toBe('a\nb');
+      expect(page.el('commentSpamWords').disabled).toBe(false);
+    });
   });
 });
 

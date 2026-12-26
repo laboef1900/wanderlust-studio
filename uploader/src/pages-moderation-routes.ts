@@ -2,7 +2,8 @@ import type { FastifyReply } from 'fastify';
 import { isPageKind, PAGE_KINDS } from '../../site/src/lib/page-kinds.js';
 import { projectBuildReport } from './build-state.js';
 import {
-  CommentError, UUID_RE as COMMENT_ID_RE, isCommentStatus, isModerationOffset, withPublicLocaleMetadata,
+  CommentError, MODERATION_BULK_LIMIT, UUID_RE as COMMENT_ID_RE, isModerationOffset, isModerationStatus, isRecheckEligible,
+  normalizeSelection, spamExpiry, withPublicLocaleMetadata,
 } from './comments-admin.js';
 import { loadGalleryMetadata } from './gallery-metadata.js';
 import { PageError, isSafePageKey, pagePaths, type ImageDims, type PageUpdate } from './pages.js';
@@ -22,29 +23,51 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
     return id;
   };
   const commentsUnavailable = (reply: FastifyReply) => { void reply.code(503).send({ error: 'comments are not available' }); };
+  const STATUS_ERROR = 'status must be pending, approved or spam';
 
   app.get('/moderation/comments', { preHandler: requireAdmin }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
     const query = req.query as { status?: unknown; offset?: unknown };
     const status = query.status ?? 'pending';
-    if (!isCommentStatus(status)) return reply.code(400).send({ error: 'status must be pending or approved' });
+    if (!isModerationStatus(status)) return reply.code(400).send({ error: STATUS_ERROR });
     const rawOffset = query.offset ?? '0';
     if (typeof rawOffset !== 'string' || !/^[0-9]+$/.test(rawOffset) || !isModerationOffset(Number(rawOffset))) {
       return reply.code(400).send({ error: 'invalid pagination' });
     }
     if (!commentsAdmin) return commentsUnavailable(reply);
     const page = await commentsAdmin.list(status, Number(rawOffset));
-    return reply.send({ ...page, comments: await withPublicLocaleMetadata(page.comments, posts) });
+    // A disabled setting halts new work, Check again included; no worker means nothing to ask.
+    const recheck = Boolean(cfg.commentChecks) && cfg.settings.get().commentCheckEnabled;
+    const comments = (await withPublicLocaleMetadata(page.comments, posts)).map((c) => ({
+      ...c, canRecheck: recheck && isRecheckEligible(c), spamExpiresAt: spamExpiry(c),
+    }));
+    return reply.send({ ...page, comments });
   });
 
   app.post('/moderation/comments/:id/status', { preHandler: requireAdmin }, async (req, reply) => {
     const id = commentId(req, reply);
     if (!id) return reply;
     const status = isPlainObject(req.body) ? req.body.status : undefined;
-    if (!isCommentStatus(status)) return reply.code(400).send({ error: 'status must be pending or approved' });
+    if (!isModerationStatus(status)) return reply.code(400).send({ error: STATUS_ERROR });
     if (!commentsAdmin) return commentsUnavailable(reply);
-    if (!(await commentsAdmin.setStatus(id, status))) return reply.code(404).send({ error: 'comment not found' });
+    try {
+      if (!(await commentsAdmin.setStatus(id, status))) return reply.code(404).send({ error: 'comment not found' });
+    } catch (e) {
+      // Author replies are never spam: a state conflict, not a malformed request.
+      if (e instanceof CommentError) return reply.code(409).send({ error: e.message });
+      throw e;
+    }
     return reply.send({ id, status });
+  });
+
+  app.post('/moderation/comments/:id/recheck', { preHandler: requireAdmin }, async (req, reply) => {
+    const id = commentId(req, reply);
+    if (!id) return reply;
+    if (!commentsAdmin) return commentsUnavailable(reply);
+    const checks = cfg.commentChecks;
+    if (!checks || !cfg.settings.get().commentCheckEnabled) return reply.code(409).send({ error: 'comment checks are turned off' });
+    if (!(await checks.recheck(id))) return reply.code(409).send({ error: 'this comment cannot be checked now' });
+    return reply.code(202).send({ id, queued: true });
   });
 
   app.delete('/moderation/comments/:id', { preHandler: requireAdmin }, async (req, reply) => {
@@ -53,6 +76,23 @@ export function registerPagesAndModerationRoutes(ctx: ServerContext): void {
     if (!commentsAdmin) return commentsUnavailable(reply);
     if (!(await commentsAdmin.remove(id))) return reply.code(404).send({ error: 'comment not found' });
     return reply.send({ deleted: true });
+  });
+
+  // One page at most, and only rows still in the status the moderator was looking at:
+  // a comment someone restored or decided meanwhile is skipped, never deleted.
+  app.post('/moderation/comments/bulk-delete', { preHandler: requireAdmin }, async (req, reply) => {
+    const body: Record<string, unknown> = isPlainObject(req.body) ? req.body : {};
+    const { status, ids } = body;
+    if (!isModerationStatus(status)) return reply.code(400).send({ error: STATUS_ERROR });
+    if (!Array.isArray(ids) || ids.length > MODERATION_BULK_LIMIT) return reply.code(400).send({ error: 'invalid selection' });
+    let selected: string[];
+    try { selected = normalizeSelection(ids); } catch (e) {
+      if (e instanceof CommentError) return reply.code(400).send({ error: e.message });
+      throw e;
+    }
+    if (!commentsAdmin) return commentsUnavailable(reply);
+    const deleted = await commentsAdmin.removeMany(selected, status);
+    return reply.send({ deleted, skipped: selected.length - deleted });
   });
 
   app.post('/moderation/comments/:id/reply', { preHandler: requireAdmin }, async (req, reply) => {

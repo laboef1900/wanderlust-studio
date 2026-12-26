@@ -66,7 +66,7 @@ function locations(result: Findings) {
 }
 
 const validStory: Story = {
-  title: 'A walking route through Bergen',
+  title: 'A walking route through Bergen – Travel journal',
   excerpt: 'x'.repeat(120),
   markdown: '## Arrival\n### Getting there\n## The walk\n[Another story](/reisen/)',
   heroSrc: '/images/hero.webp',
@@ -74,7 +74,7 @@ const validStory: Story = {
 };
 
 describe('exact title and excerpt lengths', () => {
-  it.each<[number, Status]>([[19, 'warn'], [20, 'pass'], [70, 'pass'], [71, 'warn']])('title length %i is %s', (length, status) => {
+  it.each<[number, Status]>([[29, 'warn'], [30, 'pass'], [60, 'pass'], [61, 'warn']])('title length %i is %s', (length, status) => {
     expect(L.lintTitle('a'.repeat(length))).toMatchObject({ status, count: length });
   });
 
@@ -82,9 +82,11 @@ describe('exact title and excerpt lengths', () => {
     expect(L.lintExcerpt('a'.repeat(length))).toMatchObject({ status, count: length });
   });
 
-  it('counts the exact field value, including spaces and UTF-16 units, without trimming', async () => { expect(L.lintTitle(' ' + 'ä'.repeat(17) + '\u{10400}')).toEqual({ status: 'pass', count: 20 });
-  expect(L.lintTitle()).toMatchObject({ status: 'warn', count: 0 });
-  expect(L.lintExcerpt()).toMatchObject({ status: 'warn', count: 0 }); });
+  it('counts the document title in Unicode code points', () => {
+    expect(L.lintTitle('ä'.repeat(29) + '\u{10400}')).toEqual({ status: 'pass', count: 30 });
+    expect(L.lintTitle()).toMatchObject({ status: 'warn', count: 0 });
+    expect(L.lintExcerpt()).toMatchObject({ status: 'warn', count: 0 });
+  });
 });
 
 describe('CommonMark ATX headings', () => {

@@ -98,6 +98,8 @@ describe.skipIf(!databaseUrl)('real zero-content Astro builds', () => {
       const parse = (text: string, xml = false) => new window.DOMParser().parseFromString(text, xml ? 'application/xml' : 'text/html');
       const expected = ['404.html', 'sitemap-0.xml', 'sitemap-index.xml'];
       const htmlPaths: string[] = [];
+      const notFound = parse(await readFile(join(outDir, '404.html'), 'utf8'));
+      expect(notFound.querySelector('script[defer][src="/api/analytics.js"]')?.getAttribute('data-missing')).toBe('1');
       for (const locale of locales) {
         const prefix = locale === primary ? '' : locale + '/';
         const about = locale === 'de' ? 'uber-mich' : 'about-me';
@@ -113,6 +115,8 @@ describe.skipIf(!databaseUrl)('real zero-content Astro builds', () => {
           const document = parse(await readFile(join(outDir, prefix + file), 'utf8'));
           const main = document.querySelector('main')!;
           expect(document.documentElement.lang).toBe(locale);
+          expect(document.querySelectorAll('script[defer][src="/api/analytics.js"]:not([data-missing])')).toHaveLength(1);
+          expect(document.querySelector('meta[name="referrer"]')?.getAttribute('content')).toBe('strict-origin');
           expect(main.textContent).toContain(ui[locale][emptyKey]);
           expect(document.querySelectorAll('h1')).toHaveLength(1);
           expect(main.querySelectorAll('#map, [data-geojson], .story-grid, nav ul')).toHaveLength(0);

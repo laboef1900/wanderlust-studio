@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPool, ensureSchema, type DbPool } from '../src/db.js';
+import { createCommentTokens } from '../src/comment-token.js';
 import { pgPostStore } from '../src/posts.js';
 import { pgUserStore } from '../src/users.js';
 import { pgSecretsStore } from '../src/secrets.js';
@@ -48,7 +49,7 @@ function requestWithHost(url: string, options: { method: string; headers: Record
       for (let i = 0; i < res.rawHeaders.length; i += 2) {
         headers.append(res.rawHeaders[i]!, res.rawHeaders[i + 1]!);
       }
-      resolve(new Response(Buffer.concat(chunks).toString(), { status: res.statusCode!, headers }));
+      resolve(new Response(res.statusCode === 204 ? null : Buffer.concat(chunks).toString(), { status: res.statusCode!, headers }));
     });
   });
   req.once('error', reject);
@@ -90,6 +91,7 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
   const encryptionKey = randomBytes(32);
   let settingsPath: string;
   let bootLog = '';
+  let adminCookie: string;
   const orphanJourneyId = randomUUID();
   let journeyId: string | undefined;
   let heroKey: string;
@@ -130,7 +132,7 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
     // An existing release suppresses boot rebuilding; the newly acquired owner
     // must still initialize the durable record before accepting HTTP requests.
     await mkdir(join(dir, 'site', 'releases', previousRelease), { recursive: true });
-    await writeFile(join(dir, 'site', 'releases', previousRelease, 'index.html'), 'Previous release');
+    await writeFile(join(dir, 'site', 'releases', previousRelease, 'index.html'), '<html lang="de">Previous release</html>');
     await symlink(join('releases', previousRelease), join(dir, 'site', 'current'));
     await writeFile(join(dir, 'site', 'build-state.json'), JSON.stringify({
       schema: 1, running: { attemptId: interruptedAttempt, startedAt: interruptedStartedAt, triggers: ['publish'] }, last: null,
@@ -216,6 +218,7 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
     });
     expect(login.status).toBe(200);
     const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]!;
+    adminCookie = cookie;
     const response = await fetch(`${base}/rebuild/status`, { headers: { cookie } });
     initialBuildStatus = { status: response.status, cacheControl: response.headers.get('cache-control'),
       body: await response.json(), disk: await readFile(join(dir, 'site', 'build-state.json'), 'utf8') };
@@ -236,6 +239,39 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
     await pool?.end();
     if (owner) { await owner.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await owner.end(); }
     if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('counts anonymous traffic through the real proxy and database, without recording personal headers in logs', async () => {
+    const ip = '203.0.113.239';
+    const ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+    const change = (analyticsEnabled: boolean) => fetch(`${base}/settings`, {
+      method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ analyticsEnabled }),
+    });
+    expect((await change(true)).status).toBe(200);
+    try {
+      const headers = { ...commentHeaders, 'user-agent': ua, 'x-forwarded-for': ip, 'content-type': 'text/plain;charset=UTF-8' };
+      for (const path of ['/', '/old-page?secret=unused']) {
+        const url = path === '/' ? '/api/analytics' : '/api/analytics/404';
+        const res = await requestWithHost(base + url, { method: 'POST', headers, body: JSON.stringify({ path }) });
+        expect(res.status).toBe(204);
+      }
+      const result = await fetch(`${base}/api/statistics?range=7d`, { headers: { cookie: adminCookie } });
+      expect(await result.json()).toMatchObject({
+        enabled: true, current: { views: 1, visitors: 1 }, devices: [{ name: 'mobile', views: 1 }],
+        broken: [{ path: '/old-page', count: 1 }],
+      });
+      const data = await pool.query(`
+        SELECT row_to_json(v)::text AS stored FROM analytics_views v
+        UNION ALL SELECT row_to_json(m)::text FROM analytics_missing m`);
+      expect(data.rows).toHaveLength(2);
+      for (const { stored } of data.rows) {
+        for (const value of [ip, ua, '127.0.0.1', 'secret=unused']) expect(stored).not.toContain(value);
+      }
+      expect(bootLog).not.toContain(ip);
+      expect(bootLog).not.toContain(ua);
+    } finally {
+      expect((await change(false)).status).toBe(200);
+    }
   });
 
   it('repairs all orphan references before serving and wires journey publication through the real builder', async () => {
@@ -298,6 +334,16 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
     expect(login.headers.get('set-cookie')).toMatch(/;\s*Secure(?:;|$)/i);
   });
 
+  /**
+   * A token the way a reader who opened the page earlier holds one. The real
+   * server signs with the key it persisted in Postgres, so the test signs with
+   * the same key, dated ten seconds back: past the four-second floor with no sleep.
+   */
+  async function settledToken(): Promise<string> {
+    const { rows } = await pool.query<{ secret: Buffer }>('SELECT secret FROM comment_signing');
+    return createCommentTokens(rows[0]!.secret, async () => true, () => Date.now() - 10_000).issue(tk);
+  }
+
   it('refuses foreign, credential-bearing and malformed origins without inserting a row', async () => {
     const before = await pool.query('SELECT id FROM comments WHERE translation_key = $1', [tk]);
     const cases: Record<string, string>[] = [
@@ -321,8 +367,8 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
     for (const [index, headers] of cases.entries()) {
       const response = await requestWithHost(`${base}/comments`, {
         method: 'POST',
-        // Distinct proxy-accepted clients preserve the real five-per-window
-        // limiter without allowing a 429 to mask any origin assertion.
+        // Distinct proxy-accepted clients keep the real per-address limiter
+        // from answering 429 ahead of any origin assertion.
         headers: { ...commentHeaders, 'x-forwarded-for': `198.51.100.${index + 1}`, ...headers },
         body: JSON.stringify({ translationKey: tk, postedLocale: 'de', authorName: 'Reader', body: 'Must not be stored' }),
       });
@@ -341,7 +387,7 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
         ...headers, referer: `${blogOrigin}/trip/?q=1#h`,
         'x-forwarded-host': 'spoof.example', 'x-forwarded-for': '203.0.113.10',
       },
-      body: JSON.stringify({ translationKey: tk, postedLocale: 'de', authorName: 'Referer reader', body: 'Pending only' }),
+      body: JSON.stringify({ translationKey: tk, postedLocale: 'de', authorName: 'Referer reader', body: 'Pending only', token: await settledToken() }),
     });
     expect(response.status).toBe(201);
     const rows = await pool.query('SELECT id, status FROM comments WHERE translation_key = $1', [tk]);
@@ -352,17 +398,46 @@ maybe.each(['split', 'loopback'] as const)('production boot (src/main.ts, Postgr
     await pool.query('DELETE FROM comments WHERE id = $1', [rows.rows[0]!.id]);
   });
 
+  it('stores a too-fast form as Spam, refuses a replayed token, and keeps reader data out of the nonce table', async () => {
+    const send = (xff: string, extra: Record<string, unknown>) => requestWithHost(`${base}/comments`, {
+      method: 'POST',
+      headers: { ...commentHeaders, 'x-forwarded-for': xff },
+      body: JSON.stringify({ translationKey: tk, postedLocale: 'de', authorName: 'Tempo', body: 'Zu schnell gesendet', ...extra }),
+    });
+    // A token fetched from the live server and posted at once is younger than four seconds.
+    const live = await fetch(`${base}/comments?tk=${tk}`);
+    const { token } = await live.json() as { token: string };
+    expect(token).toMatch(/^ct1\./);
+    const fast = await send('203.0.113.61', { token });
+    expect(fast.status).toBe(201);
+    expect(await fast.json()).toEqual({ ok: true });
+    const replay = await send('203.0.113.62', { token });
+    expect(replay.status).toBe(428);
+    expect(await replay.json()).toMatchObject({ error: 'token_required', token: expect.any(String) });
+    const rows = (await pool.query(
+      `SELECT status, decision_source, decision_reason, spam_at, check_due FROM comments WHERE translation_key = $1 AND name = 'Tempo'`, [tk],
+    )).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: 'spam', decision_source: 'rule', check_due: null,
+      decision_reason: 'Submitted less than 4 seconds after the form loaded',
+    });
+    expect(rows[0]!.spam_at).toBeInstanceOf(Date);
+    expect(JSON.stringify((await pool.query('SELECT * FROM comment_nonces')).rows)).not.toMatch(/Tempo|Zu schnell|203\.0\.113/);
+    await pool.query(`DELETE FROM comments WHERE translation_key = $1 AND name = 'Tempo'`, [tk]);
+  });
+
   it('a reader comment lands in the admin moderation queue, and approving it makes it public', async () => {
     const posted = await requestWithHost(`${base}/comments`, {
       method: 'POST',
       headers: commentHeaders,
-      body: JSON.stringify({ translationKey: tk, postedLocale: 'de', authorName: 'Leserin', body: 'Schöne Reise!' }),
+      body: JSON.stringify({ translationKey: tk, postedLocale: 'de', authorName: 'Leserin', body: 'Schöne Reise!', token: await settledToken() }),
     });
     expect(posted.status).toBe(201);
 
     const before = await fetch(`${base}/comments?tk=${tk}`);
     expect(before.status).toBe(200);
-    expect(await before.json()).toEqual({ enabled: true, comments: [] });
+    expect(await before.json()).toEqual({ enabled: true, token: expect.any(String), checks: false, comments: [] });
 
     const login = await fetch(`${base}/login`, {
       method: 'POST',

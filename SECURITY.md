@@ -388,18 +388,44 @@ must invalidate the same operational evidence offline before traffic resumes.
   is gone, exactly like the list route. See
   `docs/superpowers/specs/2026-09-06-delete-post-revisions-design.md`.
 
+### Optional reader statistics
+
+**Off by default.** The [approved collection contract](docs/superpowers/specs/2026-12-26-private-statistics.md)
+adds two anonymous POSTs, `/api/analytics` and `/api/analytics/404`. Both require the exact
+request and blog Origin (no Referer fallback). Each accepts at most 2048 bytes. They share
+separate limits of 60 requests per client and 1200 per process per minute; limiter keys are
+short-lived in-memory digests, never raw addresses. All outcomes, including parser errors and
+read-only storage, return empty 204. The public HTML needs only same-origin scripts and
+connections; the script is deferred and returns empty when disabled. Its document's
+`strict-origin` referrer policy keeps URL queries out of browser-generated Referer headers.
+
+The app ignores session-bearing requests (without looking up the session), bots, empty agents,
+speculative loads, DNT and Global Privacy Control. It uses only Fastify's trusted `req.ip`.
+Only a daily HMAC, not the address or raw user agent, reaches analytics storage. A new random
+key each Zurich day prevents linking by visitor ID across days. This is **not anonymity**:
+visitors sharing a browser family and network may be counted together; campaign names,
+referring domains and missing paths can still contain sensitive text. Don't put personal data
+in URLs or campaign parameters. Keep proxy access logging of addresses, URLs and user agents
+disabled; application controls do not govern Traefik or infrastructure snapshots.
+
+The live release, not client input or a draft, determines which paths count as views. Up to
+200 distinct broken paths per Zurich day get counts and last-seen times, never visitor IDs.
+Non-browser clients can still forge traffic. Statistics and CSV require `requireAdmin`, as
+does the tracking switch. Neither salts nor raw analytics travel in Studio content backups.
+
 ### Public comments
 
 `GET /comments?tk=<translation_key>` and `POST /comments` (`uploader/src/comments-public.ts`,
 issue #206) are the app's first **unauthenticated write surface** besides `/login` and first-run
 `/setup`, and the first routes that store reader-authored data. Design, misuse cases and the
-ASVS L1 exception record: `docs/superpowers/specs/2026-09-14-comments-design.md`.
+ASVS L1 exception record: `docs/superpowers/specs/2026-09-14-comments-design.md`, amended
+by the [approved spam and server-inference exception](docs/superpowers/specs/2026-12-26-comment-spam.md).
 
 - **No session preHandler on either route** (#129). Not even `optionalAuth`: a forged or real
   `sid` cookie on a public comment request costs no session lookup and cannot 500 the story page
   when Postgres is down. Pinned by a route test that spies on `sessions.find`.
 - **What the public JSON contains — and nothing else.** `GET` answers
-  `{ enabled, comments[] }` where each item is exactly `{ id, authorName, body, createdAt,
+  with the enabled flag, form protection and disclosure state, and comments. Each item is exactly `{ id, authorName, body, createdAt,
   isAuthor, postedLocale }`, **approved rows only**, oldest first, capped at 500. Never `status`,
   never a pending/rejected row, never an email (none is collected), never an IP. The key set is
   pinned by a test, not the wording. `enabled` is `settings.commentsEnabled && post
@@ -421,23 +447,21 @@ ASVS L1 exception record: `docs/superpowers/specs/2026-09-14-comments-design.md`
   are unchanged. Real-main/Postgres runtime proof on 2026-10-28 also kept public GET working
   during a session-table lock and a deliberately injected moderation-query failure; neither
   proves availability when the public comments/posts queries themselves fail.
-- **`POST` order of checks is load-bearing** and pinned by tests: (1) per-IP rate limit → 429,
-  no insert; (2) **honeypot** — a non-blank `website` field answers **204 with an empty body**,
-  no row, no log line (a 400 would train the bot; 204 does not look like the real 201);
-  (3) **Origin check** — the `Origin` header, else the origin of `Referer` only when Origin
+- **Submission gates.** The address and global limits run before body parsing (429).
+  **Origin check** — the `Origin` header, else the origin of `Referer` only when Origin
   is absent/empty, must equal the request's allowed **blog** origin by **origin equality,
   never a prefix match** (#319). Credentials, malformed/non-HTTP(S) URLs, an Origin with
   a path/query/fragment, missing both headers or mismatch → 403. A malformed Origin
-  cannot be rescued by Referer; (4) validation → 400 with the generic code `invalid_comment`,
-  never the store's wording; (5) committed published pair → 404 (`getPublishedLocales` empty);
-  (6) **`postedLocale` not in the committed published locale set → 400 `invalid_comment`** —
-  the same generic code as validation, so the route is no oracle for a draft, omitted or
-  disabled-locale row (#284); (7) global or per-post flag off → 409;
-  (8) insert as **`pending`** → 201 `{ ok: true }` — the new id is not echoed, so a caller cannot
-  probe moderation. JSON body capped at 4 KiB; unknown fields (`email`, `parentId`, `status`)
-  are ignored, never stored. Steps 5–6 are pinned across save / failed publish / stale-token
-  publish / unpublish in `uploader/test/comments-public.test.ts` (*committed comment locale
-  coverage*) and against Postgres in `uploader/test/comments-language.integration.test.ts`.
+  cannot be rescued by Referer. Invalid input or an unavailable locale returns generic
+  `invalid_comment` (400); an unpublished pair returns 404 and a closed thread 409.
+  Never trust `status`, `email`, a parent ID or client-supplied moderation data.
+- **Form protection.** The runtime form carries a signed, story-bound nonce. A unique
+  Postgres insert redeems it once; the signing secret and spent nonces survive restart,
+  not a portable dump. Missing, invalid, replayed or 24-hour-old tokens require a fresh
+  send without clearing the draft. A filled honeypot or submission under four seconds
+  goes to Spam. Other rules combine evidence in the name and body (links, markup,
+  repeated text and editable terms). All accepted submissions return 201 `{ ok: true }`
+  without an ID, status or score. The public request never calls a provider.
 - **Blog-origin source (#319/#276):** resolve one origin per request. A supplied
   `ServerConfig.commentsOrigin` override wins and invalid values fail closed. Otherwise the
   current cached canonical identity is validated against the image topology and used when
@@ -459,11 +483,14 @@ ASVS L1 exception record: `docs/superpowers/specs/2026-09-14-comments-design.md`
   equality immediately, independently of the next static rebuild; the obsolete origin is
   refused. Requests never seed identity. No CORS, session, persistence or ASVS-exception
   expansion is involved.
-- **Hold-for-moderation.** Every accepted comment is `pending`; nothing is public until an admin
-  approves it on `/admin/comments.html` (`requireAdmin`, see below). Deletion is erasure.
+- **Hold-for-moderation.** Rules can divert a submission to Spam; all other submissions
+  start Pending. Only an admin can make a reader comment public. Mark as spam and Not
+  spam are reversible; any manual status write cancels automation, including late results.
+  Confirmed deletion is immediate. Hourly housekeeping removes only reader comments
+  still in Spam at least 720 hours after entering it. Existing backups may retain them.
 - **Bounded, complete admin traversal (#350).** The separate admin list returns 50 rows
   plus `hasMore`, using one-row lookahead and oldest-first `(created_at, id)` ordering.
-  Pending and Approved both support nonnegative safe-integer offsets, validated after
+  Pending, Approved and Spam support nonnegative safe-integer offsets, validated after
   `requireAdmin` and before a list query; responses are `no-store`. Previous/Next reaches
   comments beyond the old 500-row admin ceiling, including erasure targets. A successful
   moderation action restarts at page one; concurrent external changes can shift offsets,
@@ -471,18 +498,27 @@ ASVS L1 exception record: `docs/superpowers/specs/2026-09-14-comments-design.md`
   unapproval remove a comment from the next public GET immediately, without rebuilding.
   The public six-key shape, oldest-500 per-story response cap, author flag projection,
   admin-only permissions and ASVS exception remain unchanged.
-- **Rate limit:** 5 `POST`s per address per 15 minutes plus a process-wide 200 per hour, keyed on
+- **Rate limit:** 3 `POST`s per address per 10 minutes and 10 per 24 hours, plus 200 per hour process-wide, keyed on
   `req.ip` under the address-validated, immediate-peer policy below — never on the reader-chosen
   name, which would let anyone DoS a name. See *Rate limiting* for the separate limiter maps.
 - **Nothing on the public comment path logs a comment field** — not the name, body, honeypot
-  value or translation key (spec invariant 11). A store failure is caught in the route and logged
-  as the driver message only, because the global error handler logs `req.url`, which on `GET`
-  carries the key. The client still gets the sanitized 500.
+  value, IP or translation key. Failures log fixed messages, not raw URLs or driver errors.
+  Keep proxy access logs free of reader addresses too.
 - **Author reply identity (#274):** new admin replies store the cached site-identity
   `authorName`, falling back to the literal `Author` when empty. The login username is never
   used as the public display name. Existing comment rows keep their historical names.
-- **Not done by design:** no `workLock`, no rebuild (comments are runtime, never baked), no
-  `safeFetch` or any outbound call, no markdown/HTML, no `parentId`.
+- **Optional Comment check.** Disabled by default. An admin must explicitly assign a
+  public HTTPS provider; no follow-default or local-network destination. The server
+  uses its bound encrypted key, rejects private DNS answers and redirects, limits
+  response size and enforces a deadline. No credentials reach the public site.
+  The provider receives the comment text (possibly including details the reader typed),
+  published story title and language, not the separate name, address or user agent.
+  Review provider retention, charges and the site's privacy notice before enabling.
+  The admin test uses synthetic text. All attempts share one UTC daily ceiling (default 100).
+  Untrusted text is delimited data, not instructions. No tools. Only a strictly validated
+  `spam` verdict at confidence ≥0.9 moves Pending to Spam. Other verdicts stay Pending;
+  unavailable, invalid or exhausted checks never publish anything. At most two automatic
+  retries. Reasons are untrusted plain text, not markup. No automatic replies or edits.
 
 ### Language modes — reconfirmation and leakage review (#282–#285)
 
@@ -547,6 +583,16 @@ against it; nothing here adds an unauthenticated surface.
   never stored); MDX export writes only enabled, non-omitted, slug-bearing rows; legacy
   WordPress redirects (`uploader/src/redirects.ts`) are eligible only for DE-primary installs,
   and the `/en/…` entries only when EN is enabled — a 301 into a 404 is never emitted.
+
+### Privacy example
+
+The bilingual examples are static Markdown, not seeded pages. Admin-only settings supply
+defaults, not credentials. The form keeps personal and contractual details in the editor tab;
+after insertion the ordinary draft recovery, revision, backup and publication rules apply.
+Preview uses text nodes and inserted values are escaped for Markdown and HTML. The server
+rejects unresolved Privacy placeholders on publication, live saves and language activation.
+This is a completeness check, not legal validation. Only an admin can acknowledge a specific
+settings review; the reminder stores no form answers and cannot update page content.
 
 ### Site identity
 
@@ -838,7 +884,7 @@ session's user id, so a hijacked session cannot brute-force the current password
 addresses — and only the caller can ever fill that bucket.
 
 `POST /comments` (#206) is a **third bucket, not shared with `/login`**: `commentLimiters()`
-builds its own per-IP map (5 per address per 15 minutes) and its own single-key process-wide map
+builds its own per-IP map (3 per 10 minutes, 10 per 24 hours) and its own single-key process-wide map
 (200 per hour), both bounded like the rest. Separate maps are the point — a comment flood must
 not lock the owner out of the admin, and a login brute-force must not take comments down. The
 key is `req.ip`, never the reader-chosen `authorName`. A route test proves the maps are distinct.
@@ -1176,7 +1222,7 @@ fetches go through `safeFetch` (`uploader/src/safe-fetch.ts`), which:
 Design and misuse cases: `docs/superpowers/specs/2026-09-05-safe-fetch-redirects-design.md` and
 `docs/superpowers/specs/2026-09-06-safe-fetch-literals-and-body-cancel-design.md`.
 
-AI inference is **browser-direct**, not a server remote-fetch path. Alt-text suggestions
+Authoring AI is **browser-direct**. The sole inference exception is [Comment check](#public-comments). Alt-text suggestions
 (local LM Studio or an admin-selected remote vision provider), editorial review, excerpts,
 article translation, story drafting and the Story review article update never call `safeFetch`
 or a server inference proxy. `src/editorial-review.ts` contains only the review and
@@ -1185,7 +1231,7 @@ article-update contracts, schema, prompts, parsers and structure check.
 Review, excerpt, caption, translation, drafting and model-discovery clients scope optional
 Bearer keys to individual requests; local LM Studio receives none. Excerpts reuse the review
 provider/model/timeout; article translation and story drafting each have an independent
-assignment. The only other
+assignment. For these browser clients the only other
 secret read is the admin-only `GET /ai-providers/:id/credential` behind Settings model lookup
 and Test. Since the provider registry (2026-10-19), each provider has its own encrypted key,
 so independently assigned tasks send different keys, each only to its own provider's URL
@@ -1937,7 +1983,7 @@ preview even though the live site would load it.
   TLS at the proxy remains required.
   Every author can copy a returned key; session revocation cannot retract it. Revoke at
   the provider after suspected exposure and use provider-side access/spend limits.
-- **No server AI egress:** the server never fetches provider URLs. The caption, translation and
+- **Authoring has no server AI proxy.** Only [Comment check](#public-comments) runs on the server. The caption, translation and
   drafting purposes resolve independent assignments. Local providers perform no secret lookup or wait,
   so remote crypto failures do not disable local tasks. Remote captions send a resized JPEG
   and prompt. Translation sends text slots plus the owner's translation instructions and the
@@ -2100,6 +2146,14 @@ the journeys spec §21; this documentation records no production migration or re
 - Version 15 (`STOP_ROUTE_DUMP_VERSION`, #513) adds the private `posts.stop_route` and any
   published `stop_route`; see *Editor stop routing* above for validation. Pre-v15 formats restore
   it as NULL and are refused if they carry route data.
+- Version 16 adds `seo_title` to working posts and published snapshots. Capture and restore
+  validate both as optional trimmed, single-line text of at most 120 Unicode code points.
+  Earlier formats cannot carry a non-null override. The public story renders only the
+  published copy, escaped as text. Duplicate checks read titles through authenticated
+  `GET /posts?titleLocale=de|en` and never send drafts to a search provider.
+- Version 17 retains moderation source, reason, verdict, confidence and spam entry time.
+  No outstanding checks, form secrets, spent nonces or IP-derived identifiers are exported.
+  Restoring older spam starts a full retention period, never deletion based on post age.
 - **Coherent recovery generations (#296):** freeze new author/admin/public mutations and
   scheduled/storage writers, drain admitted operations and resolve partial provider updates
   before capturing the dump and operator-managed settings/bootstrap files. Hold the freeze
@@ -2170,7 +2224,7 @@ the journeys spec §21; this documentation records no production migration or re
   This guidance reconfirms the unchanged [GPX storage-owner boundary](#gpx-routes--private-source-and-public-snapshot):
   exclusive ownership and absence of app sessions are mandatory, never bypassed by killing
   sessions or disabling fencing.
-  Current v15 recovery replaces `users`, `posts`, `pages`, `media`, `media_folders`,
+  Current v17 recovery replaces `users`, `posts`, `pages`, `media`, `media_folders`,
   `app_secrets`, `comments`, `post_routes`, `site_identity`, `site_identity_assets`,
   `site_language`, `site_nav`, `journeys`, `journey_locales` and `journey_members`,
   with manifest-paired private originals. Older versions retain their documented exceptions.

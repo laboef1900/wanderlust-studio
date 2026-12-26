@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import Fastify from 'fastify';
-import { fixedWindowLimiter, rateLimitPreHandler, accountLockoutLimiter, MAX_KEY_LENGTH } from '../src/rate-limit.js';
+import { fixedWindowLimiter, rateLimitPreHandler, accountLockoutLimiter, rollingWindowLimiter, MAX_KEY_LENGTH } from '../src/rate-limit.js';
 
 describe('fixedWindowLimiter', () => {
   it('allows up to max per window, then blocks', () => {
@@ -145,5 +145,99 @@ describe('accountLockoutLimiter', () => {
     expect(lim.isLocked(hex)).toBe(false);
     lim.recordSuccess(hex);
     expect(lim.isLocked(long)).toBe(true); // success on the hex name did not clear the long one
+  });
+});
+
+describe('rollingWindowLimiter', () => {
+  const MIN = 60_000;
+  const burst = { windows: [{ max: 3, windowMs: 10 * MIN }, { max: 10, windowMs: 24 * 60 * MIN }] };
+
+  it('has no boundary to straddle: three at the end of one window do not buy three more at its start', () => {
+    let t = 0;
+    const lim = rollingWindowLimiter({ ...burst, now: () => t });
+    for (const at of [9 * MIN, 9 * MIN + 1000, 9 * MIN + 2000]) { t = at; expect(lim.check('ip')).toBe(true); }
+    t = 10 * MIN; // a fixed window starting at 0 would reset here
+    expect(lim.check('ip')).toBe(false);
+    t = 19 * MIN - 1;
+    expect(lim.check('ip')).toBe(false);
+    t = 19 * MIN; // the first of the three has now left the rolling window
+    expect(lim.check('ip')).toBe(true);
+    expect(lim.check('ip')).toBe(false);
+  });
+
+  it('ages hits out one at a time, to the millisecond', () => {
+    let t = 0;
+    const lim = rollingWindowLimiter({ ...burst, now: () => t });
+    for (const at of [0, MIN, 2 * MIN]) { t = at; expect(lim.check('ip')).toBe(true); }
+    t = 10 * MIN - 1;
+    expect(lim.check('ip')).toBe(false);
+    t = 10 * MIN;
+    expect(lim.check('ip')).toBe(true); // the hit at 0 is exactly one window old
+    expect(lim.check('ip')).toBe(false);
+    t = 11 * MIN;
+    expect(lim.check('ip')).toBe(true);
+  });
+
+  it('applies the long window on top of the short one, and recovers when hits age out of it', () => {
+    let t = 0;
+    const lim = rollingWindowLimiter({ ...burst, now: () => t });
+    let allowed = 0;
+    // Three every ten minutes for two hours: the short window never blocks, the day window does.
+    for (let step = 0; step < 12; step++) {
+      t = step * 10 * MIN;
+      for (let i = 0; i < 3; i++) if (lim.check('ip')) allowed++;
+    }
+    expect(allowed).toBe(10);
+    t = 24 * 60 * MIN - 1;
+    expect(lim.check('ip')).toBe(false);
+    t = 24 * 60 * MIN; // the three hits at 0 are a day old; the day still holds seven
+    expect(lim.check('ip')).toBe(true);
+    expect(lim.check('ip')).toBe(true);
+    expect(lim.check('ip')).toBe(true);
+    expect(lim.check('ip')).toBe(false);
+  });
+
+  it('does not remember refused requests, so hammering never extends a lockout', () => {
+    let t = 0;
+    const lim = rollingWindowLimiter({ windows: [{ max: 1, windowMs: 100 }], now: () => t });
+    expect(lim.check('ip')).toBe(true);
+    for (t = 1; t < 100; t += 7) expect(lim.check('ip')).toBe(false);
+    t = 100;
+    expect(lim.check('ip')).toBe(true);
+  });
+
+  it('tracks keys independently', () => {
+    const lim = rollingWindowLimiter({ windows: [{ max: 1, windowMs: 100 }], now: () => 0 });
+    expect(lim.check('a')).toBe(true);
+    expect(lim.check('b')).toBe(true);
+    expect(lim.check('a')).toBe(false);
+  });
+
+  it('caps tracked keys: an eviction forgets a counter, it never locks anyone out', () => {
+    const lim = rollingWindowLimiter({ windows: [{ max: 1, windowMs: 100 }], maxKeys: 2, now: () => 0 });
+    expect(lim.check('a')).toBe(true);
+    expect(lim.check('b')).toBe(true);
+    expect(lim.check('a')).toBe(false);
+    expect(lim.check('c')).toBe(true); // the longest-idle key, 'a', makes room
+    expect(lim.check('a')).toBe(true); // forgotten → fresh budget (evicts 'b')
+    expect(lim.check('c')).toBe(false); // still tracked
+  });
+
+  it('evicts expired keys before live ones', () => {
+    let t = 0;
+    const lim = rollingWindowLimiter({ windows: [{ max: 1, windowMs: 100 }], maxKeys: 2, now: () => t });
+    lim.check('a');
+    t = 50;
+    lim.check('b');
+    t = 120;
+    expect(lim.check('c')).toBe(true); // 'a' expired and goes first
+    expect(lim.check('b')).toBe(false);
+  });
+
+  it('stays bounded under many distinct keys', () => {
+    const lim = rollingWindowLimiter({ windows: [{ max: 1, windowMs: 100 }], maxKeys: 1000, now: () => 0 });
+    for (let i = 0; i < 50_000; i++) lim.check(`k${i}`);
+    expect(lim.check('k49999')).toBe(false);
+    expect(lim.check('k0')).toBe(true);
   });
 });

@@ -12,6 +12,14 @@ import {
   cleanProviders, defaultProviders, deriveFromLegacy, isLegacyAiSettings, isProviderId, validateProviders,
   type AiProvider,
 } from './ai-providers.js';
+import {
+  COMMENT_CHECK_DAILY_LIMIT_MAX, COMMENT_CHECK_DAILY_LIMIT_MIN, COMMENT_CHECK_DEFAULT_DAILY_LIMIT,
+  COMMENT_CHECK_DEFAULT_TIMEOUT_MS, COMMENT_CHECK_TIMEOUT_MAX_MS, COMMENT_CHECK_TIMEOUT_MIN_MS,
+  DEFAULT_COMMENT_CHECK_PROMPT, DEFAULT_COMMENT_SPAM_WORDS,
+  commentCheckModelError, commentCheckPromptError, commentCheckProviderError, commentSpamWordsError,
+} from './comment-check-settings.js';
+import { createPrivacyReviewTracker, type PrivacyReviewTracker } from './privacy-review.js';
+import { cleanupPeriods, type CleanupPeriods } from './retention-periods.js';
 
 export type BackupSchedule = 'off' | 'daily' | 'weekly';
 
@@ -88,6 +96,24 @@ export interface Settings {
    * only — it never enqueues a build and never takes workLock.
    */
   commentsEnabled: boolean;
+  /**
+   * Reader Comment check (docs/superpowers/specs/2026-12-26-comment-spam.md): the
+   * only AI task the SERVER calls, unattended. Off by default and enabled only
+   * here. `commentCheckProviderId` is an explicit remote HTTPS registry entry;
+   * `null` means no provider, never "follow the default", also when loading a file.
+   */
+  commentCheckEnabled: boolean;
+  commentCheckProviderId: string | null;
+  /** Empty until chosen; required while the check is on. */
+  commentCheckModel: string;
+  commentCheckTimeoutMs: number;
+  /** Owner guidance leading the code-owned contract; stored verbatim, never blank. */
+  commentCheckPrompt: string;
+  /** Shared UTC-day ceiling on provider calls, retries and Test included. */
+  commentCheckDailyLimit: number;
+  /** Literal words and phrases, matched case-insensitively, that make a comment more suspicious. */
+  commentSpamWords: string[];
+  analyticsEnabled: boolean;
 }
 
 export class SettingsError extends Error {}
@@ -95,13 +121,17 @@ export class SettingsError extends Error {}
 export interface SettingsStore {
   get(): Settings;
   update(partial: Partial<Settings>): Settings;
+  /** Opaque version of the pending Privacy review (issue #287 D8), `null` when none. Absent on stores that do not track it. */
+  privacyReview?(): string | null;
+  /** Acknowledge exactly that version; `false` when it is not the pending one. Settings are untouched. */
+  acknowledgePrivacyReview?(version: string): boolean;
 }
 
 /**
  * The file-backed store also carries the one-time registry migration (spec §5).
  * The server only needs `SettingsStore`; `main.ts` drives the migration.
  */
-export interface FileSettingsStore extends SettingsStore {
+export interface FileSettingsStore extends Required<SettingsStore> {
   /** Non-null only when THIS load derived the registry from a legacy file. */
   pendingAiMigration(): { keyedProviderIds: string[] } | null;
   /** Writes `<path>.pre-ai-registry` once (no clobber), persists the registry shape, clears the pending state. */
@@ -145,6 +175,14 @@ export function defaultSettings(): Settings {
     importDelayMs: 1200,
     importRetries: 3,
     commentsEnabled: false,
+    commentCheckEnabled: false,
+    commentCheckProviderId: null,
+    commentCheckModel: '',
+    commentCheckTimeoutMs: COMMENT_CHECK_DEFAULT_TIMEOUT_MS,
+    commentCheckPrompt: DEFAULT_COMMENT_CHECK_PROMPT,
+    commentCheckDailyLimit: COMMENT_CHECK_DEFAULT_DAILY_LIMIT,
+    commentSpamWords: [...DEFAULT_COMMENT_SPAM_WORDS],
+    analyticsEnabled: false,
   };
 }
 
@@ -213,6 +251,17 @@ const FIELD_CHECKS: { [K in keyof Settings]: (v: unknown) => string | null } = {
   importRetries: (v) =>
     intInRange(v, 0, 5) ? null : 'Import retries must be a whole number between 0 and 5.',
   commentsEnabled: (v) => typeof v === 'boolean' ? null : 'Comments must be on or off.',
+  commentCheckEnabled: (v) => typeof v === 'boolean' ? null : 'Comment check must be on or off.',
+  commentCheckProviderId: (v) => (v === null || isProviderId(v)
+    ? null : 'Comment check provider must be a provider id, or empty for none.'),
+  commentCheckModel: commentCheckModelError,
+  commentCheckTimeoutMs: (v) => intInRange(v, COMMENT_CHECK_TIMEOUT_MIN_MS, COMMENT_CHECK_TIMEOUT_MAX_MS)
+    ? null : `Comment check timeout must be a whole number of milliseconds between ${COMMENT_CHECK_TIMEOUT_MIN_MS} and ${COMMENT_CHECK_TIMEOUT_MAX_MS}.`,
+  commentCheckPrompt: commentCheckPromptError,
+  commentCheckDailyLimit: (v) => intInRange(v, COMMENT_CHECK_DAILY_LIMIT_MIN, COMMENT_CHECK_DAILY_LIMIT_MAX)
+    ? null : `Comment check daily limit must be a whole number between ${COMMENT_CHECK_DAILY_LIMIT_MIN} and ${COMMENT_CHECK_DAILY_LIMIT_MAX}.`,
+  commentSpamWords: commentSpamWordsError,
+  analyticsEnabled: (v) => typeof v === 'boolean' ? null : 'Statistics must be on or off.',
 };
 
 const SETTINGS_KEYS = Object.keys(FIELD_CHECKS) as (keyof Settings)[];
@@ -251,7 +300,7 @@ function upgradeReviewPrompt(prompt: string): string {
 
 /** Shallow copy with a private provider array, so no caller can mutate the cache. */
 function copySettings(s: Settings): Settings {
-  return { ...s, aiProviders: cleanProviders(s.aiProviders) };
+  return { ...s, aiProviders: cleanProviders(s.aiProviders), commentSpamWords: [...s.commentSpamWords] };
 }
 
 export function validate(s: Settings): Settings {
@@ -274,6 +323,16 @@ export function validate(s: Settings): Settings {
   }
   if (s.draftingProviderId !== null && !ids.has(s.draftingProviderId)) {
     throw new SettingsError('Story drafting provider must be one of the configured providers.');
+  }
+  if (s.commentCheckProviderId !== null) {
+    const provider = s.aiProviders.find((p) => p.id === s.commentCheckProviderId);
+    if (!provider) throw new SettingsError('Comment check provider must be one of the configured providers.');
+    const reason = commentCheckProviderError(provider);
+    if (reason) throw new SettingsError(reason);
+  }
+  if (s.commentCheckEnabled) {
+    if (s.commentCheckProviderId === null) throw new SettingsError('Choose a provider before turning on Comment check.');
+    if (s.commentCheckModel === '') throw new SettingsError('Choose a model before turning on Comment check.');
   }
   return s;
 }
@@ -360,6 +419,17 @@ function loadSettings(path: string, defaults: Settings, log: (msg: string) => vo
       loaded[key] = null;
     }
   }
+  // An unusable Comment check assignment is dropped, never replaced by the default
+  // provider: the server would call it unattended with reader text.
+  const checkProvider = loaded.aiProviders.find((p) => p.id === loaded.commentCheckProviderId);
+  if (loaded.commentCheckProviderId !== null && (!checkProvider || commentCheckProviderError(checkProvider) !== null)) {
+    log(`settings: "commentCheckProviderId" in ${path} names no usable provider; Comment check has no provider`);
+    loaded.commentCheckProviderId = null;
+  }
+  if (loaded.commentCheckEnabled && (loaded.commentCheckProviderId === null || loaded.commentCheckModel === '')) {
+    log(`settings: "commentCheckEnabled" in ${path} lacks a provider or model; Comment check is off`);
+    loaded.commentCheckEnabled = false;
+  }
   return { settings: loaded, legacy, reviewPromptState: !clean ? 'unreadable' : Object.hasOwn(fromFile, 'reviewPrompt') ? 'present' : 'missing' };
 }
 
@@ -367,13 +437,22 @@ export function createSettingsStore({
   path,
   defaults,
   log = console.error,
+  periods = cleanupPeriods(),
 }: {
   path: string;
   defaults: Settings;
   log?: (msg: string) => void;
+  /** The cleanup periods in force; injectable so a test can simulate an upgrade that changes them. */
+  periods?: CleanupPeriods;
 }): FileSettingsStore {
   const loaded = loadSettings(path, defaults, log);
   let current = loaded.settings;
+  // The offline upload CLI only reads settings. Do not create state files on
+  // that path or before the app has completed its first-run checks.
+  let tracker: PrivacyReviewTracker | undefined;
+  function privacyReview() {
+    return tracker ??= createPrivacyReviewTracker(`${path}.privacy-review`, current, periods, log);
+  }
   let pending = loaded.legacy;
   let reviewPromptState = loaded.reviewPromptState;
 
@@ -390,11 +469,15 @@ export function createSettingsStore({
     get: () => copySettings(current),
     update: (partial) => {
       const merged = copySettings(validate({ ...current, ...partial }));
+      const review = privacyReview();
       persist(merged);
       current = merged;
+      review.observe(merged);
       if (Object.hasOwn(partial, 'reviewPrompt')) reviewPromptState = 'present';
       return copySettings(current);
     },
+    privacyReview: () => privacyReview().version(),
+    acknowledgePrivacyReview: version => privacyReview().acknowledge(version),
     preserveLegacyReviewPrompt: (prompt) => {
       if (reviewPromptState === 'present') return;
       if (reviewPromptState === 'unreadable') {

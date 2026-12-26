@@ -296,7 +296,7 @@ explicit server override, used by tests, stays highest. See
 
 Before a public cutover, check on the target server: the observed proxy peer, `Secure` on an
 HTTPS login, independent login-limit buckets from two external networks, and a synthetic
-comment from the blog origin (201, pending until approved; the image origin, third parties
+comment from the blog form after four seconds (201, held for moderation; the image origin, third parties
 and lookalike hosts get 403).
 
 The admin panel is reachable directly at `https://blog.example.com/admin/` — the same process
@@ -537,20 +537,53 @@ Three consequences worth knowing:
 Irreversible operations (`DELETE /media/items/*`, `PATCH`/`DELETE /media/folders`,
 `POST /media/rescan`) are admin-only.
 
+## Statistics
+
+Tracking starts **off**. After upgrading, publish or rebuild once to add the deferred script
+to the current journal and its 404 page. Review your privacy notice and Traefik logging, then
+open **Statistics** as an admin to turn collection on. Further changes take effect without
+rebuilding. Serve the journal and `/api/analytics*` on the same origin; keep the configured
+immediate proxy policy and forward the original Host and protocol.
+
+For country counts, provide your own readable **GeoLite2-Country.mmdb** beside the images
+directory (`/data/GeoLite2-Country.mmdb` by default). Restart the app after adding or replacing
+it. The app never downloads this file. Without it, countries appear as unknown.
+
+The Desk shows seven days. Statistics compares 7 days, 30 days or 12 months including today
+with the preceding period. Days follow Europe/Zurich. A returning reader counts again the
+next day. Expand a story to compare languages. CSV contains daily counts, not visitor IDs.
+Broken links are separate from views and limited to 200 distinct paths a day. Collection
+skips signed-in browsers, bots, DNT and Global Privacy Control. Turning tracking off keeps
+history and daily cleanup running. Raw views expire after 90 calendar days; daily totals stay
+in Postgres and are not included in Studio's content backups.
+
 ## Comment moderation
 
-`/admin/comments.html` (admin-only, like Settings) is the queue for reader comments on trip
-reports. Every reader comment lands `pending` and is invisible to the public until approved.
-The page lists pending (default) or approved comments with name, body, post key, locale and
-time — all painted as text, never markup — and offers **Approve** / **Unapprove**, **Delete**
-and **Spam** (both permanent, both confirm the scope), and **Reply as author**, which inserts an
-approved, author-flagged sibling on the same thread without passing through the queue. The
-routes behind it (`GET /moderation/comments`, `POST /moderation/comments/:id/status`,
-`DELETE /moderation/comments/:id`, `POST /moderation/comments/:id/reply`) are all
-`requireAdmin`: unauthenticated callers get 401, authors 403, and a non-UUID id is a 400.
+Rebuild the static blog once on upgrade so the reader form sends its single-use
+story token. Forms expire after 24 hours; a resend keeps the reader's text.
+**Settings → Comments** holds the editable spam terms. A filled honeypot or a
+submission under four seconds goes to Spam. Other checks combine evidence in
+the name and text. Links remain plain text. Limits are three submissions per
+ten minutes and ten per 24 hours per address, counted in memory only.
+
+The admin-only **Comments** queue shows Pending, Approved and Spam. Only **Approve**
+makes a reader comment public. Author replies publish immediately. **Mark as spam**
+starts a 30-day recovery window; **Not spam** returns it to Pending. A manual
+decision wins over any later result. Confirmed individual or bulk deletion is
+permanent; existing backups can retain deleted comments.
+
+**Settings → AI models → Comment check** is off by default. Choose a public HTTPS
+provider and model explicitly. Review provider terms, cost and the site's privacy
+notice before enabling. Test uses sample data. The background worker sends only
+comment text, published title and language, never the separate name, IP or user agent.
+Clear rule spam skips AI. Only a spam verdict at confidence ≥0.9 moves a comment to
+Spam. Other verdicts remain Pending. Failures show **Not checked** with at most
+two automatic retries. **Check again** requests a fresh check for eligible Pending
+rows. All attempts, including tests, count towards the UTC daily limit (default 100).
+
 Approving does not rebuild the site — comments are runtime data, never baked by `astro build`.
-Both views are oldest-first by timestamp and UUID, with **50 comments per page** and
-**Previous / Next** controls. `GET /moderation/comments?status=pending|approved&offset=N`
+All views are oldest-first by timestamp and UUID, with **50 comments per page** and
+**Previous / Next** controls. `GET /moderation/comments?status=pending|approved|spam&offset=N`
 returns `{ comments, hasMore }` with `Cache-Control: no-store`; offset defaults to zero,
 must be a single nonnegative decimal safe integer with room to add 50, and invalid
 pagination returns 400 only after authorization. A page beyond the end is empty.
@@ -564,7 +597,7 @@ Unsent author replies stay in memory, keyed by comment ID, while this page is op
 Only one reply can be sending per comment ID: its submit button stays disabled even
 when filtering or moderation recreates the row, and becomes available again after
 success or failure so a later intentional reply or retry is possible.
-Moderation actions, paging and switching between Pending and Approved preserve other replies;
+Moderation actions, paging and switching filters preserve other replies;
 hidden rows recover their own draft when shown again. A successful reply clears only
 the submitted text, preserving newer edits made while it was sending; failed replies
 keep their input. List refreshes restore the active row control and textarea selection
@@ -640,8 +673,8 @@ of review.
 Select a **vision-capable model**; a provider's model list does not guarantee image support.
 
 The editor and photo uploader send a resized JPEG and caption prompt directly from
-the browser to that provider, with that provider's own key. The app server never contacts
-the model. Use only photos you intend to share with the selected provider; usage charges may
+the browser to that provider, with that provider's own key. The server does not proxy
+photo requests. Use only photos you intend to share with the selected provider; usage charges may
 apply.
 
 The use-case **Model** fields are dropdowns filled from the provider's own model list. When the
@@ -812,8 +845,8 @@ Each remote provider has its own masked **API key** field in its Add/Edit form. 
 DeepSeek, Anthropic and OpenAI require one; Custom endpoints may be keyless; Local LM Studio providers never hold one. Blank leaves a stored key
 untouched; **Remove stored key** explicitly deletes it after confirmation. "Key stored" means
 stored, not tested. Postgres stores AES-256-GCM ciphertext; **every signed-in author receives
-the key of the provider assigned to a use case, in browser memory**, for direct provider calls
-— never the key of an unassigned provider. The server never contacts a model. The assigned
+the key of the provider assigned to a browser use case, in browser memory**, for direct provider calls.
+Comment check alone does not grant authors access to a provider key. The assigned
 providers receive review/excerpt content, translation text, drafting context or resized caption photos; use provider-side limits
 and revoke/reissue a credential after suspected exposure.
 
@@ -899,8 +932,11 @@ gate, and supplies the Review Story drawer's immediate quick checks.
 Await `lintStory({ title, excerpt, markdown, heroSrc, heroAlt })`, or the body-dependent
 `lintHeadings`, `lintAltText`, and `lintInternalLinks` checks. `lintTitle` and
 `lintExcerpt` remain synchronous.
-Title (20–70) and excerpt (100–160) limits use the exact field's JavaScript string length,
-including spaces. The result contains each check, `pass`, and `warningCount` (individual
+The title check counts Unicode code points in the search preview (aim for 30–60),
+including the site-name suffix when the Google title is empty. Review Story also checks
+for matching titles on other stories in the same language, using saved drafts and
+published versions. The excerpt target (100–160) uses the field's JavaScript string length,
+including spaces. The linter result contains each check, `pass`, and `warningCount` (individual
 findings, not categories). Findings have stable `code` values and readable `message`s;
 alt findings identify `target: 'hero' | 'inline' | 'gallery'`. Markdown `line` values are
 **1-indexed**; subtract one for CodeMirror. Hero and document-wide link findings have no line.

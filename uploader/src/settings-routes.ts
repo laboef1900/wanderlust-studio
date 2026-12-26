@@ -7,6 +7,7 @@ import {
 } from './ai-providers.js';
 import { resolveAppInfo } from './app-info.js';
 import { projectBuildReport } from './build-state.js';
+import { DEFAULT_COMMENT_CHECK_PROMPT, DEFAULT_COMMENT_SPAM_WORDS } from './comment-check-settings.js';
 import { validateCanonicalRoles } from './canonical-origin.js';
 import { DEFAULT_DRAFTING_PROMPT } from './drafting-prompt.js';
 import { DEFAULT_REVIEW_UPDATE_PROMPT } from './editorial-review.js';
@@ -15,6 +16,7 @@ import { NavigationError } from './navigation.js';
 import { OnboardingError } from './onboarding.js';
 import { encodeVariant, normalizeProcessOptions, probeImage, type ImageProbe } from './pipeline.js';
 import { isPlainObject } from './request-guards.js';
+import { cleanupPeriods } from './retention-periods.js';
 import { routingEndpointUsable } from './routing-origins.js';
 import { SecretsError } from './secrets.js';
 import type { ServerContext } from './server-context.js';
@@ -109,6 +111,13 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       convertJpeg: s.convertJpeg, webpQuality: s.webpQuality, avifQuality: s.avifQuality,
       importDelayMs: s.importDelayMs, importRetries: s.importRetries,
       commentsEnabled: s.commentsEnabled,
+      commentCheckEnabled: s.commentCheckEnabled, commentCheckProviderId: s.commentCheckProviderId,
+      commentCheckModel: s.commentCheckModel, commentCheckTimeoutMs: s.commentCheckTimeoutMs,
+      commentCheckPrompt: s.commentCheckPrompt, commentCheckPromptDefault: DEFAULT_COMMENT_CHECK_PROMPT,
+      commentCheckDailyLimit: s.commentCheckDailyLimit,
+      commentSpamWords: s.commentSpamWords, commentSpamWordsDefault: [...DEFAULT_COMMENT_SPAM_WORDS],
+      analyticsEnabled: s.analyticsEnabled,
+      privacyReview: cfg.settings.privacyReview?.() ?? null, ...cleanupPeriods(),
       geocodingSearchUrl: s.geocodingSearchUrl,
       routingCarUrl: s.routingCarUrl, routingBikeUrl: s.routingBikeUrl, routingFootUrl: s.routingFootUrl,
     };
@@ -168,6 +177,11 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
 
   const KEY_PARTIAL = 'API key change saved, but settings were not saved. Reload settings before retrying.';
   const PROVIDER_NOT_FOUND = { error: 'AI provider not found.' };
+  const COMMENT_CHECK_LOCKED = {
+    code: 'provider_in_use',
+    error: 'This AI provider is assigned to Comment check. Unassign it there before changing its URL or removing its key.',
+    useCases: ['commentCheck'],
+  };
 
   app.get('/onboarding', { preHandler: requireAdmin }, async () => {
     if (!cfg.onboarding) throw new Error('Onboarding state unavailable.');
@@ -275,6 +289,18 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       return reply.code(400).send({ error: 'Settings must be a JSON object.' });
     }
     const b = req.body;
+    if (Object.hasOwn(b, 'acknowledgePrivacyReview')) {
+      if (Object.keys(b).length !== 1 || typeof b.acknowledgePrivacyReview !== 'string') {
+        return reply.code(400).send({ error: 'Acknowledge the privacy review with its version alone.' });
+      }
+      if (!cfg.settings.acknowledgePrivacyReview?.(b.acknowledgePrivacyReview)) {
+        return reply.code(409).send({
+          code: 'privacy_review_stale', error: 'The privacy review changed. Reload settings and review again.',
+          privacyReview: cfg.settings.privacyReview?.() ?? null,
+        });
+      }
+      return reply.send({ privacyReview: null });
+    }
     if (Object.hasOwn(b, 'aiApiKey')) return reply.code(400).send({ error: 'API keys are managed per provider.' });
     if (Object.hasOwn(b, 'aiProviders')) return reply.code(400).send({ error: 'Providers are managed with /ai-providers.' });
     const partial: Record<string, unknown> = {};
@@ -289,6 +315,7 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
     if (b.importRetries !== undefined) partial.importRetries = Number(b.importRetries);
     if (b.convertJpeg !== undefined) partial.convertJpeg = b.convertJpeg;
     if (b.commentsEnabled !== undefined) partial.commentsEnabled = b.commentsEnabled;
+    if (b.analyticsEnabled !== undefined) partial.analyticsEnabled = b.analyticsEnabled;
     if (b.webpQuality !== undefined) partial.webpQuality = Number(b.webpQuality);
     if (b.avifQuality !== undefined) partial.avifQuality = Number(b.avifQuality);
     for (const field of [
@@ -296,6 +323,12 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       'reviewUpdatePrompt',
       'translationProviderId', 'translationModel', 'translationTimeoutMs', 'translationPrompt',
       'draftingProviderId', 'draftingModel', 'draftingTimeoutMs', 'draftingPrompt',
+    ] as const) {
+      if (Object.hasOwn(b, field)) partial[field] = b[field];
+    }
+    for (const field of [
+      'commentCheckEnabled', 'commentCheckProviderId', 'commentCheckModel', 'commentCheckTimeoutMs',
+      'commentCheckPrompt', 'commentCheckDailyLimit', 'commentSpamWords',
     ] as const) {
       if (Object.hasOwn(b, field)) partial[field] = b[field];
     }
@@ -316,6 +349,14 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
       views = await providerViews(next.aiProviders);
     } catch (e) {
       return reply.code(503).send(secretFailure(e));
+    }
+    // The unattended call always sends the provider's stored key, whatever its kind: without one every
+    // attempt would fail and still spend budget.
+    if (next.commentCheckEnabled && (Object.hasOwn(partial, 'commentCheckEnabled') || Object.hasOwn(partial, 'commentCheckProviderId'))) {
+      const assigned = views.find((p) => p.id === next.commentCheckProviderId);
+      if (assigned && !assigned.hasApiKey) {
+        return reply.code(400).send({ error: 'Add an API key to the provider before turning on Comment check.' });
+      }
     }
     return commitAiChange(reply, partial, views, 200);
   }));
@@ -365,6 +406,10 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
     if (invalid) return reply.code(400).send({ error: invalid });
     const change = apiKeyChange(b, existing.kind);
     if (typeof change === 'string') return reply.code(400).send({ error: change });
+    // The key is bound to the destination the owner confirmed for the unattended Comment check.
+    if (current.commentCheckProviderId === existing.id && (baseUrl !== existing.baseUrl || change.op === 'remove')) {
+      return reply.code(409).send(COMMENT_CHECK_LOCKED);
+    }
     const aiProviders = current.aiProviders.map((p) => (p.id === existing.id ? { ...existing, name, baseUrl } : p));
     if (!checkCandidate({ ...current, aiProviders }, reply)) return reply;
     let views: ProviderView[];
@@ -383,11 +428,12 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
     if (existing.id === current.aiDefaultProviderId) {
       return reply.code(409).send({ code: 'provider_is_default', error: 'The default AI provider cannot be deleted. Choose another default first.' });
     }
-    const useCases: ('review' | 'caption' | 'translation' | 'drafting')[] = [];
+    const useCases: ('review' | 'caption' | 'translation' | 'drafting' | 'commentCheck')[] = [];
     if (current.reviewProviderId === existing.id) useCases.push('review');
     if (current.captionProviderId === existing.id) useCases.push('caption');
     if (current.translationProviderId === existing.id) useCases.push('translation');
     if (current.draftingProviderId === existing.id) useCases.push('drafting');
+    if (current.commentCheckProviderId === existing.id) useCases.push('commentCheck');
     if (useCases.length) {
       return reply.code(409).send({ code: 'provider_in_use', error: 'This AI provider is assigned to a use case. Assign another provider first.', useCases });
     }
@@ -452,6 +498,39 @@ export function registerSettingsRoutes(ctx: ServerContext): void {
         return reply.code(503).send(secretFailure(e));
       }
     });
+  });
+
+  // The one Comment check call an admin can start: a built-in sample through the SAVED
+  // configuration (even while the check is off). Nothing the caller sends is used, and
+  // no key or provider detail ever comes back.
+  let commentCheckTestRunning = false;
+  app.post('/settings/comment-check/test', { preHandler: requireAdmin, bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (req.body !== undefined && !(isPlainObject(req.body) && Object.keys(req.body).length === 0)) {
+      return reply.code(400).send({ code: 'invalid_comment_check_test', error: 'The Comment check test takes no input.' });
+    }
+    const checks = cfg.commentChecks;
+    if (!checks) return reply.code(503).send({ code: 'comment_check_unavailable', error: 'Comment check is unavailable.' });
+    const saved = cfg.settings.get();
+    if (saved.commentCheckProviderId === null || saved.commentCheckModel === '') {
+      return reply.code(409).send({ code: 'comment_check_not_configured', error: 'Save a provider and a model for Comment check first.' });
+    }
+    if (commentCheckTestRunning) {
+      return reply.code(429).send({ code: 'comment_check_busy', error: 'A Comment check test is already running.' });
+    }
+    commentCheckTestRunning = true;
+    try {
+      const result = await checks.test().catch((): 'failed' => 'failed');
+      if (result === 'limit') {
+        return reply.code(429).send({ code: 'comment_check_limit', error: 'Today\'s Comment check limit is used up.' });
+      }
+      if (result === 'failed') {
+        return reply.code(502).send({ code: 'comment_check_failed', error: 'The provider did not return a usable answer.' });
+      }
+      return reply.send({ verdict: result.verdict, confidence: result.confidence, reason: result.reason });
+    } finally {
+      commentCheckTestRunning = false;
+    }
   });
 
   let previewRunning = false;

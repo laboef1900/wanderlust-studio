@@ -419,7 +419,7 @@ describe('Auth navigation shell', () => {
   });
 
   it('offers the admin pages in the sidebar to admins only', () => {
-    const adminOnly = ['pages', 'comments', 'import', 'settings', 'users']
+    const adminOnly = ['pages', 'comments', 'statistics', 'import', 'settings', 'users']
       .map((page) => '/admin/' + page + '.html');
     const [admin, author] = [true, false].map((isAdmin) => shellSandbox('/admin/', { isAdmin }));
     const [adminLinks, authorLinks] = [admin!, author!].map((shell) =>

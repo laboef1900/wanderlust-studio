@@ -55,6 +55,14 @@ const gallery = [
 ].join('\n');
 
 describe('rich-text Markdown source preservation', () => {
+  it('shows escaped contact details as editable plain text, retaining the autolink boundary', async () => {
+    const source = 'Email: a<!---->&#64;example.org and www<!---->&#46;example.net';
+    const h = await mount(source);
+    expect(h.host.textContent).toContain('Email: a@example.org and www.example.net');
+    expect(h.host.querySelector('a, .rich-text-source')).toBeNull();
+    expect(h.rich.getMarkdown()).toBe(source);
+  });
+
   it('opens and silently reloads the exact source including CRLF, blank lines and original spellings', async () => {
     const source = '\r\n#  A title  \r\n\r\nFirst _word_ and **bold**.\r\n\r\n\r\n- one\r\n  - two\r\n\r\n';
     const h = await mount(source);

@@ -62,7 +62,7 @@ export const POST_SNAPSHOT_SQL = `jsonb_build_object(
   'translation_key', translation_key, 'locale', locale, 'slug', slug, 'title', title,
   'date', to_char(date, 'YYYY-MM-DD'), 'country', country, 'country_code', country_code,
   'region', region, 'excerpt', excerpt, 'hero_image', hero_image, 'coordinates', coordinates,
-  'title_image', title_image,
+  'title_image', title_image, 'seo_title', seo_title,
   'stops', stops, 'route', route, 'key_facts', key_facts,
   'body_markdown', body_markdown, 'images', images,
   'categories', categories, 'tags', tags, 'scheduled_at', scheduled_at,
@@ -138,7 +138,7 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
       country_code text NOT NULL CHECK (char_length(country_code)=2),
       region text NOT NULL CONSTRAINT posts_region_check CHECK (region IN (${REGION_SQL_LIST})),
       excerpt text NOT NULL, hero_image jsonb NOT NULL, coordinates jsonb NOT NULL,
-      title_image jsonb,
+      title_image jsonb, seo_title text,
       stops jsonb, stop_route jsonb, route text, key_facts jsonb, body_markdown text NOT NULL,
       images jsonb NOT NULL DEFAULT '{}', status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
       featured boolean NOT NULL DEFAULT false,
@@ -158,6 +158,7 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
   // an unrelated rebuild (issue #20). Additive, idempotent migration.
   await pool.query(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS published_snapshot jsonb`);
   await pool.query(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS title_image jsonb`);
+  await pool.query(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS seo_title text`);
   await pool.query(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS published_at timestamptz`);
   await pool.query(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS categories text[] NOT NULL DEFAULT '{}'`);
   await pool.query(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS tags text[] NOT NULL DEFAULT '{}'`);
@@ -493,8 +494,8 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
   // in the same transaction, and the sweep below removes orphans at boot.
   // Columns map onto the spec's names: `locale` = posted_locale, `name` =
   // author_name (kept under the names the public/admin routes already bind).
-  // `email` is legacy and always NULL — the store never writes it; `sender_hash`
-  // is a keyed HMAC of the IP (never the raw IP) for rate limiting only.
+  // `email` and `sender_hash` are legacy nullable columns. Never write contact
+  // details or an IP-derived identifier; rate limits live only in memory.
   // @ai-warning The status CHECK is WRITE-ONCE (see the media note): the first
   // deployment of this table carried IN ('pending','approved'), so the
   // 4-value constraint is installed by the named-constraint swap below, and
@@ -537,6 +538,33 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
   await pool.query(`CREATE INDEX IF NOT EXISTS comments_post_idx ON comments (translation_key, locale, status, created_at)`);
   // Moderation queue: "all pending, newest first" across every post.
   await pool.query(`CREATE INDEX IF NOT EXISTS comments_status_idx ON comments (status, created_at)`);
+  // A due time on the reader row is the durable queue. A claim UUID prevents
+  // an interrupted or superseded request from applying a stale verdict.
+  await pool.query(`
+    ALTER TABLE comments
+      ADD COLUMN IF NOT EXISTS decision_source text CHECK (decision_source IN ('rule','ai','manual')),
+      ADD COLUMN IF NOT EXISTS decision_reason text,
+      ADD COLUMN IF NOT EXISTS ai_verdict text CHECK (ai_verdict IN ('ok','spam','unsure')),
+      ADD COLUMN IF NOT EXISTS ai_confidence double precision CHECK (ai_confidence BETWEEN 0 AND 1),
+      ADD COLUMN IF NOT EXISTS spam_at timestamptz,
+      ADD COLUMN IF NOT EXISTS check_due timestamptz,
+      ADD COLUMN IF NOT EXISTS check_attempts integer NOT NULL DEFAULT 0 CHECK (check_attempts BETWEEN 0 AND 3),
+      ADD COLUMN IF NOT EXISTS check_id uuid
+  `);
+  // Never use created_at for retention: the moderation decision can be much later.
+  await pool.query(`UPDATE comments SET spam_at = now() WHERE status = 'spam' AND spam_at IS NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS comments_due_idx ON comments (check_due) WHERE check_due IS NOT NULL`);
+  // Operational data, not part of a portable content dump. Redeemed nonces
+  // survive both restarts and deletion of the associated comment.
+  await pool.query(`CREATE TABLE IF NOT EXISTS comment_signing (
+    singleton boolean PRIMARY KEY CHECK (singleton), secret bytea NOT NULL CHECK (octet_length(secret) = 32)
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS comment_nonces (
+    nonce text PRIMARY KEY, expires_at timestamptz NOT NULL
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS comment_check_usage (
+    utc_day date PRIMARY KEY, used integer NOT NULL CHECK (used > 0)
+  )`);
   // Orphan sweep (M13): comments whose post is gone — e.g. a dump restored
   // over a database whose posts it no longer contains. No-op when consistent.
   await pool.query(`DELETE FROM comments c WHERE NOT EXISTS (SELECT 1 FROM posts p WHERE p.translation_key = c.translation_key)`);
@@ -673,6 +701,64 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
       updated_at       timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (media_key, model_key, prompt_version)
     )
+  `);
+  // Private statistics (2026-12-26 spec): additive operational tables, deliberately outside
+  // content dumps and restores. Mirrored exactly in onboarding-bootstrap.ts.
+  // `analytics_salt` is a one-row watermark: `day` only advances and `salt` is NULL once the
+  // day expired, so a past salt can never be recreated. Raw views keep a per-day visitor
+  // hash for 90 Zurich days; everything `analytics_daily*` and `analytics_missing` is the
+  // permanent, hash-free rollup. `analytics_missing` is itself the bounded daily aggregate.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS analytics_salt (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+      day date NOT NULL,
+      salt bytea CHECK (salt IS NULL OR octet_length(salt) = 32)
+    );
+    CREATE TABLE IF NOT EXISTS analytics_views (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      day date NOT NULL,
+      path text NOT NULL,
+      translation_key text,
+      locale text,
+      referrer text,
+      utm_source text,
+      utm_medium text,
+      utm_campaign text,
+      source text NOT NULL,
+      country text NOT NULL,
+      device text NOT NULL,
+      browser text NOT NULL,
+      os text NOT NULL,
+      visitor bytea NOT NULL CHECK (octet_length(visitor) = 32)
+    );
+    CREATE INDEX IF NOT EXISTS analytics_views_day_idx ON analytics_views (day);
+    CREATE TABLE IF NOT EXISTS analytics_daily (
+      day date PRIMARY KEY,
+      views integer NOT NULL,
+      visitors integer NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS analytics_daily_stories (
+      day date NOT NULL,
+      translation_key text NOT NULL,
+      locale text NOT NULL,
+      path text NOT NULL,
+      views integer NOT NULL,
+      PRIMARY KEY (day, translation_key, locale, path)
+    );
+    CREATE TABLE IF NOT EXISTS analytics_daily_dimensions (
+      day date NOT NULL,
+      dimension text NOT NULL,
+      name text NOT NULL,
+      views integer NOT NULL,
+      PRIMARY KEY (day, dimension, name)
+    );
+    CREATE TABLE IF NOT EXISTS analytics_missing (
+      day date NOT NULL,
+      path text NOT NULL,
+      hits integer NOT NULL,
+      last_seen timestamptz NOT NULL,
+      PRIMARY KEY (day, path)
+    );
   `);
   await ensureOnboardingSchema(pool);
 }

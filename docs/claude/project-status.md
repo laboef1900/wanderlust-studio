@@ -4,6 +4,19 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Reader spam protection (2026-12-26):** Signed single-use forms, local rules and
+  optional server-side Comment check. Spam is recoverable for 30 days and only admins
+  approve comments. Rebuild the site once at rollout. [Security and recovery](../superpowers/specs/2026-12-26-comment-spam.md).
+
+- **Optional reader statistics (2026-12-26):** Admin-only Statistics, daily CSV and seven-day
+  Desk summary. Tracking starts off. Rebuild once after upgrade; country reporting needs a
+  local MMDB. [Collection, retention and rollback](../superpowers/specs/2026-12-26-private-statistics.md).
+
+- **Per-language Google titles (2026-12-26):** Story details previews the optional search
+  title, permalink and excerpt. Quick checks flag length and same-language duplicates.
+  The article title stays on the page, in feeds and in social previews. Database backups
+  now use v16; existing posts and older dumps have no override.
+
 - **Photo-backed AI story drafting (2026-12-25):** Extended **Draft with AI** with an optional
   Media folder picker (full pagination, `status='ready'` filter, thumbnail selection, `header-*`
   title-image offer, EXIF → filename-date → folder-order sorting) plus **Add photos with AI**

@@ -3,6 +3,8 @@ import { resolveTrustPolicy, type TrustPolicy } from './trusted-proxy.js';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { buildServer } from './server.js';
+import { pgAnalyticsStore } from './analytics-store.js';
+import { scheduleAnalytics } from './analytics-maintenance.js';
 import { createSettingsStore, defaultSettings } from './settings.js';
 import { createPool } from './db.js';
 import { pgUserStore } from './users.js';
@@ -29,6 +31,8 @@ import { BUNDLED_PORT_MAX, BUNDLED_PORT_MIN, createBundledRouting } from './rout
 import { LEGACY_AI_KEY_SLOT, slotFor } from './ai-providers.js';
 import { pgCommentStore } from './comments.js';
 import { pgCommentAdminStore } from './comments-admin.js';
+import { createCommentChecks } from './comment-checks.js';
+import { pgCommentTokens, sweepComments } from './comment-operations.js';
 import { acquireDataOwner } from './data-owner.js';
 import { createGpxFiles } from './gpx-files.js';
 import { createGpxWorker } from './gpx-worker.js';
@@ -123,6 +127,8 @@ const users = pgUserStore(pool);
 const sessions = pgSessionStore(pool);
 await mkdir(dirname(resolve(storageDir)), { recursive: true, mode: 0o700 });
 owner.assertWritable();
+// Establish the review baseline even when nobody opens Settings this release.
+settings.privacyReview();
 const routeFiles = createGpxFiles({ storageDir, isWritable: owner.isWritable });
 await routeFiles.assertRoot();
 const publicTrackWorker = createPublicTrackWorker();
@@ -209,10 +215,15 @@ const dbBackup = createDbBackup({
 // first run can stack another on top (#113).
 dbBackup.sweepTempFiles();
 
-// Hourly housekeeping: sweep expired sessions and run a due scheduled backup.
+const commentTokens = await pgCommentTokens(pool);
+owner.assertWritable();
+const commentChecks = createCommentChecks({ pool, settings, secrets, ...runtime });
+
+// Hourly housekeeping: sweep expired sessions, nonces and spam, then check backups.
 const housekeeping = () => {
   if (!owner.isWritable()) return;
   void sessions.sweepExpired().catch(() => {});
+  void sweepComments(pool).catch(() => console.error('Comment cleanup failed.'));
   if (isBackupDue(dbBackup.state(), settings.get().backupSchedule, Date.now())) {
     void dbBackup.runNow().then((s) => { if (s.lastError) console.error('scheduled backup failed:', s.lastError); })
       .catch(() => console.error('Scheduled backup stopped before completion.'));
@@ -239,6 +250,7 @@ if (bundledDir || bundledHost) {
   console.info(`bundled routing: regions follow the stories (${bundledDir}, host ${bundledHost})`);
 }
 
+const analytics = pgAnalyticsStore(pool);
 const app = buildServer({
   trustProxy: proxyPolicy.trust,
   storageDir,
@@ -249,6 +261,7 @@ const app = buildServer({
   users,
   sessions,
   settings,
+  analytics,
   identityStore,
   onboarding: pgOnboardingStore(pool, owner.isWritable),
   language: posts.language,
@@ -262,6 +275,7 @@ const app = buildServer({
   // public and moderation comment route answers 503 in production.
   comments: pgCommentStore(pool),
   commentsAdmin: pgCommentAdminStore(pool),
+  commentTokens, commentChecks,
   importJobs,
   media,
   encodeQueue,
@@ -278,6 +292,7 @@ const app = buildServer({
   routingInternalOrigins,
   ...(bundledRouting ? { bundledRouting } : {}),
 });
+const stopAnalytics = scheduleAnalytics(analytics, owner.isWritable);
 
 let quiescing: Promise<void> | undefined;
 let poolEnding: Promise<void> | undefined;
@@ -285,6 +300,8 @@ const endPool = () => poolEnding ??= pool.end();
 function quiesceWork(): Promise<void> {
   clearInterval(housekeepingTimer);
   return quiescing ??= Promise.allSettled([
+    commentChecks.quiesce(),
+    stopAnalytics(),
     app.quiesceMutations(), uploads.quiesce(), gpx.close(), publicTrackWorker.close(), builder.quiesce(), encodeQueue.quiesce(), importJobs.quiesce(), dbBackup.quiesce(),
   ]).then((results) => {
     if (results.some((result) => result.status === 'rejected')) console.error('Background storage work stopped with errors; restart recovery is required.');
@@ -322,6 +339,7 @@ app
     if (!builder.hasRelease()) void bootstrapRelease(builder, { log: (msg) => console.log(msg), ...runtime });
     housekeeping();
     if (owner.isWritable()) {
+      commentChecks.wake();
       void gpx.reconcile().catch(() => console.error('Private route reconciliation requires attention.'));
     }
   })

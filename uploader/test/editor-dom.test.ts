@@ -102,6 +102,8 @@ interface EditorOptions {
   language?: { primary: 'de' | 'en'; locales: ('de' | 'en')[] };
   clock?: boolean;
   canonicalOrigin?: string | null;
+  siteName?: string;
+  titleFetch?: Fetch;
   fetch?: Fetch;
   auth?: () => Promise<Response>;
   rawPostResponses?: boolean;
@@ -451,12 +453,15 @@ async function loadEditor(options: EditorOptions = {}) {
     // editor.html imports the real shared module (#705); the VM runs its classic body.
     ...expeditionDetails,
     document: dom.document,
-    SiteIdentity: { canonicalOrigin: options.canonicalOrigin ?? null },
+    SiteIdentity: { canonicalOrigin: options.canonicalOrigin ?? null, siteName: options.siteName ?? '' },
     location: { search: options.search ?? '', pathname: '/admin/editor.html', href: 'http://localhost/admin/editor.html' + (options.search ?? ''), origin: 'http://localhost', host: 'localhost' },
     history: { replaceState() {} },
     sessionStorage: storage(options.session),
     localStorage: local,
     fetch: async (url: string, init: RequestInit = {}) => {
+      if (String(url).startsWith('/posts?titleLocale=')) {
+        return options.titleFetch ? options.titleFetch(String(url), init) : response([]);
+      }
       if (String(url) === '/gallery/analyze') {
         galleryRequests.push({ url: String(url), options: init });
         if (options.galleryFetch) return options.galleryFetch(String(url), init);
@@ -576,9 +581,9 @@ async function loadEditor(options: EditorOptions = {}) {
         .map(([key, value]) => [key.slice('editor.gallery.'.length), value])),
     ])),
     EditorCopy: Object.fromEntries(Object.entries(ui).map(([locale, strings]) => [
-      locale, Object.fromEntries(Object.entries(strings)
+      locale, { siteTitleFallback: strings['site.titleFallback'], ...Object.fromEntries(Object.entries(strings)
         .filter(([key]) => key.startsWith('editor.chrome.'))
-        .map(([key, value]) => [key.slice('editor.chrome.'.length), value])),
+        .map(([key, value]) => [key.slice('editor.chrome.'.length), value])) },
     ])),
     BuildCopy: Object.fromEntries(Object.entries(ui).map(([locale, strings]) => [
       locale, Object.fromEntries(Object.entries(strings).filter(([key]) => key.startsWith('admin.build.'))
@@ -772,6 +777,64 @@ function persistedWrite(sent: Pick<PostPair, 'de' | 'en'>) {
 function wireLocale({ publishedAt: _history, ...fields }: PostPair['de']) {
   return fields;
 }
+
+describe('Google title in story details', () => {
+  it.each(['de', 'en'] as const)('previews the actual %s title, URL and plain text excerpt without changing the permalink', async locale => {
+    const h = await loadEditor({ canonicalOrigin: 'https://journal.example', siteName: 'My journal' });
+    const pair = fullPair();
+    const other = locale === 'de' ? 'en' : 'de';
+    pair[other].seoTitle = 'Other title';
+    h.api.populateForm(pair);
+    expect(h.el(locale + 'SeoHeading').textContent).toBe(`${pair[locale].title} – My journal`);
+    expect(h.el(locale + 'SeoUrl').textContent).toBe(`https://journal.example/${locale === 'de' ? '' : 'en/'}${pair[locale].slug}/`);
+    const field = h.el(locale + 'SeoTitle');
+    const override = '</title><b>short</b>';
+    field.value = `  ${override}  `;
+    field.fire('input');
+    h.el(locale + 'Excerpt').value = 'A & B <img>';
+    h.el(locale + 'Excerpt').fire('input');
+    expect(h.el(locale + 'SeoHeading').textContent).toBe(override);
+    expect(h.el(locale + 'SeoExcerpt').textContent).toBe('A & B <img>');
+    expect(h.el(locale + 'SeoPreview').querySelector('b, img')).toBeNull();
+    expect(h.el(locale + 'SeoCount').textContent).toContain('20 characters');
+    expect(h.api.buildPayload()[locale]).toMatchObject({ seoTitle: override, slug: pair[locale].slug });
+    expect(h.api.buildPayload()[other].seoTitle).toBe('Other title');
+    field.value = ' ';
+    field.fire('input');
+    expect(h.api.buildPayload()[locale].seoTitle).toBeUndefined();
+    expect(h.el(locale + 'SeoHeading').textContent).toBe(`${pair[locale].title} – My journal`);
+  });
+
+  it('checks fallback length with the suffix and detects another story’s override but not its own', async () => {
+    const pair = fullPair();
+    pair.de.title = 'A'.repeat(50);
+    const title = `${pair.de.title} – ${ui.de['site.titleFallback']}`;
+    const h = await loadEditor({
+      search: '?tk=tk1',
+      fetch: async url => response(url === '/posts/tk1' ? pair : url.endsWith('/revisions') ? [] : { images: [] }),
+      titleFetch: async url => response(url === '/posts?titleLocale=de'
+        ? [{ translationKey: 'other', title: 'Different', seoTitle: title }]
+        : [{ translationKey: 'tk1', title: pair.en.title, seoTitle: 'Things to see on a trip to Bucharest' }]),
+    });
+    await settle();
+    h.el('reviewStory').click();
+    await settle();
+    const card = required(h.el('reviewInstant'), '[data-review-criterion="title"]');
+    expect(card.textContent).toContain(`${title.length} characters`);
+    expect(card.textContent).toContain(ui.en['editor.chrome.seoTitleDuplicate']);
+    h.el('closeReview').click();
+    h.el('tabbtn-en').click();
+    const override = 'Things to see on a trip to Bucharest';
+    h.el('enSeoTitle').value = override;
+    h.el('enSeoTitle').fire('input');
+    h.el('reviewStory').click();
+    await settle();
+    const english = required(h.el('reviewInstant'), '[data-review-criterion="title"]');
+    expect(english.textContent).toContain(`${override.length} characters`);
+    expect(english.textContent).toContain('Pass');
+    expect(h.el('reviewInstant').textContent).not.toContain(ui.en['editor.chrome.seoTitleDuplicate']);
+  });
+});
 
 describe('editor language modes and translation coverage', () => {
   it.each(['de', 'en'] as const)('opens only the enabled %s locale and ignores disabled-locale gaps', async (primary) => {
@@ -7980,6 +8043,8 @@ describe('explicit article translation of the current unsaved pair', () => {
     const h = await loadEditor({ fetch: network(), translate: async (request) => { calls.push(request); return translated(request); } });
     h.api.populateForm(editablePair());
     const target = locale === 'de' ? 'en' : 'de';
+    h.el(target + 'SeoTitle').value = 'Hand-written target search title';
+    h.el(locale + 'SeoTitle').value = 'Hand-written source search title';
     h.el('tabbtn-' + locale).click();
     h.el(locale + 'Title').value = 'Latest unsaved title';
     h.el(locale + 'Title').fire('input');
@@ -8001,6 +8066,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     expect(calls[0]!.targetLocale).toBe(target);
     expect(calls[0]!.slots.map((slot) => slot.text)).toEqual(expect.arrayContaining(['Latest unsaved title', 'Latest unsaved excerpt', 'Unsaved start']));
     expect(JSON.stringify(calls[0]!.slots)).not.toContain('https://img/');
+    expect(JSON.stringify(calls[0]!.slots)).not.toContain('Hand-written');
     expect(h.api.buildPayload()).toEqual(before);
     expect(h.el('translationResult').hidden).toBe(false);
     expect(h.el('translationTitle').value).toBe(target.toUpperCase() + ' Latest unsaved title');
@@ -8028,6 +8094,7 @@ describe('explicit article translation of the current unsaved pair', () => {
     h.el('translationApply').click();
     const after = h.api.buildPayload();
     expect(after[locale]).toEqual(before[locale]);
+    expect(after[target].seoTitle).toBe('Hand-written target search title');
     expect(after.shared).toEqual(before.shared);
     expect(after.translationKey).toEqual(before.translationKey);
     expect(after.updatedAt).toEqual(before.updatedAt);

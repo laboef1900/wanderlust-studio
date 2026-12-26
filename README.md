@@ -55,6 +55,8 @@ Originally built for **Simon's Wanderlust**, it pairs a photography-first public
 
 Readers get pre-rendered **Astro 7** HTML, with canonical URLs, `hreflang` alternates, JSON-LD, sitemaps, and RSS. Blog pages are served from static releases; optional reader comments are loaded separately from the app at request time. Maps use self-hosted tiles and fonts.
 
+Optional [Statistics](uploader/README.md#statistics) shows daily views, summed daily visitors, sources, countries, devices, stories across languages and broken links. Off by default, self-hosted and cookie-free, with daily CSV export.
+
 Underneath, **Node 26**, **Fastify 5**, **sharp**, and **PostgreSQL 18** power the studio. Saving a story draft leaves its published snapshot untouched; **Publish** builds a fresh static release and switches to it atomically. Pages have a different contract: saving an already-live page publishes that edit and requests a rebuild.
 
 ## Made for your server
@@ -104,7 +106,7 @@ IMAGE_TAG=local docker compose up -d
 
 ### Connect an optional AI provider
 
-Configure providers and per-use-case models under **Settings → AI models**. Local-only setups need no encryption master key. Remote API keys require a private `ENCRYPTION_KEY` (with separate key escrow for recovery); keys are encrypted at rest and decrypted only for signed-in authors making browser-direct requests. See [provider setup and credential recovery](uploader/README.md#ai-providers-and-encrypted-credentials-214-registry-2026-10-19).
+Configure providers and per-use-case models under **Settings → AI models**. Local-only setups need no encryption master key. Remote API keys require a private `ENCRYPTION_KEY` (with separate key escrow for recovery). Authoring calls run in the browser. Optional **Comment check** runs on the server with the selected provider's encrypted key; it sends unpublished comment text, story title and language. See [comment moderation](uploader/README.md#comment-moderation) and [credential recovery](uploader/README.md#ai-providers-and-encrypted-credentials-214-registry-2026-10-19).
 
 ### Under the hood & backups
 
@@ -112,7 +114,7 @@ Configure providers and per-use-case models under **Settings → AI models**. Lo
 | :--- | :--- | :--- |
 | [`site/`](site/) | Photography-first public blog built from published Postgres content | Astro 7, Tailwind 4, MapLibre |
 | [`uploader/`](uploader/) | Wanderlust Studio desk, image pipeline, imports, builds, and serving | Node 26, Fastify 5, sharp |
-| `db` | Stories, pages, journeys, accounts, media metadata, and comments | PostgreSQL 18 |
+| `db` | Stories, pages, journeys, accounts, media metadata, comments and optional statistics | PostgreSQL 18 |
 
 For local `site/` development against a reachable Postgres instance (`DATABASE_URL` set):
 

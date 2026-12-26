@@ -39,6 +39,8 @@ Shared state, all under the **`/data`** volume (bind-mounted from `./uploader/da
 - `backup/` — MDX export backups; `backup/db/` — gzipped Postgres dumps, incremental
   image archives and manifest-matched private GPX original archives.
 - `settings.json` — admin-configurable settings, including backup scheduling, image conversion/quality, and the AI provider registry (no secrets).
+- `settings.json.privacy-review` — a fingerprint of the comment, statistics, provider and cleanup
+  settings and an outstanding review ID, if any. Keep it with settings to preserve reminders.
 
 Plus the **`pgdata`** volume (Postgres data) and the **`osrm`** volume (routing control files,
 extracts and graphs; rebuildable, not backed up).
@@ -734,6 +736,22 @@ inventory is available. `/wp-content/uploads/*` image URLs are intentionally **n
 (accepted loss — the old URLs carry no post slug, so they cannot be mapped onto the
 `trips/<slug>/…` key scheme, and no mapping table was persisted at import time).
 
+## Reader statistics
+
+The static journal loads a deferred same-origin beacon from the app. Changing the admin-only
+Statistics switch takes effect without a build. Fastify validates the blog origin and checks
+the active release's HTML paths, using that release's language metadata and private publication
+manifest for story attribution. A missing manifest loses attribution, not a page or a build.
+No analytics database query runs on the page-serving path. The optional country lookup reads
+a local MMDB; there are no outgoing requests.
+
+Postgres holds raw views for 90 Zurich calendar days. On startup and at local midnight the app
+expires old visitor salts, rolls up completed days and prunes expired rows. Daily visitor
+counts are distinct within one day only. Permanent daily aggregates cover the chart and
+breakdowns; missing hits are counted separately by day and path. This operational history
+stays with the database, outside portable content dumps and restores. See
+[the collection boundary](SECURITY.md#optional-reader-statistics).
+
 ## Waypoint location lookup
 
 The editor's **Find coordinates** action calls authenticated `POST /geocode`.
@@ -808,7 +826,7 @@ with a line along roads. Data and flow:
   (`site/src/lib/public-stop-route.ts`, strict Zod); `tripGeometry` drops via stops and prefers a
   track; the mini-map draws road runs like a GPX track and straight runs dashed, with OSM
   attribution on the route source. No routing request happens at build or in the browser.
-- **Backups** v15, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
+- **Backups** v17, MDX export (`stops` with via/profile, `stopRoute`). Journey maps stay GPX-only.
 
 Spec: `docs/superpowers/specs/2026-11-03-issue-513-stop-routing-design.md`.
 
@@ -818,7 +836,7 @@ The post editor's body-photo panels and the photo uploader offer a "Suggest alt 
 per alt field; hero alt text is typed by hand, and a library pick copies the photo's Media alt
 only into an empty field (#569).
 The browser downscales the photo and calls the selected OpenAI-compatible vision
-provider directly; the app server never contacts a model. Which provider that is comes
+provider directly; the server does not proxy authoring tools. Which provider that is comes
 from the **AI provider registry** (below): `captionProviderId` (or the default provider)
 plus the existing `lmModel`, `captionTimeoutMs`, `captionMaxEdge` and `captionPrompt`.
 Authors read `GET /ai-config?purpose=caption`, including resolved `captionBaseUrl` and
@@ -977,6 +995,9 @@ Created idempotently by `uploader/src/db.ts` (`ensureSchema`):
   (#705): the expedition details the server filled in and the author has not affirmed. It is
   recomputed on every save and never published; a requested row that carries it cannot be
   published. Dumps carry it; the site build and MDX export do not.
+  Optional **`seo_title`** (nullable text) overrides only the story's HTML document title.
+  It is independent per locale and per working/published version. Missing legacy snapshot
+  values compare equal to NULL; existing stories retain their article title and site-name suffix.
   Optional **`title_image`** (nullable jsonb) holds an independent per-locale story banner.
   It uses the hero's image shape, including format and focal point. The story header and
   draft preview prefer it; overview, homepage and social images retain `hero_image`.
@@ -1010,7 +1031,19 @@ Created idempotently by `uploader/src/db.ts` (`ensureSchema`):
   Post deletion removes this row and records source cleanup in the same transaction.
 - **`route_cleanup`** — durable explicit source-deletion intents, excluded from dumps and
   revisions. Cleanup rechecks current references and is retryable across process restarts.
-- **`comments`** — reader comments (#204, [spec](docs/superpowers/specs/2026-09-14-comments-design.md)): `id`, `translation_key` (one flat thread per post pair, no FK — `posts` has no single-column pair key), `locale` (the locale the reader posted from), `name`, `body` (plain text, 1–2000 chars, control characters stripped), `status` (`pending`/`approved`/`rejected`/`spam`; every reader row is born `pending`), `is_author` (an admin reply — born `approved`), `sender_hash` (keyed HMAC of the IP for rate limiting, never the raw IP), `created_at`. The legacy `email` column is always `NULL` — no email is collected. `pgPostStore.remove` deletes the thread in the same transaction as the post, and `ensureSchema` sweeps orphans on boot. **Runtime data, not build input:** the Astro build never reads this table — the blog fetches approved comments from `GET /comments?tk=…` at page load, so approving a comment needs no rebuild.
+- **`comments`** — one plain-text thread per translation key across published locales.
+  Readers start Pending or Spam, never Approved. Author replies start Approved. No email
+  or IP identifier is written. Post removal also deletes its thread. The static story
+  loads approved comments and a signed form token at runtime; moderation needs no rebuild.
+  Rebuild the static release once when upgrading to the signed form.
+- **[Comment check](docs/superpowers/specs/2026-12-26-comment-spam.md)** is the only
+  server-side inference task. Rules run first. When enabled, a due time saved on the
+  Pending row feeds one background worker. Each attempt reserves a UTC daily slot in
+  `comment_check_usage`; interrupted attempts count. A claim ID guards result writes
+  against manual decisions. Only the published snapshot supplies the title. Rules and
+  AI can move a comment to Spam but cannot publish it. Cleanup runs at startup and
+  hourly, based on time in Spam (30 days), not age of the original comment.
+  `comment_signing` and `comment_nonces` protect forms across restarts independently of AI.
 - **`media`** — one row per storage key: `folder` (virtual, decoupled from the key), `title`,
   bilingual `alt_*`/`caption_*`, `tags` (`text[]`), dimensions, byte sizes, `status`
   (`processing`/`ready`/`failed`/`missing`), EXIF (`taken_at`, `camera`, `lens`, `lat`, `lng`,
@@ -1108,7 +1141,7 @@ and the [approved contract](docs/superpowers/specs/2026-10-27-issue-278-first-ru
 
 Full recovery needs the **Postgres content** (`users`, `posts`, `pages`, `media`,
 `media_folders`, `app_secrets`, `comments`, `post_routes`, `site_identity`,
-`site_identity_assets`, `site_language`, `site_nav` and the journey tables in current v15
+`site_identity_assets`, `site_language`, `site_nav` and the journey tables in current v17
 dumps), the
 **`/data` files** (image originals + variants, private GPX originals, settings, site releases,
 MDX exports and backups), and **separately escrowed configuration/key material**. A logical
@@ -1128,7 +1161,7 @@ default bind `./uploader/data` is not sufficient when material lives elsewhere.
 
 | Material | Recovery requirement |
 |---|---|
-| Current `db-*.json.gz` (v15) | Content, accounts/password hashes, comments, media metadata, encrypted `app_secrets`, private `post_routes`, site identity and its logo/favicon assets, language mode, navigation, journeys and stop routes; validate the selected dump. Gzip is not encryption. |
+| Current `db-*.json.gz` (v17) | Content including Google titles, accounts/password hashes, moderated comments, media metadata, encrypted `app_secrets`, private `post_routes`, site identity and its logo/favicon assets, language mode, navigation, journeys and stop routes; validate the selected dump. Gzip is not encryption. |
 | Private GPX originals | Keep each retained dump's manifest-referenced `routes-*.tar`, including its declared degraded-source states; include retained private route storage in a host copy. Public simplified tracks and image tars are not substitutes. Originals may retain removed locations/times after detachment or public trimming. |
 | Image originals and variants | Capture the configured image storage and/or every archive needed for the selected recovery point. Replay a complete chain oldest-first into an empty isolated directory. Originals may contain EXIF/GPS; deletion from the media library does not erase old archives or offsite copies. |
 | `settings.json` and any `settings.json.pre-ai-registry` | Operator copy, outside logical dumps. Capture the current settings coherently with the dump; the migration copy is not necessarily current pre-upgrade settings. Provider registry URLs/assignments must match the encrypted credential generation. |
@@ -1214,7 +1247,7 @@ disposable `/data` host path and the credential-free database target printed by 
   the directory, so the finished temp file is published with `link(2)` (fails with `EEXIST`
   where `rename` would clobber) and a taken name advances to the next free second while
   `createdAt` keeps the real time (#114).
-  `version` lets restore reject incompatible dumps; the guard is an **allow-list** (1 to 15), so
+  `version` lets restore reject incompatible dumps; the guard is an **allow-list** (1 to 16), so
   every bump must widen it or newly written dumps become unrestorable. v1 predates `pages`, v2
   predates the media tables, v3 predates `posts.categories`/`tags`/`scheduled_at`, v4 predates
   `posts.featured` (the homepage-cover flag); all still restore and leave what they never
@@ -1299,6 +1332,11 @@ disposable `/data` host path and the credential-free database target printed by 
   captured; only Publish judges freshness. Pre-v15 dumps restore `stop_route` as NULL and are
   refused if they carry route data; a recovery set taken before the column exists is labelled
   below v15.
+  v16 adds per-language Google titles to working rows and published snapshots. Earlier
+  dumps restore without overrides. Use a v17-capable reader for new dumps.
+  v17 preserves comment decisions, reasons, AI verdict/confidence and time of entry into
+  Spam. Older spam starts a fresh 30 days on restore. No queued jobs, form signing
+  credentials, spent tokens, check budgets or legacy sender hashes travel in these dumps.
   Two ordering details the naive version gets wrong: `media` and `media_folders` are deleted
   **before** `users` (`media.uploaded_by` is `ON DELETE SET NULL`, so the other order silently
   nulls every attribution), and `tags` is `text[]`, which cannot round-trip through the
@@ -1753,11 +1791,11 @@ recovery never implies a cluster downgrade.
    (**Settings → Rebuild site now**, or `POST /rebuild`), then rescan and verify restored content
    before reopening ingress. On failure keep the app stopped and preserve recovery evidence.
 
-Current v15 dumps cover `users`, `posts`, `pages`, `media`, `media_folders`, `app_secrets`,
+Current v17 dumps cover `users`, `posts`, `pages`, `media`, `media_folders`, `app_secrets`,
 `comments`, `post_routes`, `site_identity`, `site_identity_assets`, `site_language`, `site_nav`,
 `journeys`, `journey_locales` and `journey_members`, plus manifest-paired private originals.
 See [Database dumps](#database-dumps) for version-specific absent-field behavior:
-old dumps are not equivalent to v15. `settings.json` and the permanent restore fence are
+old dumps are not equivalent to v17. `settings.json` and the permanent restore fence are
 external; sessions are never restored and every login is invalidated. Prefer the
 `pg_dump`/`psql` path above as primary for full database fidelity; neither database format
 replaces image/private-file recovery, fencing or settings/key escrow.

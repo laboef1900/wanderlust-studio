@@ -341,6 +341,7 @@ Media may still be encoding: wait until it is ready before publishing.
    | **Country (ISO)** | ISO-3166 alpha-2 (e.g. `GR`) |
    | **Region** | `europe` \| `asia` \| `africa` \| `north-america` \| `south-america` \| `oceania` \| `antarctica` — a region's destination page appears once it has a published story |
    | **Excerpt** | 1-2 sentence summary |
+   | **Google title (optional)** | One line per language, up to 120 characters. Replaces the browser and search title without adding the site name. Leave blank to use the article title and site name. |
    | **Hero image** | Open Story details → **Choose from library**; edit alt text beside the preview and use **Adjust framing** for the focal point |
    | **Title image (optional)** | A separate wide photograph for the story header; choose it from the library in Story details, add alt text and adjust framing. Leave empty to use the hero |
    | **Coordinates** | `lat`, `lng` decimal |
@@ -387,6 +388,13 @@ preserved too; the editor warns when it disagrees with the country. Conflicting 
 countries are not guessed. Loading a post never silently fills or moves its map pin.
 Save draft to keep the result.
 
+### Preview a search result
+
+The search preview in **Story details** follows the current title, permalink and excerpt.
+Google may display different text. **Review story → Quick checks** counts the title shown
+in the preview and flags duplicates in the same language. The 30–60 character target and
+duplicate warnings never prevent publishing. **Translate with AI** leaves Google titles alone.
+
 ### Generate an excerpt
 
 In the active language's story details, select **Generate excerpt with AI**. It uses
@@ -397,7 +405,7 @@ title and manuscript. It does not need the other language to be complete.
 
 The browser sends this text directly to the configured provider only when requested;
 provider charges and privacy policies apply. The line under the button says so. The app
-server never calls a model.
+server does not generate the excerpt.
 Review the suggestion and character count, then choose **Use excerpt** or **Replace
 existing excerpt**. Generate alone never changes the current excerpt, saves, or publishes.
 You can cancel or dismiss a suggestion; edits or a locale switch invalidate stale work.
@@ -606,8 +614,8 @@ the current private attachment. Never-published routes are omitted; edited/detac
 keep the last published line until Publish. These are reference copies — Postgres is the
 source of truth.
 
-GPX originals/private geometry are excluded from MDX. Recovery requires the private v15
-database dump (readers accept v1–v15) **and its manifest-matched route archive**, available to admins in Settings.
+GPX originals/private geometry are excluded from MDX. Recovery requires the private v16
+database dump (readers accept v1–v16) **and its manifest-matched route archive**, available to admins in Settings.
 The images archive does not contain GPX originals. See
 [Database dumps](../ARCHITECTURE.md#database-dumps) for the offline restore procedure.
 
@@ -950,12 +958,12 @@ into the static site, so none of the switches below need a Publish or a rebuild.
 2. **Per-post checkbox** — *Allow comments on this trip* under **Expedition details** in the
    editor (shared between DE and EN). **Default on**; untick it to close one thread. Authors can
    close a trip, but only an admin can open the site to comments.
-3. **Moderation** — a reader's comment lands in `/admin/comments.html` as **pending** and is not
+3. **Moderation** — reader comments land in **Pending** or **Spam** and are not
    public until an admin clicks **Approve**. Author replies are auto-approved and marked as such.
    Their localized **Autor / Author** badge follows the reply's stored author flag, independent
    of the number of approved comments elsewhere on the site. This does not change the current
    limit of the oldest 500 approved comments returned for one story.
-   Both moderation views show the oldest comments first, **50 per page**. Use **Previous**
+   All moderation views show the oldest comments first, **50 per page**. Use **Previous**
    and **Next** to reach every comment, including those beyond the old 500-row queue.
    The page indicator identifies the current page; a filter change or successful Approve,
    Unapprove, Delete, Spam or Reply returns to page one. Cancelling a confirmation leaves
@@ -977,10 +985,20 @@ into the static site, so none of the switches below need a Publish or a rebuild.
    selection. Moving focus elsewhere cancels restoration, including when you then
    blur that control; a delayed response does not pull focus back.
 4. **No rebuild** — closing or opening comments (either switch), approval, unapproval and
-   deletion take effect on the next public request. A confirmed Delete or Spam is permanent.
+   deletion take effect on the next public request. Confirmed deletion is permanent.
    None requires **Publish** or triggers a site build.
 5. **Deleting a post deletes its comments** — the thread is removed in the same transaction as the
    post and its revisions; there is no undo.
+6. **Spam protection** — edit the word list in **Settings → Comments**. A single weak
+   signal is not enough. **Mark as spam** starts a 30-day recovery period. **Not spam**
+   returns a comment to Pending without publishing it or sending it for another check.
+   Check Spam regularly: after 30 days the app deletes it automatically.
+7. **Optional AI** — in **Settings → AI models → Comment check**, choose a provider
+   explicitly, save, test with sample text and enable when ready. The provider receives
+   unpublished text, story title and language. Review your privacy notice and provider
+   terms first. The daily limit includes tests and retries. **Not checked** means no
+   verdict is available. Use **Check again** on eligible pending comments. A manual
+   decision always wins; even a confident “ok” still needs approval.
 
 ---
 
@@ -989,8 +1007,19 @@ into the static site, so none of the switches below need a Publish or a rebuild.
 Admins open **Pages** (`/admin/pages.html`) to edit About, Contact, Privacy or Legal.
 The existing About editor is reused; old `/admin/about.html` bookmarks still select
 About. Its public paths stay fixed and it cannot be unpublished/deleted. Privacy
-and Legal are empty author-owned documents, not generated legal advice; their
-editor notice leaves the wording and applicable legal obligations with the owner.
+and Legal start empty. You are responsible for their wording and legal compliance.
+
+**Privacy → Insert example** opens a form for the selected language. Choose how the
+site is hosted, check the sections against your setup and supply any AI contract
+details from your provider. Preview the result before inserting. Shared answers
+carry over while this editor is open; enter translated details separately in each
+tab. Insertion asks before replacing text and never saves or publishes. Drafts can
+contain `[PLACEHOLDERS]` or `{{markers}}`; replace them before publishing or saving
+a live page. The error identifies the language, field and Markdown line.
+
+When statistics, comments, the AI check, its provider or a cleanup period changes,
+**Check your privacy page** appears on the Desk. Review the published wording in
+each language, then choose **Mark as done**. This never edits your page.
 
 Other kinds start as drafts. Choose each enabled locale's slug before first Publish;
 after that locale has been public the slug stays locked, including after unpublish.

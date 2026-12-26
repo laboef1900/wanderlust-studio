@@ -9,7 +9,7 @@ import { ensureSchema, type DbPool } from '../src/db.js';
 import { pgPostStore, type PostLocale, type PostStore } from '../src/posts.js';
 import { pgGpxStore } from '../src/gpx-store.js';
 import { createPublicTrackWorker, type PublicTrackWorker } from '../src/gpx-public-worker.js';
-import { dumpDatabase, readDump, restoreDatabase } from '../src/backup.js';
+import { DUMP_VERSION, dumpDatabase, readDump, restoreDatabase } from '../src/backup.js';
 import { seedSiteIdentity } from '../src/site-identity.js';
 import type { RouteStop, StoredStopRoute } from '../public/stop-route.js';
 import { publishTokens } from './publish-tokens.js';
@@ -137,7 +137,7 @@ maybe('stop routes in PostgreSQL: Publish, GPX precedence, backup (#513)', () =>
     }
   });
 
-  it('round-trips stop_route, via/profile stops and the published projection through a v15 dump, and refuses tampering before any write', async () => {
+  it('round-trips stop_route, via/profile stops and the published projection through a current dump, and refuses tampering before any write', async () => {
     await pool.query('DELETE FROM post_routes');
     await pool.query('DELETE FROM posts');
     const tk = await story();
@@ -148,7 +148,7 @@ maybe('stop routes in PostgreSQL: Publish, GPX precedence, backup (#513)', () =>
     const dir = await mkdtemp(join(tmpdir(), 'stop-route-backup-'));
     const file = join(dir, await dumpDatabase(pool, dir));
     const dump = readDump(file);
-    expect(dump.version).toBe(15);
+    expect(dump.version).toBe(DUMP_VERSION);
     expect(dump.tables.posts.map((post) => post.stop_route)).toEqual([route, route]);
 
     await pool.query('DELETE FROM posts');
