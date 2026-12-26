@@ -22,6 +22,7 @@ import { createImportRunner, memoryImportJobStore } from './import-jobs.js';
 import { memoryJourneyStore } from './journeys.js';
 import { registerJourneyAdmin } from './journeys-admin.js';
 import { registerMediaRoutes } from './media-routes.js';
+import { memoryPhotoAnalysisCache } from './media-analysis-cache.js';
 import { registerPagesAndModerationRoutes } from './pages-moderation-routes.js';
 import { registerInternalLinkRoutes } from './internal-link-routes.js';
 import { registerPostsRoutes } from './posts-routes.js';
@@ -59,6 +60,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
   const language = cfg.language ?? cfg.posts.language;
   const routingInternalOrigins = cfg.routingInternalOrigins ?? new Set<string>();
   const journeys = cfg.journeys ?? memoryJourneyStore(cfg.posts, cfg.posts.language, cfg.media, cfg.baseUrl.replace(/\/$/, ''));
+  const photoAnalysisCache = cfg.photoAnalysisCache ?? memoryPhotoAnalysisCache();
   let mutationsClosed = false;
   const activeMutations = new Set<Promise<void>>();
   const isWritable = () => !mutationsClosed && cfg.isWritable?.() !== false;
@@ -239,6 +241,7 @@ export function buildServer(cfg: ServerConfig): AppServer {
     previewPolicy,
     language,
     journeys,
+    photoAnalysisCache,
     publication,
     routingInternalOrigins,
     requireAuth,

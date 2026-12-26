@@ -5550,6 +5550,43 @@ body.editor-page .editor-writing-surface .draft-start + .editor-card { margin-to
 .story-draft__settings { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0.375rem 0 0; font-size: 0.875rem; }
 .story-draft__result { margin-top: 1.5rem; padding-top: 0.25rem; border-top: 1px solid var(--line); }
 .story-draft__result > .muted { margin: 0.5rem 0 0; font-size: 0.8125rem; }
+.story-draft__folder { margin-top: 1.25rem; }
+.story-draft__folder > legend { font-size: 0.875rem; font-weight: 650; }
+.story-draft__folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 1rem; margin-top: 0.5rem; }
+.story-draft__folder-row select { flex: 1 1 14rem; min-width: 0; }
+.story-draft__folder-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.75rem; font-size: 0.8125rem; }
+.story-draft__folder-actions { display: flex; gap: 0.5rem; }
+.story-draft__thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: 0.5rem; max-height: 15rem; overflow-y: auto; margin-top: 0.625rem; padding: 0.375rem; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); }
+.story-draft__thumb { position: relative; display: flex; flex-direction: column; gap: 0.2rem; padding: 0.25rem; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); cursor: pointer; font-size: 0.7rem; }
+.story-draft__thumb img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 3px; background: var(--canvas); display: block; }
+.story-draft__thumb-meta { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.story-draft__thumb-id { font-family: var(--mono); font-size: 0.6875rem; color: var(--muted); white-space: nowrap; }
+.story-draft__thumb--deselected { opacity: 0.45; }
+.story-draft__headers { margin-top: 0.875rem; padding-top: 0.625rem; border-top: 1px dashed var(--line); }
+.story-draft__headers-title { margin: 0 0 0.375rem; font-size: 0.8125rem; font-weight: 600; }
+.story-draft__header-list { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.story-draft__header-opt { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.25rem 0.5rem; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); font-size: 0.75rem; cursor: pointer; }
+.story-draft__header-opt img { width: 3rem; height: 2rem; object-fit: cover; border-radius: 2px; }
+.story-draft__confirm { margin-top: 1rem; padding: 0.75rem 0.875rem; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); font-size: 0.8125rem; line-height: 1.5; }
+.story-draft__confirm-title { margin: 0 0 0.375rem; font-weight: 650; font-size: 0.875rem; }
+.story-draft__confirm p { margin: 0.25rem 0; }
+.story-draft__confirm .check-field { margin-top: 0.5rem; }
+.story-draft__preview-wrap { margin-top: 0.75rem; }
+.story-draft__preview-wrap h3 { margin: 0 0 0.5rem; font-size: 0.9375rem; }
+.story-draft__preview-frame { width: 100%; height: 28rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.story-draft__warnings { margin-top: 0.875rem; padding: 0.625rem 0.875rem; border-left: 3px solid var(--red); background: var(--canvas); border-radius: 4px; }
+.story-draft__warnings h3 { margin: 0 0 0.375rem; font-size: 0.875rem; color: var(--red); }
+.story-draft__warnings ul { margin: 0; padding-left: 1.25rem; font-size: 0.8125rem; line-height: 1.5; }
+.story-draft__unused { margin-top: 0.875rem; border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.75rem; background: var(--canvas); font-size: 0.8125rem; }
+.story-draft__unused summary { cursor: pointer; font-weight: 600; }
+.story-draft__unused-group { margin-top: 0.625rem; }
+.story-draft__unused-group h4 { margin: 0 0 0.375rem; font-size: 0.8125rem; font-weight: 600; }
+.story-draft__unused-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.5rem; }
+.story-draft__unused-card { display: flex; gap: 0.5rem; align-items: flex-start; padding: 0.375rem; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+.story-draft__unused-card img { width: 3.25rem; height: 2.5rem; object-fit: cover; border-radius: 3px; flex: none; }
+.story-draft__unused-info { min-width: 0; flex: 1; font-size: 0.75rem; line-height: 1.35; overflow-wrap: anywhere; }
+.story-draft__raw-fields { margin-top: 0.875rem; }
+.story-draft__raw-fields summary { cursor: pointer; font-size: 0.8125rem; font-weight: 600; margin-bottom: 0.5rem; }
 
 /* ---- publish dialog (story editor) ----
    The confirmation is where the published languages are chosen: a borderless

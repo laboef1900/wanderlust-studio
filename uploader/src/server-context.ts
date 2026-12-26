@@ -14,6 +14,7 @@ import type { LanguageConfig, LanguageLocale, LanguageStore } from './language.j
 import type { ImageUsageOptions } from './media-files.js';
 import type { ReconcileReport } from './media-sync.js';
 import type { MediaStore } from './media-store.js';
+import type { PhotoAnalysisCache } from './media-analysis-cache.js';
 import type { NavigationStore } from './navigation.js';
 import type { OnboardingStore } from './onboarding.js';
 import type { ImageDims, PagePair, PageStore, StoredPagePair } from './pages.js';
@@ -76,6 +77,7 @@ export interface ServerConfig {
   /** Per-user Calculate limiter (default 20 per 10 minutes). */
   stopRouteLimiter?: RateLimiter;
   media: MediaStore;
+  photoAnalysisCache?: PhotoAnalysisCache;
   encodeQueue: EncodeQueue;
   uploads?: UploadService;
   /**
@@ -129,6 +131,7 @@ export interface ServerContext {
   previewPolicy: string;
   language: LanguageStore;
   journeys: JourneyStore;
+  photoAnalysisCache: PhotoAnalysisCache;
   routingInternalOrigins: OriginAllowList;
   publication: PublicationProjection;
   requireAuth: AuthGuard;

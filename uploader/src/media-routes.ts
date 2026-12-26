@@ -4,6 +4,11 @@ import { BacklogFullError } from './encode-queue.js';
 import { deleteMedia, imageUsageBatch, listVariantFiles, type MediaVersions, type UsageRef } from './media-files.js';
 import { mediaImpact, type MediaImpact } from './media-impact.js';
 import {
+  MAX_CACHE_LOOKUP_KEYS, MAX_CACHE_STORE_ENTRIES, PhotoAnalysisCacheError,
+  validateCacheEntry, validateModelKey, validatePromptVersion,
+  type PhotoAnalysisCacheEntry,
+} from './media-analysis-cache.js';
+import {
   MediaChangedError, MediaStoreError, redactForNonAdmin,
   type MediaError, type MediaItem, type MediaQuery, type MediaStatus,
 } from './media-store.js';
@@ -35,7 +40,7 @@ function protectionReason(usedIn: UsageRef[]): string {
 }
 
 export function registerMediaRoutes(ctx: ServerContext): void {
-  const { app, cfg, storageDir, imageBase, publication, requireAuth, requireAdmin, usageCorpus } = ctx;
+  const { app, cfg, storageDir, imageBase, publication, photoAnalysisCache, requireAuth, requireAdmin, usageCorpus } = ctx;
 
   const releaseUnqueued = async (key: string, s: MediaStatus, e?: MediaError): Promise<boolean> => {
     if (cfg.encodeQueue.isActive(key)) return false;
@@ -198,6 +203,53 @@ export function registerMediaRoutes(ctx: ServerContext): void {
       return reply.code(400).send({ error: 'expected 1–100 distinct media keys' });
     }
     return reply.send({ items: await cfg.media.encodingStatus(body.keys) });
+  });
+
+  app.post('/media/photo-analysis/lookup', { preHandler: requireAuth, bodyLimit: 128 * 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const body = req.body;
+    if (!isPlainObject(body) || !Array.isArray(body.keys) || body.keys.length < 1 || body.keys.length > MAX_CACHE_LOOKUP_KEYS) {
+      return reply.code(400).send({ error: `expected 1–${MAX_CACHE_LOOKUP_KEYS} media keys` });
+    }
+    let modelKey: string;
+    let promptVersion: number;
+    try {
+      modelKey = validateModelKey(body.modelKey);
+      promptVersion = validatePromptVersion(body.promptVersion);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof PhotoAnalysisCacheError ? error.message : 'invalid cache query' });
+    }
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const rawKey of body.keys) {
+      if (typeof rawKey !== 'string') return reply.code(400).send({ error: 'invalid media key' });
+      try { assertSafeKey(rawKey); } catch { return reply.code(400).send({ error: 'invalid media key' }); }
+      if (!seen.has(rawKey)) {
+        seen.add(rawKey);
+        keys.push(rawKey);
+      }
+    }
+    return reply.send({ entries: await photoAnalysisCache.lookup(keys, modelKey, promptVersion) });
+  });
+
+  app.post('/media/photo-analysis/store', { preHandler: requireAuth, bodyLimit: 256 * 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const body = req.body;
+    if (!isPlainObject(body) || !Array.isArray(body.entries) || body.entries.length < 1 || body.entries.length > MAX_CACHE_STORE_ENTRIES) {
+      return reply.code(400).send({ error: `expected 1–${MAX_CACHE_STORE_ENTRIES} analysis entries` });
+    }
+    let modelKey: string;
+    let promptVersion: number;
+    const entries: PhotoAnalysisCacheEntry[] = [];
+    try {
+      modelKey = validateModelKey(body.modelKey);
+      promptVersion = validatePromptVersion(body.promptVersion);
+      for (const rawEntry of body.entries) entries.push(validateCacheEntry(rawEntry));
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof PhotoAnalysisCacheError ? error.message : 'invalid analysis entry' });
+    }
+    const stored = await photoAnalysisCache.store(entries, modelKey, promptVersion);
+    return reply.send({ ok: true, stored });
   });
 
   app.get('/media', { preHandler: requireAuth }, async (req, reply) => {

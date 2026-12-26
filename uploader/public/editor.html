@@ -212,6 +212,10 @@
               <button id="deDraftAction" type="button" class="btn-secondary btn-icon" aria-haspopup="dialog" aria-controls="storyDraftDialog" aria-describedby="deDraftHelp"></button>
               <p id="deDraftHelp" class="muted draft-start__help"></p>
             </div>
+            <div class="draft-start" id="deAddPhotosStart" hidden>
+              <button id="deAddPhotosAction" type="button" class="btn-secondary btn-icon" aria-haspopup="dialog" aria-controls="storyDraftDialog" aria-describedby="deAddPhotosHelp"></button>
+              <p id="deAddPhotosHelp" class="muted draft-start__help"></p>
+            </div>
 
             <div class="editor-card editor-writing-surface__body">
               <h2 class="editor-card-title">Story (DE)</h2>
@@ -234,6 +238,10 @@
             <div class="draft-start" id="enDraftStart" hidden>
               <button id="enDraftAction" type="button" class="btn-secondary btn-icon" aria-haspopup="dialog" aria-controls="storyDraftDialog" aria-describedby="enDraftHelp"></button>
               <p id="enDraftHelp" class="muted draft-start__help"></p>
+            </div>
+            <div class="draft-start" id="enAddPhotosStart" hidden>
+              <button id="enAddPhotosAction" type="button" class="btn-secondary btn-icon" aria-haspopup="dialog" aria-controls="storyDraftDialog" aria-describedby="enAddPhotosHelp"></button>
+              <p id="enAddPhotosHelp" class="muted draft-start__help"></p>
             </div>
 
             <div class="editor-card editor-writing-surface__body">
@@ -625,11 +633,53 @@
       </header>
       <div class="article-translation__body">
         <p id="draftDestination" class="article-translation__destination"></p>
-        <label id="draftEventsLabel" for="draftEvents"></label>
-        <textarea id="draftEvents" rows="10" autofocus aria-describedby="draftEventsHelp draftEventsCount"></textarea>
-        <p id="draftEventsHelp" class="muted story-draft__help"></p>
-        <p id="draftEventsCount" class="muted story-draft__count"></p>
-        <fieldset class="story-draft__context">
+        <div id="draftEventsSection">
+          <label id="draftEventsLabel" for="draftEvents"></label>
+          <textarea id="draftEvents" rows="10" autofocus aria-describedby="draftEventsHelp draftEventsCount"></textarea>
+          <p id="draftEventsHelp" class="muted story-draft__help"></p>
+          <p id="draftEventsCount" class="muted story-draft__count"></p>
+        </div>
+        <fieldset id="draftFolderSection" class="story-draft__folder">
+          <legend id="draftFolderLegend"></legend>
+          <div class="story-draft__folder-row">
+            <label id="draftFolderLabel" for="draftFolderSelect"></label>
+            <select id="draftFolderSelect">
+              <option value=""></option>
+            </select>
+            <label class="check-field" for="draftFolderRecursive">
+              <input id="draftFolderRecursive" type="checkbox" checked />
+              <span id="draftFolderRecursiveLabel"></span>
+            </label>
+          </div>
+          <p id="draftFolderStatus" class="muted story-draft__help" role="status" aria-live="polite"></p>
+          <div id="draftFolderBody" hidden>
+            <div class="story-draft__folder-bar">
+              <span id="draftFolderSummary" class="story-draft__mono"></span>
+              <div class="story-draft__folder-actions">
+                <button id="draftFolderSelectAll" type="button" class="btn-secondary"></button>
+                <button id="draftFolderSelectNone" type="button" class="btn-secondary"></button>
+              </div>
+            </div>
+            <div id="draftFolderThumbs" class="story-draft__thumbs" role="group" aria-labelledby="draftFolderSummary"></div>
+            <div id="draftHeaderSection" class="story-draft__headers" hidden>
+              <p id="draftHeaderLegend" class="story-draft__headers-title"></p>
+              <p id="draftHeaderNote" class="muted story-draft__help" hidden></p>
+              <div id="draftHeaderChoices" class="story-draft__header-list" role="radiogroup" aria-labelledby="draftHeaderLegend"></div>
+            </div>
+          </div>
+          <div id="draftPhotoConfirm" class="story-draft__confirm" hidden>
+            <p id="draftConfirmHeading" class="story-draft__confirm-title"></p>
+            <p id="draftConfirmPhotos"></p>
+            <p id="draftConfirmVision" class="story-draft__mono"></p>
+            <p id="draftConfirmDraft" class="story-draft__mono"></p>
+            <p id="draftConfirmCost"></p>
+            <label id="draftConfirmCheckRow" class="check-field" for="draftConfirmCheck">
+              <input id="draftConfirmCheck" type="checkbox" />
+              <span id="draftConfirmCheckLabel"></span>
+            </label>
+          </div>
+        </fieldset>
+        <fieldset id="draftContextSection" class="story-draft__context">
           <legend id="draftContextLegend"></legend>
           <p id="draftContextEmpty" class="muted"></p>
           <div id="draftContextItems"></div>
@@ -646,18 +696,34 @@
           <span id="draftAskAdmin"></span>
         </p>
         <section id="draftResult" class="story-draft__result" hidden>
-          <label id="draftResultTitleLabel" for="draftResultTitle"></label>
-          <textarea id="draftResultTitle" rows="2" readonly></textarea>
-          <label id="draftResultExcerptLabel" for="draftResultExcerpt"></label>
-          <textarea id="draftResultExcerpt" rows="3" readonly></textarea>
-          <label id="draftResultBodyLabel" for="draftResultBody"></label>
-          <textarea id="draftResultBody" class="article-translation__source" rows="16" readonly></textarea>
+          <div id="draftWarningsBox" class="story-draft__warnings" hidden>
+            <h3 id="draftWarningsHeading"></h3>
+            <ul id="draftWarningsList"></ul>
+          </div>
+          <div id="draftPreviewWrap" class="story-draft__preview-wrap" hidden>
+            <h3 id="draftPreviewHeading"></h3>
+            <iframe id="draftPreviewFrame" class="story-draft__preview-frame" sandbox=""></iframe>
+          </div>
+          <details id="draftUnusedDetails" class="story-draft__unused" hidden>
+            <summary id="draftUnusedSummary"></summary>
+            <div id="draftUnusedContent"></div>
+          </details>
+          <div id="draftResultFields">
+            <label id="draftResultTitleLabel" for="draftResultTitle"></label>
+            <textarea id="draftResultTitle" rows="2" readonly></textarea>
+            <label id="draftResultExcerptLabel" for="draftResultExcerpt"></label>
+            <textarea id="draftResultExcerpt" rows="3" readonly></textarea>
+            <label id="draftResultBodyLabel" for="draftResultBody"></label>
+            <textarea id="draftResultBody" class="article-translation__source" rows="16" readonly></textarea>
+          </div>
           <p id="draftResultNote" class="muted"></p>
         </section>
       </div>
       <footer class="article-translation__footer">
         <button id="draftGenerate" type="button" aria-describedby="draftDestination draftPrivacy" disabled></button>
+        <button id="draftRetryBatches" type="button" class="btn-secondary" hidden></button>
         <button id="draftApply" type="button" hidden disabled></button>
+        <button id="draftDiscard" type="button" class="btn-secondary" hidden></button>
         <button id="draftAgain" type="button" class="btn-secondary" hidden></button>
         <button id="draftCancel" type="button" class="btn-secondary" hidden></button>
       </footer>
@@ -785,6 +851,7 @@
     <script src="/admin/editor-linter.js"></script>
     <script src="/admin/editor-review.js"></script>
     <script src="/admin/editor-translation.js"></script>
+    <script src="/admin/photo-draft-client.js"></script>
     <script src="/admin/editor-draft.js"></script>
     <script src="/admin/editor-alt-audit.js"></script>
     <script src="/admin/editor-excerpt.js"></script>
@@ -2825,11 +2892,20 @@
           title: $(locale + 'Title').value, excerpt: $(locale + 'Excerpt').value, body: mdeFor(locale).value(),
           slug: slugFieldFor(locale).value,
           neverPublished: !publishedLocales.de && !publishedLocales.en, slugAuto: slugAuto[locale],
+          hasTitleImage: Boolean(titleImages[locale]?.get()),
         };
       }
       storyDraft = EditorDraft.create({
         copy: editorCopy,
         snapshot: draftSnapshot,
+        existingImages: () => ({ de: structuredClone(deImages), en: structuredClone(enImages) }),
+        previewMeta: (locale) => ({
+          title: $(locale + 'Title').value,
+          country: $(locale + 'Country').value,
+          countryCode: $('fmCountryCode').value.trim(),
+          region: $('fmRegion').value,
+          date: $('fmDate').value,
+        }),
         // Candidates only, each exactly as it would be sent; the stops'
         // coordinates stay in routeSummary(). Only an affirmed date or region
         // is the author's (#705); a typed placeholder XX code, or a loaded
@@ -2868,19 +2944,35 @@
           onUnauthed: () => guard.redirectToLogin(),
           onPick,
         }),
-        // Exactly title, excerpt and body; the slug follows a generated title
-        // only for a never-published story whose slug is still automatic (#122).
+        // Mode 1: fills empty title, excerpt, body, optional empty titleImage,
+        // and merges BOTH deImages & enImages. Mode 2: updates body (verbatim
+        // existing text + inserted photos), optional empty titleImage, and
+        // merges BOTH deImages & enImages. Never saves or publishes.
         commit: (locale, patch) => {
-          commitFields(locale, { title: patch.title, excerpt: patch.excerpt, bodyMarkdown: patch.bodyMarkdown }, 'story-draft');
-          AdminField.valid($(locale + 'Title'));
-          if (!publishedLocales.de && !publishedLocales.en && slugAuto[locale]) slugFieldFor(locale).value = slugify(patch.title);
-          return { chooseSlug: !slugFieldFor(locale).value.trim() };
+          const isInsert = patch.mode === 'insert-photos';
+          const nextTitle = isInsert ? $(locale + 'Title').value : ($(locale + 'Title').value.trim() ? $(locale + 'Title').value : patch.title);
+          const nextExcerpt = isInsert ? $(locale + 'Excerpt').value : ($(locale + 'Excerpt').value.trim() ? $(locale + 'Excerpt').value : patch.excerpt);
+          commitFields(locale, { title: nextTitle, excerpt: nextExcerpt, bodyMarkdown: patch.bodyMarkdown }, 'story-draft');
+          if (patch.images && typeof patch.images === 'object') {
+            if (patch.images.de && typeof patch.images.de === 'object') Object.assign(deImages, patch.images.de);
+            if (patch.images.en && typeof patch.images.en === 'object') Object.assign(enImages, patch.images.en);
+          }
+          if (patch.titleImage && !titleImages[locale]?.get()) {
+            titleImages[locale].set(patch.titleImage);
+          }
+          if (!isInsert) {
+            AdminField.valid($(locale + 'Title'));
+            if (!publishedLocales.de && !publishedLocales.en && slugAuto[locale]) slugFieldFor(locale).value = slugify(nextTitle);
+            return { chooseSlug: !slugFieldFor(locale).value.trim() };
+          }
+          return { chooseSlug: false };
         },
         didCommit: (locale) => {
           storyReview?.invalidate();
           excerptAssist?.invalidate();
           articleTranslation?.invalidate();
-          galleryEditors[locale].refresh();
+          galleryEditors.de?.refresh();
+          galleryEditors.en?.refresh();
           guard.markDirty();
           const backedUp = guard.stashNow();
           fitTextarea($(locale + 'Title'));
