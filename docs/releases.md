@@ -6,6 +6,39 @@ Historical release notes follow. They record release-specific changes, not a pro
 
 ### Cutting a release
 
+**v0.33.0 — Photo-folder AI drafting and preview parity** (linux/amd64 and linux/arm64,
+`ghcr.io/laboef1900/wanderlust-studio:0.33.0`).
+
+- **Photo-folder AI drafting** (#772): Select a Media library folder (with
+  optional subfolders, thumbnail selection, and `header-*` title-image picker)
+  when drafting a new story or inserting photos into an existing story while
+  preserving existing text verbatim. Analyses small (`<= 640px`) variants in
+  batches via the configured vision model with per-photo Postgres caching
+  (`media_photo_analysis`), compiles ID-only single photos and
+  `#captions: hidden` galleries server-side, populates `images` maps for both
+  locales, and displays a sandboxed rendered preview with warnings and unused
+  photo lists before applying.
+- **Article preview parity and Key Facts card** (#771): Matches the Studio
+  article preview layout and styles to the live story page and displays Key
+  Facts as a full-width bordered card on both the live page and preview.
+- **Story review modal UX** (#770): Improves the Story review modal apply CTA,
+  copy, and interaction flow.
+- **Upgrade:** Additive schema change only: startup creates the operational
+  cache table `media_photo_analysis` (`CREATE TABLE IF NOT EXISTS`), cleared
+  automatically on database restore and omitted from dumps; no constraint,
+  data, settings, Compose, bootstrap or proxy changes. After publication, set
+  `IMAGE_TAG=0.33.0` and follow the [upgrade runbook](../ARCHITECTURE.md#app-upgrades-and-supported-recovery).
+  Rebuild explicitly if you want the updated Key Facts card layout published on
+  the live site; deployment alone leaves existing pages intact. Keep the same
+  Postgres major; [major upgrades are separate](../ARCHITECTURE.md#upgrading-a-postgres-major-eg-17--18).
+- **Recovery:** Writer v15; readers accept v1–v15 (`media_photo_analysis` is an
+  operational cache and not included in dumps). Older dumps lack later fields:
+  v1–v9 cannot recover private routes and pre-v15 dumps lack stop routes. Freeze
+  writes and capture a matched v15 dump, settings, bootstrap secrets and keys,
+  full image chain and private route companions. Reserve space for capture,
+  restore staging and undo, and new full archives. No version-pair recovery
+  rehearsal claimed; **roll-forward only; no supported downgrade.**
+
 **v0.32.0 — Media picker fullscreen preview** (linux/amd64 and linux/arm64,
 `ghcr.io/laboef1900/wanderlust-studio:0.32.0`).
 
