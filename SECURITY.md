@@ -1398,6 +1398,28 @@ a never-published story whose slug is still automatic. It never saves, publishes
 writes Media. The event list lives only in the dialog for the page's lifetime. See
 `docs/superpowers/specs/2026-11-12-issue-579-ai-post-drafting.md`.
 
+Photo-backed story drafting extends Story drafting with an optional Media folder picker (and
+Mode 2 **Add photos with AI** for non-empty stories) while keeping all AI provider calls
+browser-direct (no server-side AI proxy or SSRF surface). Selected `status='ready'` photos
+(`header-*` excluded from the body and offered only as optional `titleImage` when empty) are
+downscaled to `<= 640 px` JPEG variants and sent in batches to the configured vision assignment
+(`/ai-config?purpose=caption`) only after explicit pre-flight confirmation showing photo count,
+provider/model, and estimated cost; non-vision models are rejected clearly. Vision results are
+cached per `(media_key, model_key, prompt_version)` in `media_photo_analysis` (operational
+cache, cleared on database restore) through authenticated `no-store` routes
+`POST /media/photo-analysis/lookup` and `POST /media/photo-analysis/store`. The drafting model
+(`/ai-config?purpose=drafting`, keeping the admin's `draftingPrompt` untouched and appending
+photo/layout/schema/untrusted-data rules in code) references photos exclusively by short IDs
+(`P001`, …) and may never emit URLs, HTML, entities, escapes, or gallery fences. Authenticated
+`no-store` server routes (`POST /posts/draft/segments`, `POST /posts/draft/compile`) resolve
+every ID authoritatively against `MediaStore`, reject unknown/duplicate IDs and forbidden
+syntax, enforce single-use / near-duplicate / prominent-people defaults, build canonical
+Markdown (`![escaped alt](<src>)` and ```` ```gallery\n#captions: hidden\n…``` ````) and both
+`de` and `en` `images` maps, independently verify byte-for-byte existing-text preservation in
+Mode 2, and render the preview HTML via `renderPreviewHtml` inside a scriptless
+`<iframe sandbox="" srcdoc="…">`. Apply fills empty fields only, merges both `images` maps, and
+never saves or publishes.
+
 Journey AI assistance (`uploader/public/journey-ai.js`) reuses the same two browser-direct
 provider assignments with no new secrets or server inference routes. **Generate title & intro**
 reads `/ai-config?purpose=drafting` (key presence is validated and cleared during disclosure,
@@ -1804,7 +1826,7 @@ author storing a payload in a draft that an admin then previews would run script
 cookie against `POST /users`, `GET /backups/*` and `POST /posts/:tk/publish`. Since #124 the
 preview reply carries a deny-by-default **Content-Security-Policy** (`previewCsp` in
 `uploader/src/preview.ts`): `default-src 'none'; img-src 'self' <PUBLIC_BASE_URL origin>;
-style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The page
+font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The page
 is static markup with one inline `<style>` and no scripts, so a sanitizer regression that lets a
 `<script>` through becomes a blocked no-op on the admin origin rather than session XSS. Side
 effect, accepted: a draft that references an image on any other origin shows it broken in the

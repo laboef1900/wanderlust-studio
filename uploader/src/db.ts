@@ -657,5 +657,22 @@ export async function ensureSchema(pool: DbPool): Promise<void> {
   await pool.query('ALTER TABLE media ADD COLUMN IF NOT EXISTS f_number double precision');
   await pool.query('ALTER TABLE media ADD COLUMN IF NOT EXISTS iso integer');
   await pool.query('ALTER TABLE media ADD COLUMN IF NOT EXISTS exposure_time double precision');
+  // Operational AI photo analysis cache: keyed by (media_key, model_key, prompt_version).
+  // Deliberately no DB CHECKs (validated at write boundary in media-analysis-cache.ts).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS media_photo_analysis (
+      media_key        text NOT NULL,
+      model_key        text NOT NULL,
+      prompt_version   integer NOT NULL DEFAULT 1,
+      description      text NOT NULL,
+      scene            text NOT NULL,
+      time_of_day      text NOT NULL,
+      people_prominent boolean NOT NULL DEFAULT false,
+      quality          smallint NOT NULL,
+      duplicate_group  text,
+      updated_at       timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (media_key, model_key, prompt_version)
+    )
+  `);
   await ensureOnboardingSchema(pool);
 }

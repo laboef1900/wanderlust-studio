@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SHIKI_CSS } from './shiki-classes';
 import { MARKDOWN_FEATURES } from './markdown-features';
-import { MARKDOWN_OPTIONS, renderMarkdown, renderMarkdownForUsage } from './render-markdown';
+import { MARKDOWN_OPTIONS, renderMarkdown, renderMarkdownForUsage, renderMarkdownWithHeadings } from './render-markdown';
 import { savedBodySources } from './rendered-media';
 
 // astro.config.mjs uses MARKDOWN_OPTIONS itself (#285), so build and preview
@@ -119,6 +119,17 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<strong>bold</strong>');
     expect(html).toContain('–'); // -- → en dash
     expect(html).toContain('“quote”'); // smart quotes
+  });
+
+  it('returns matching heading metadata alongside HTML for TOC and spread splitting', async () => {
+    const { html, headings } = await renderMarkdownWithHeadings('## Anreise\n\nText.\n\n### Zug\n\n## Anreise');
+    expect(html).toContain('<h2 id="anreise">Anreise</h2>');
+    expect(html).toContain('<h2 id="anreise-1">Anreise</h2>');
+    expect(headings).toEqual([
+      { depth: 2, slug: 'anreise', text: 'Anreise' },
+      { depth: 3, slug: 'zug', text: 'Zug' },
+      { depth: 2, slug: 'anreise-1', text: 'Anreise' },
+    ]);
   });
 
   it('is idempotent: repeated calls with the same input yield identical output', async () => {

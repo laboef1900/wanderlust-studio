@@ -1482,6 +1482,7 @@ async function restoreDatabaseContents(pool: DbPool, filePath: string, options: 
     await client.query('UPDATE posts SET last_save_id=NULL, last_save_by=NULL');
     await client.query('UPDATE pages SET last_save_id=NULL, last_save_by=NULL');
     await client.query('DELETE FROM upload_receipts');
+    await client.query('DELETE FROM media_photo_analysis');
     // Read before replacing anything. Legacy recovery keeps the destination's
     // configured domain, but never its text or assets.
     const liveOrigin = dump.version < IDENTITY_DUMP_VERSION

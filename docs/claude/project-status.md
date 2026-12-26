@@ -4,6 +4,20 @@ Moved verbatim from `CLAUDE.md`. Paths are relative to the repository root. Add 
 
 ## Project Status and Remaining Phases
 
+- **Photo-backed AI story drafting (2026-12-25):** Extended **Draft with AI** with an optional
+  Media folder picker (full pagination, `status='ready'` filter, thumbnail selection, `header-*`
+  title-image offer, EXIF → filename-date → folder-order sorting) plus **Add photos with AI**
+  (Mode 2 for non-empty stories, verifying byte-for-byte preservation of existing text).
+  Browser-direct vision batching (`<= 640 px` variants, non-vision detection, partial-batch
+  retry, cancel, pre-flight photo/provider/cost confirmation with live OpenRouter `/models`
+  pricing) caches per-photo results in `media_photo_analysis` (`/media/photo-analysis/lookup` &
+  `/store`, cleared on restore). Structured ID-only output (`P001`…) is validated and compiled
+  server-side (`/posts/draft/segments`, `/posts/draft/compile`) into canonical Markdown
+  (`#captions: hidden`), both DE and EN `images` maps, categorized unused lists, contradiction
+  warnings, and a sandboxed live rendered preview. Without a folder, drafting is unchanged.
+  **Rollback:** revert the `feature/ai-photo-drafting` branch (`media_photo_analysis` is an
+  additive operational cache table safe to drop or ignore).
+
 - **Journey AI assist (#763, v0.31.0, 2026-12-24):** The journey editor adds browser-direct
   **Generate** (title and plain-text introduction from up to 50 ordered assigned story
   summaries, reusing `/ai-config?purpose=drafting` with no images, URLs, coordinates or EXIF

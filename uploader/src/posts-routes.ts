@@ -9,6 +9,10 @@ import { loadGalleryMetadata } from './gallery-metadata.js';
 import { createGeocoder, GeocodingError } from './geocoding.js';
 import { GpxError } from './gpx-errors.js';
 import {
+  compilePhotoDraft, PhotoDraftError, splitStorySegments,
+  type CompilePhotoDraftInput,
+} from './photo-draft.js';
+import {
   PostError, assertNotStale, assertPublishTokens, validateDraft, validateForPublish,
   type PostPair, type PublishResult, type PublishTokens, type StopRoutePublishOutcome,
 } from './posts.js';
@@ -196,6 +200,43 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     });
   }
 
+  app.post('/posts/draft/segments', {
+    bodyLimit: 1024 * 1024,
+    onRequest: async (_req, reply) => { reply.header('Cache-Control', 'no-store'); },
+    preHandler: requireAuth,
+  }, async (req, reply) => {
+    reply.header('Content-Type', 'application/json; charset=utf-8');
+    const body = req.body;
+    if (!isPlainObject(body) || typeof body.bodyMarkdown !== 'string' || body.bodyMarkdown.length > 150_000) {
+      return reply.code(400).send({ code: 'invalid_request', error: 'bodyMarkdown must be a string within 150000 characters' });
+    }
+    const segments = splitStorySegments(body.bodyMarkdown).map(({ index, text }) => ({ index, text }));
+    return reply.send({ segments });
+  });
+
+  app.post('/posts/draft/compile', {
+    bodyLimit: 2 * 1024 * 1024,
+    onRequest: async (_req, reply) => { reply.header('Cache-Control', 'no-store'); },
+    preHandler: requireAuth,
+  }, async (req, reply) => {
+    reply.header('Content-Type', 'application/json; charset=utf-8');
+    try {
+      const compiled = await compilePhotoDraft(req.body as CompilePhotoDraftInput, {
+        media: cfg.media,
+        imageBase,
+      });
+      return reply.send(compiled);
+    } catch (error) {
+      if (error instanceof PhotoDraftError) {
+        const status = error.code === 'photo_not_found' ? 404
+          : ['invalid_model_output', 'unknown_photo_id', 'duplicate_photo_id', 'forbidden_markdown_syntax', 'invalid_segment_index', 'mode2_text_modified'].includes(error.code) ? 422
+            : 400;
+        return reply.code(status).send({ code: error.code, error: error.message });
+      }
+      throw error;
+    }
+  });
+
   app.get('/admin/waypoint-copy.js', async (_req, reply) => {
     const copy = Object.fromEntries(Object.entries(ui).map(([locale, strings]) => [
       locale, Object.fromEntries(Object.entries(strings)
@@ -279,11 +320,17 @@ export function registerPostsRoutes(ctx: ServerContext): void {
     const pair = await posts.get(req.params.tk);
     if (!pair) return reply.code(404).send({ error: 'post not found' });
     const galleryMetadata = await loadGalleryMetadata(pair, cfg.media, imageBase);
+    const otherLocale: 'de' | 'en' = locale === 'de' ? 'en' : 'de';
+    const otherPost = pair[otherLocale];
+    const otherLocaleAvailable = mode.locales.includes(otherLocale)
+      && !otherPost.omitted
+      && (otherPost.title.trim() !== '' || otherPost.bodyMarkdown.trim() !== '');
+    const hasGpxTrack = Boolean(cfg.gpx && (await cfg.gpx.get(req.params.tk)).geometry);
     return reply
       .type('text/html; charset=utf-8')
       .header('cache-control', 'no-store')
       .header('content-security-policy', previewPolicy)
-      .send(await renderPreviewHtml(pair, locale, imageBase, galleryMetadata[locale]));
+      .send(await renderPreviewHtml(pair, locale, imageBase, galleryMetadata[locale], { otherLocaleAvailable, hasGpxTrack }));
   });
 
   const upsert = async (req: FastifyRequest, reply: FastifyReply, tk: string) => {

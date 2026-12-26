@@ -143,8 +143,9 @@ components:
     height: "44px"
   panel-keyfacts:
     backgroundColor: "{colors.canvas}"
-    textColor: "{colors.ink}"
-    padding: "12px 0"
+    textColor: "{colors.heading}"
+    rounded: "{rounded.lg}"
+    padding: "20px"
   panel-toc:
     backgroundColor: "{colors.canvas}"
     textColor: "{colors.navy}"
@@ -555,7 +556,8 @@ the final hints after splitting the opening from the remainder:
 
 About uses its own grid: below `64rem`, `100vw - 2.5rem`; above it,
 `(min(100vw, 72rem) - 5.5rem) × 2.2 / 3.2`, capped at 731.5px.
-Standalone preview uses `min(100vw, 46rem) - 2.5rem`, capped at 696px.
+Draft article preview shares the story opening/remainder envelopes (`STORY_OPENING_SIZES`
+and `STORY_BODY_SIZES`), while page preview uses `BASIC_PAGE_BODY_SIZES` (`45.5rem` max).
 The rem geometry follows CSS and the shared gallery `COLUMN_WIDTH`; nested prose
 may be narrower, so these are containing-column envelopes. Galleries keep their
 existing per-row/slider hints, and authored pictures keep their sanitized choices.
@@ -1045,9 +1047,8 @@ caption (even when gallery captions are hidden).
   whenever `-translate-y-*` is animated.
 - **Do** keep every interactive target a padded `min-h-[44px]` box (WCAG 2.2 SC
   2.5.8) — nine controls on the homepage were once under 24×24.
-- **Do** set every mono uppercase label with `tracking-log` (0.18em).
-  `KeyFacts.astro` retains `tracking-wider` on fact keys; other story metadata
-  and pagination use the shared log register.
+- **Do** set every mono uppercase label with `tracking-log` (0.18em), including
+  `KeyFacts.astro` fact keys, story metadata, and pagination.
 - **Do** re-derive both `object-fit: cover` branches when touching a `sizes`
   string — width leads above 3:2, `height × 1.5` below it.
 - **Do** extend `storyGridSpans` and its test when changing the mosaic, so the
@@ -1493,21 +1494,28 @@ criterion (2.5.5 is AAA), so the accessibility commitment in `PRODUCT.md` is una
   Markdown mode exposes the underlying fence.
 - **Story review** (#630) opens as a centered modal (`dialog.story-review`, sized like the
   translation dialog: `min(56rem, 100vw - 2rem)`, sticky header and footer, a scrolling body;
-  nearly full screen on phones), not a side panel. Quick checks come first, then the editorial
-  cards: Title, Excerpt, Headings, Practical details, **Alt text** (its own card with an optional
-  list of images to describe) and Internal links. When Practical details lists missing items,
-  each item gets a labelled answer field plus one optional **Additional notes** field, a plain
-  disclosure of the separate AI request, and **Update article with AI** / **Cancel update**
-  (secondary buttons). The reply appears inside the modal as a summary line (lines and
-  characters added and removed, with a warning when text is removed), a plain-text line diff
-  marked with + and − (never colour alone) and a readonly Markdown preview; only **Apply
-  updated article** changes the body of the active language, and **Undo update** restores it.
-  Nothing is saved or published from the dialog. Closing it discards typed answers, which the
-  dialog says. All of its copy comes from `editor.chrome.*` in `site/src/i18n/ui.ts`.
+  nearly full screen on phones), not a side panel. Quick checks come first in a compact
+  multi-column grid on desktop, then the editorial cards: Title, Excerpt, Headings, Practical
+  details, **Alt text** (its own card with an optional list of images to describe) and Internal
+  links. **Review with AI** leads as the primary navy button in the footer (with an inline
+  spinner while running) and steps down to secondary once editorial results arrive. Applied
+  Title/Excerpt suggestions carry a calm confirmation highlight. When Practical details lists
+  missing items, each item gets a labelled answer field plus one optional **Additional notes**
+  field, a plain disclosure of the separate AI request, and **Update article with AI** /
+  **Cancel update** (secondary buttons). The reply appears inside the modal as a summary line
+  (lines and characters added and removed, with a warning when text is removed), a keyboard-
+  scrollable plain-text line diff marked with + and − (never colour alone), a readonly Markdown
+  preview, and a sticky preview action bar where **Apply updated article** is the dialog's
+  primary navy button with inline apply/undo feedback beside it; only **Apply updated article**
+  changes the body of the active language, and **Undo update** (secondary, beside it) restores
+  it. Nothing is saved or published from the dialog. Closing it discards typed answers, which
+  the dialog says. All of its copy comes from `editor.chrome.*` in `site/src/i18n/ui.ts`.
 - After a completed Story review, **Follow-up** sits below all findings, independently of
-  Practical details. Its labelled composer and plain-text transcript are for questions, not
-  facts to insert. **Ask** names its destination and what it sends. Replies are announced
-  without moving focus; closing the review discards the conversation.
+  Practical details, with a tabular turn counter beside its heading. Its labelled composer and
+  plain-text transcript (distinct mono labels for author questions and model replies, never chat
+  bubbles) are for questions, not facts to insert. **Ask** names its destination and what it
+  sends. Replies are announced without moving focus; closing the review discards the
+  conversation.
 - While an explicit translation runs, its button and the editor trigger show progress.
   The status names the target language; reduced motion keeps the indicator static.
   Cancel and the final status remain available without implying the draft has changed.

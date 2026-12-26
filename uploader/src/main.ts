@@ -18,6 +18,7 @@ import { createShutdown } from './shutdown.js';
 import { makeDbCheck } from './health.js';
 import { createWorkLock } from './work-lock.js';
 import { pgMediaStore } from './media-store.js';
+import { pgPhotoAnalysisCache } from './media-analysis-cache.js';
 import { createEncodeQueue } from './encode-queue.js';
 import { pgUploadReceiptStore } from './upload-receipts.js';
 import { createUploadService } from './upload-service.js';
@@ -255,6 +256,7 @@ const app = buildServer({
   posts,
   pages,
   journeys,
+  photoAnalysisCache: pgPhotoAnalysisCache(pool),
   navigation: pgNavigationStore(pool),
   // Optional in ServerConfig so tests can omit them; omitted here, every
   // public and moderation comment route answers 503 in production.
