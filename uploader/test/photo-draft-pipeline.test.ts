@@ -613,8 +613,12 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       for (const file of ['admin-ui.js', 'llm.js', 'gallery-library.js', 'photo-draft-client.js', 'editor-draft.js']) {
         vm.runInContext(readFileSync('public/' + file, 'utf8'), ctx, { filename: file });
       }
-      const flush = async () => {
-        for (let i = 0; i < 15; i++) await new Promise((r) => setImmediate(r));
+      const waitUntil = async (predicate: () => boolean, label: string) => {
+        for (let i = 0; i < 200; i++) {
+          if (predicate()) return;
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        throw new Error('Timed out waiting for: ' + label);
       };
 
       let state = {
@@ -654,11 +658,11 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
 
       // Mode 1: open dialog, select 'paris' folder, confirm, generate, verify rendered preview iframe & Apply
       el('enDraftAction').click();
-      await flush();
+      await waitUntil(() => el('storyDraftDialog').dataset.state === 'ready' && el('draftFolderSelect').children.length > 1, 'mode 1 ready');
       el('draftEvents').value = 'Morning walk by the Seine';
       el('draftFolderSelect').value = 'paris';
       el('draftFolderSelect').fire('change');
-      await flush();
+      await waitUntil(() => !el('draftPhotoConfirm').hidden, 'mode 1 confirm panel');
 
       expect(el('draftPhotoConfirm').hidden).toBe(false);
       expect(el('draftConfirmPhotos').textContent).toContain('3 photos selected');
@@ -666,15 +670,13 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
 
       // Clicking Generate BEFORE confirming must refuse and keep state untouched
       el('draftGenerate').click();
-      await flush();
-      expect(el('storyDraftDialog').dataset.state).toBe('error');
+      await waitUntil(() => el('storyDraftDialog').dataset.state === 'error', 'mode 1 confirm refusal');
       expect(commits).toHaveLength(0);
 
       // Confirm and generate
       el('draftConfirmCheck').checked = true;
       el('draftGenerate').click();
-      await flush();
-      expect(el('storyDraftDialog').dataset.state).toBe('review');
+      await waitUntil(() => el('storyDraftDialog').dataset.state === 'review', 'mode 1 review');
       expect(el('draftPreviewWrap').hidden).toBe(false);
       const srcdoc = el('draftPreviewFrame').getAttribute('srcdoc') || '';
       expect(srcdoc).toContain('class="jgal');
@@ -699,16 +701,15 @@ describe('Photo-backed AI draft integration (150+ photos, mocked AI, cache, Mode
       // Open Mode 2, select folder — the 2 already-placed photos are automatically excluded, leaving only the 3rd (cached!)
       const bodyBeforeMode2 = state.body;
       el('enAddPhotosAction').click();
-      await flush();
+      await waitUntil(() => el('storyDraftDialog').dataset.state === 'ready' && el('draftFolderSelect').children.length > 1, 'mode 2 ready');
       expect(el('draftEventsSection').hidden).toBe(true);
       el('draftFolderSelect').value = 'paris';
       el('draftFolderSelect').fire('change');
-      await flush();
+      await waitUntil(() => !el('draftPhotoConfirm').hidden, 'mode 2 confirm panel');
       expect(el('draftConfirmPhotos').textContent).toContain('1 photos selected (0 to analyse, 1 already cached)');
       el('draftConfirmCheck').checked = true;
       el('draftGenerate').click();
-      await flush();
-      expect(el('storyDraftDialog').dataset.state).toBe('review');
+      await waitUntil(() => el('storyDraftDialog').dataset.state === 'review', 'mode 2 review');
       el('draftApply').click();
       expect(commits).toHaveLength(2);
       expect(state.body).toContain(bodyBeforeMode2.split('\n\n')[0]!);

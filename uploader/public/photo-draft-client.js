@@ -31,6 +31,57 @@ window.PhotoDraftClient = (function () {
     return 'b' + hash.toString(16).padStart(8, '0');
   }
 
+  function scanInlineImageUrls(line, urls) {
+    let i = 0;
+    while (i < line.length) {
+      const bang = line.indexOf('![', i);
+      if (bang === -1) break;
+      let j = bang + 2;
+      let foundClose = false;
+      while (j < line.length) {
+        const ch = line[j];
+        if (ch === '\\') {
+          j += 2;
+          continue;
+        }
+        if (ch === ']') {
+          foundClose = true;
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!foundClose) break;
+      if (line[j] !== '(') {
+        i = j;
+        continue;
+      }
+      j += 1;
+      while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+      const angle = line[j] === '<';
+      if (angle) j += 1;
+      const urlStart = j;
+      while (j < line.length) {
+        const ch = line[j];
+        if (angle ? (ch === '>' || ch === '\n' || ch === '\r') : (ch === ')' || ch === ' ' || ch === '\t')) break;
+        j += 1;
+      }
+      let endParen = j;
+      if (angle) {
+        if (line[endParen] !== '>') {
+          i = endParen;
+          continue;
+        }
+        endParen += 1;
+      }
+      while (endParen < line.length && line[endParen] !== ')') endParen += 1;
+      if (endParen >= line.length) break;
+      const rawUrl = line.slice(urlStart, j);
+      if (rawUrl) urls.add(rawUrl.replace(/-\d+\.(?:avif|webp|jpeg)$/i, ''));
+      i = endParen + 1;
+    }
+  }
+
   function extractExistingBodyImageUrls(markdown) {
     const urls = new Set();
     if (typeof markdown !== 'string' || !markdown) return urls;
@@ -64,9 +115,7 @@ window.PhotoDraftClient = (function () {
         inGallery = openMatch[2].trim().toLowerCase().split(/\s+/, 1)[0] === 'gallery';
         continue;
       }
-      for (const m of line.matchAll(/!\[(?:\\.|[^\]])*\]\(\s*<?([^\s)>]+)>?(?:\s+[^)]*)?\)/g)) {
-        if (m[1]) urls.add(m[1].replace(/-\d+\.(?:avif|webp|jpeg)$/i, ''));
-      }
+      scanInlineImageUrls(line, urls);
     }
     return urls;
   }

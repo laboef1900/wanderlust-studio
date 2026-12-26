@@ -980,6 +980,10 @@ window.EditorDraft = (function () {
       if (folderStatus) folderStatus.textContent = '';
       if (confirmBox) confirmBox.hidden = true;
       if (confirmCheck) confirmCheck.checked = false;
+      for (const id of ['draftConfirmPhotos', 'draftConfirmVision', 'draftConfirmDraft', 'draftConfirmCost']) {
+        const node = $(id);
+        if (node) node.textContent = '';
+      }
       $('draftResultNote').textContent = copy[isInsert ? 'draftMode2Note' : 'draftResultNote'] || copy.draftResultNote;
       for (const field of ['draftResultTitle', 'draftResultExcerpt', 'draftResultBody']) $(field).setAttribute('lang', locale);
       window.AdminField.valid(events);
