@@ -44,7 +44,7 @@
   "devDependencies": {
     "@vitest/coverage-v8": "5.1.2",
     "@astrojs/check": "^0.9.12",
-    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/inter": "^6.0.1",
     "@fontsource/ibm-plex-mono": "^5.3.2",
     "@tailwindcss/typography": "^0.5.20",
     "@types/pg": "^8.23.1",
